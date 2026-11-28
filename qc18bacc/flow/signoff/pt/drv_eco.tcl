@@ -178,30 +178,22 @@ proc qb_eco_sum {recs keys} {
 }
 # The procs below run in a scenario process and return a record for qb_eco_all.
 # qb_eco_timing_count: violators at the sign-off criterion (timing state, no guard active; max_cap as the sign-off counts it,
-# signoff/pt/common.tcl qb_pt_drv_viol, R122, and max_tran the same way, R123; recovery / removal judged as the
+# signoff/pt/common.tcl qb_pt_drv_viol, R122, and max_tran the same way, R123; setup / hold as the sign-off counts them,
+# signoff/pt/common.tcl qb_pt_slack_viol, R124; recovery / removal judged as the
 # sign-off judges them, signoff/pt/common.tcl qb_pt_na_split of qb_pt_async_count, R122: recovery / removal = the
 # violators, recovery_untested / removal_untested = the undeclared untested checks, unfixable); setup_tns / hold_tns = the sum of the slacks of exactly
 # those setup / hold violators (ns, R108); hold_band / setup_band = endpoints with 0 <= slack < the pass's fix margin
 # QC_ECO_HOLD_MARGIN / QC_ECO_SETUP_MARGIN (the margin populations; not violators)
 proc qb_eco_timing_count {} {
-    redirect -variable s { report_constraint -max_delay -all_violators -nosplit -significant_digits 4 }
-    redirect -variable h { report_constraint -min_delay -all_violators -nosplit -significant_digits 4 }
+    lassign [qb_pt_slack_viol setup] s - st; lassign [qb_pt_slack_viol hold] h - ht
     set t [lindex [qb_pt_drv_viol max_transition] 0]; set k [lindex [qb_pt_drv_viol max_capacitance] 0]
-    set r "setup [regexp -all -line {VIOLATED} $s] hold [regexp -all -line {VIOLATED} $h] [qb_pt_na_split [qb_pt_async_count]] max_tran [llength $t] max_cap [llength $k] clock_max_tran [qb_eco_clk_viol $t] clock_max_cap [qb_eco_clk_viol $k] cells [sizeof_collection [get_cells -hier -filter is_hierarchical==false]]"
+    set r "setup [llength $s] hold [llength $h] [qb_pt_na_split [qb_pt_async_count]] max_tran [llength $t] max_cap [llength $k] clock_max_tran [qb_eco_clk_viol $t] clock_max_cap [qb_eco_clk_viol $k] cells [sizeof_collection [get_cells -hier -filter is_hierarchical==false]]"
     foreach {ty m} [list min $::env(QC_ECO_HOLD_MARGIN) max [qb_limit QC_ECO_SETUP_MARGIN]] {
         set b 0
         if {$m > 0} { foreach_in_collection p [get_timing_paths -delay_type $ty -max_paths 100000 -slack_lesser_than $m] { if {[get_attribute $p slack] >= 0} { incr b } } }
         append r [expr {$ty eq "min" ? " hold_band $b" : " setup_band $b"}]
     }
-    return "$r setup_tns [qb_eco_tns $s] hold_tns [qb_eco_tns $h]"
-}
-# total negative slack of a report_constraint -all_violators report: the sum of the slack on every VIOLATED line (the lines
-# qb_eco_timing_count counts), %.4f ns; error on a VIOLATED line without a slack before it
-proc qb_eco_tns {rpt} {
-    set n [regexp -all -line {VIOLATED} $rpt]; set v [regexp -all -inline -line {(-[0-9.]+)\s+\(VIOLATED} $rpt]
-    if {[llength $v] != 2 * $n} { error "qb_eco_tns: [expr {[llength $v] / 2}] slacks on $n VIOLATED lines" }
-    set t 0.0; foreach {- x} $v { set t [expr {$t + $x}] }
-    return [format %.4f $t]
+    return "$r setup_tns [format %.4f $st] hold_tns [format %.4f $ht]"
 }
 # qb_eco_signoff_count (timing state) / qb_eco_signoff_noise_count (noise state): the sign-off's other gate counts
 # (signoff/pt/blk.tcl QB_PT_SIGNOFF; R103) with the same procs: min pulse width / min period (judged as the sign-off judges
@@ -217,7 +209,7 @@ proc qb_eco_signoff_noise_count {} {
     if {[llength [info procs qb_blk_hook]]} { append r " [qb_blk_hook noise_count]" }
     return [string trim $r]
 }
-# qb_eco_guard <max_transition|max_capacitance> on|off|scan: the DRV fix guard-band (header).  The pins at or over limit x
+# qb_eco_guard <max_transition|max_capacitance> on|off|scan: the DRV fix guard-band (header).  The pins (and ports, R124) at or over limit x
 # (1 - QC_ECO_DRV_MARGIN), by the pin attributes report_constraint evaluates (signoff/pt/common.tcl qb_pt_drv_scan; r92 ss
 # [M]: 84 pins over the transition limit = report_constraint's 84, a tightened limit on 334 pins -> 333 violators, removed
 # -> 84 and every limit as before).  on: each gets limit x (1 - margin) as a pin-level limit; off: exactly those are
@@ -229,15 +221,20 @@ proc qb_eco_guard {ty mode} {
     set m $::env(QC_ECO_DRV_MARGIN)
     if {$mode eq "on" && [llength $::QB_ECO_GUARDED]} { error "qb_eco_guard $ty on: [llength $::QB_ECO_GUARDED] pins still guarded" }
     if {$mode eq "off" && [llength $::QB_ECO_GUARDED]} {
-        set g [get_pins -quiet $::QB_ECO_GUARDED]   ;# (by name: the fix passes edit the netlist in between)
-        if {[sizeof_collection $g] != [llength $::QB_ECO_GUARDED]} { error "qb_eco_guard $ty off: [sizeof_collection $g] of [llength $::QB_ECO_GUARDED] guarded pins found" }
-        remove_$ty $g; set ::QB_ECO_GUARDED {}
+        set g [qb_pt_pp $::QB_ECO_GUARDED]   ;# (by name: the fix passes edit the netlist in between)
+        set n [expr {[sizeof_collection [lindex $g 0]] + [sizeof_collection [lindex $g 1]]}]
+        if {$n != [llength $::QB_ECO_GUARDED]} { error "qb_eco_guard $ty off: $n of [llength $::QB_ECO_GUARDED] guarded pins / ports found" }
+        foreach c $g { if {[sizeof_collection $c]} { remove_$ty $c } }
+        set ::QB_ECO_GUARDED {}
     }
     set over 0; set band 0
     foreach e [qb_pt_drv_scan $ty $m] {
         lassign $e p x y o
         if {$o} { incr over } else { incr band }
-        if {$mode eq "on" && $m > 0} { set_$ty [expr {$y * (1 - $m)}] [get_pins $p]; lappend ::QB_ECO_GUARDED $p }
+        if {$mode eq "on" && $m > 0} {
+            foreach c [qb_pt_pp [list $p]] { if {[sizeof_collection $c]} { set_$ty [expr {$y * (1 - $m)}] $c } }
+            lappend ::QB_ECO_GUARDED $p
+        }
     }
     return "margin $m over $over band $band guarded [llength $::QB_ECO_GUARDED]"
 }

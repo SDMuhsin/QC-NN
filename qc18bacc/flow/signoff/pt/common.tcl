@@ -43,10 +43,12 @@
 #                             (get_clock_network_objects + the clock sources; the latter against QC_CLK_TRAN_MAX, with
 #                             the worst clock-network transition) and max-capacitance violators, each report_constraint's
 #                             and the pins over their limit by the pin attributes (qb_pt_drv_viol; max_capacitance R122,
-#                             max_transition R123); returns "max_transition
+#                             max_transition R123; ports R124); returns "max_transition
 #                             N max_capacitance N clock_max_transition N" (a QB_PT_SIGNOFF gate line, blk.tcl)
-#   qb_pt_async <fh>          recovery / removal violators (checks of asynchronous set / clear pins; report_constraint
-#                             -recovery / -removal -all_violators): constraint types of their own, outside the -max_delay /
+#   qb_pt_slack_viol <check>  setup / hold / recovery / removal violators: report_constraint's and every endpoint of a
+#                             path with slack < 0 (R124, see the proc; blk.tcl's setup / hold gates, qb_pt_async_count)
+#   qb_pt_async <fh>          recovery / removal violators (checks of asynchronous set / clear pins; qb_pt_slack_viol,
+#                             report_constraint -recovery / -removal): constraint types of their own, outside the -max_delay /
 #                             -min_delay reports the setup / hold counts read.  The clock-gating checks are inside those
 #                             ([M] r91b ss / ff, every check made to fail: the 227 clock_gating_setup / _hold endpoints
 #                             of the ICG E pins, group **clock_gating_default**, are 227 of the 31527 -max_delay / -min_delay
@@ -63,7 +65,7 @@
 #                             has no row of that type or its Total is 0 (R121; round-20 finding: a Total > 0 with no check
 #                             met or violated, i.e. all untested, was n/a too), and report_constraint lists no violator;
 #                             untested checks count unless signoff/pt/untested_except.txt declares them, and
-#                             report_constraint's violators must be the coverage's (R121; qb_pt_na_judge; the ECO judges
+#                             the violators (slack < 0, R124) must be the coverage's (R121; qb_pt_na_judge; the ECO judges
 #                             them the same, qb_pt_na_split, R122).  The reason is
 #                             one "QB_PT_NA <key> <reason>" log line; a "<key> <value>: <why>" line to fh.  common/env.sh qb_pt
 #                             passes n/a only for a key with such a line (and reason), signoff/verdict.py prints the reason
@@ -84,7 +86,7 @@
 #                             qb_pt_ann's pin-to-pin gate every net with a load is driven and annotated: r91b [M] the
 #                             829 driverless nets have no load, bus bits the flattened netlist leaves dangling)
 #   qb_pt_si_checks <fh> <rpt> [<noise state>]  sign-off checks beyond delta delay (R67): the clock pulse checks
-#                             (report_constraint -min_pulse_width / -min_period -all_violators; n/a: qb_pt_na), then crosstalk noise /
+#                             (qb_pt_pulse_viol, R124; n/a: qb_pt_na), then crosstalk noise /
 #                             glitch (update_noise on the coupled SPEF against the CCS-noise immunity of the libraries;
 #                             report_noise -all_violators, every listed pin counts, above_low and below_high) ->
 #                             <rpt>_pulse.rpt, <rpt>_noise.rpt, a "signoff ..." line to fh and QB_PT_SIGNOFF on stdout,
@@ -207,18 +209,28 @@ array set ::QB_PT_DRV_ATTR {
     max_transition  {drc_actual_max_transition constraining_max_transition}
     max_capacitance {drc_actual_max_capacitance drc_constraining_max_capacitance}
 }
-# qb_pt_drv_scan <max_transition|max_capacitance> [<margin>]: {pin value limit over} of every pin whose value is at or above
-# limit x (1 - margin) by those attributes, over = value > limit (the ECO's guard band, signoff/pt/drv_eco.tcl qb_eco_guard;
-# margin 0: the pins at or over their limit)
+# qb_pt_drv_scan <max_transition|max_capacitance> [<margin>]: {name value limit over} of every pin and port whose value is
+# at or above limit x (1 - margin) by those attributes (ports have them too, R124), over = value > limit (the ECO's guard
+# band, signoff/pt/drv_eco.tcl qb_eco_guard; margin 0: the pins / ports at or over their limit)
 proc qb_pt_drv_scan {ty {m 0}} {
     lassign $::QB_PT_DRV_ATTR($ty) a l
-    set P [get_pins -quiet -hierarchical -filter "defined($a) && defined($l)"]
-    set out {}; set i -1
-    foreach x [get_attribute -quiet $P $a] y [get_attribute -quiet $P $l] {
-        incr i
-        if {$x >= $y * (1 - $m)} { lappend out [list [get_object_name [index_collection $P $i]] $x $y [expr {$x > $y}]] }
+    set f "defined($a) && defined($l)"
+    set out {}
+    foreach P [list [get_pins -quiet -hierarchical -filter $f] [get_ports -quiet * -filter $f]] {
+        set i -1
+        foreach x [get_attribute -quiet $P $a] y [get_attribute -quiet $P $l] {
+            incr i
+            if {$x >= $y * (1 - $m)} { lappend out [list [get_object_name [index_collection $P $i]] $x $y [expr {$x > $y}]] }
+        }
     }
     return $out
+}
+# qb_pt_pp <names>: {pins ports} of leaf pin names (with a /) and port names (without), two collections (qb_pt_drv_scan's
+# names back as objects: the ECO's guard, drv_eco.tcl)
+proc qb_pt_pp {names} {
+    set p {}; set q {}
+    foreach n $names { if {[string first / $n] >= 0} { lappend p $n } else { lappend q $n } }
+    return [list [get_pins -quiet $p] [get_ports -quiet $q]]
 }
 # qb_pt_drv_viol <max_transition|max_capacitance>: {violators n_report n_attributes}: the pins / ports over their limit =
 # report_constraint's violators and every pin whose value exceeds its constraining limit by the pin attributes (strict >),
@@ -233,17 +245,49 @@ proc qb_pt_drv_scan {ty {m 0}} {
 # pin-level limit stepped under the nearest data pin and clock-network pin, limits 0.16 .. 0.50 ns: not listed at an
 # excess of 1.9e-5 ns, listed at 2.1e-5, at -significant_digits 6 and the default alike: an absolute ~2e-5 library
 # units), for the clock-path limit (constraining_max_transition = QC_CLK_TRAN_MAX there) too; that data had no pin in
-# the gap (report_constraint 0 / 10 / 5 = the scan's).  A port is in report_constraint's list only (get_pins has no ports).
+# the gap (report_constraint 0 / 10 / 5 = the scan's).  Ports the same (R124 [M] rgr rg6f907f1a ff_rcb, a port-level
+# limit stepped under the port's value: output vld_o max_transition, input rst_n max_transition / max_capacitance not
+# listed at an excess of 1.5e-5, listed at 2.5e-5; output ports have no max_capacitance check): the scan reads ports too.
 proc qb_pt_drv_viol {ty} {
     redirect -variable r { report_constraint -$ty -all_violators -nosplit }
     set v [qb_pt_viol_pins $r]; set a {}
     foreach e [qb_pt_drv_scan $ty] { if {[lindex $e 3]} { lappend a [lindex $e 0] } }
     return [list [lsort -unique [concat $v $a]] [llength $v] [llength $a]]
 }
+# qb_pt_slack_viol <setup|hold|recovery|removal>: {violators n_report tns}: the endpoints of that check with a negative
+# slack, sorted (the endpoints of every timed path of slack < 0, get_timing_paths: one path per endpoint and path group, all
+# groups; a register async pin's paths are its recovery / removal checks, all_registers -async_pins, every other endpoint's
+# setup / hold); n_report = report_constraint's violators of the type (-max_delay / -min_delay / -recovery / -removal),
+# each of which must be such an endpoint (error otherwise); tns = the sum of each violator's worst slack (ns).  The
+# sign-off setup / hold (blk.tcl) and recovery / removal (qb_pt_async_count) gates and the ECO's counts (drv_eco.tcl
+# qb_eco_timing_count).  Why not report_constraint alone (R124 [M] rgr rg6f907f1a ff_rcb, one path seeded by a clock
+# uncertainty step; recovery / removal on a flop with an async clear added in the session): it does not list a
+# violator of slack -1.9e-5 ns or above, it lists -2.1e-5 (setup, hold, recovery, removal alike; report_timing labels it
+# "MET: ignoring floating-point imprecision"), the same ~2e-5 absolute tolerance as the DRV checks (qb_pt_drv_viol); col
+# d103 ff_rcb / ss setup the same at 4x the path delay.  [M] equal counts at real violations: setup 22 / 130, hold 164 /
+# 223 endpoints both ways.
+proc qb_pt_slack_viol {ck} {
+    lassign [dict get {setup {max_delay max 0} hold {min_delay min 0} recovery {recovery max 1} removal {removal min 1}} $ck] t dt as
+    redirect -variable r { report_constraint -$t -all_violators -nosplit }
+    set v [qb_pt_viol_pins $r]
+    foreach p [get_object_name [all_registers -async_pins]] { set A($p) 1 }
+    set cap 1000000
+    set P [get_timing_paths -delay_type $dt -max_paths $cap -slack_lesser_than 0]
+    if {[sizeof_collection $P] >= $cap} { error "qb_pt_slack_viol $ck: $cap paths of slack < 0 or more (a path group may be cut)" }
+    set w [dict create]
+    foreach_in_collection p $P {
+        set e [get_object_name [get_attribute $p endpoint]]
+        if {[info exists A($e)] != $as} continue
+        set s [get_attribute $p slack]
+        if {![dict exists $w $e] || $s < [dict get $w $e]} { dict set w $e $s }
+    }
+    set miss [lmap e $v { if {[dict exists $w $e]} continue; set e }]
+    if {[llength $miss]} { error "qb_pt_slack_viol $ck: [llength $miss] report_constraint violators without a path of slack < 0 ([lrange $miss 0 4])" }
+    set tns 0.0; dict for {e s} $w { set tns [expr {$tns + $s}] }
+    return [list [lsort [dict keys $w]] [llength $v] $tns]
+}
 proc qb_pt_async_count {} {
-    redirect -variable r { report_constraint -recovery -all_violators -nosplit }
-    redirect -variable m { report_constraint -removal -all_violators -nosplit }
-    return "recovery [regexp -all -line {VIOLATED} $r] removal [regexp -all -line {VIOLATED} $m]"
+    return "recovery [llength [lindex [qb_pt_slack_viol recovery] 0]] removal [llength [lindex [qb_pt_slack_viol removal] 0]]"
 }
 proc qb_pt_async {fh} {
     set l [qb_pt_na [qb_pt_async_count] $fh]
@@ -385,8 +429,11 @@ proc qb_pt_untested_except {{file ""}} {
     }
     return $out
 }
-# qb_pt_na_judge <key> <count> <report_constraint -<key> text> <coverage text> <exceptions>: {value why untested} of one
-# check type of ::QB_PT_NA_KEYS (qb_pt_na_eval; pure, on report texts, so seeded reports test it).  <coverage text> =
+# qb_pt_na_judge <key> <count> <violators> <note> <coverage text> <exceptions>: {value why untested} of one
+# check type of ::QB_PT_NA_KEYS (qb_pt_na_eval; pure, on report texts, so seeded reports test it).  <violators> =
+# qb_pt_na_viol's "<section>:<pin>[(<edge>)]" (the checks of slack < 0, R124: report_constraint's own rows omit those
+# above -2e-5 ns, which the coverage counts violated: [M] rgr rg6f907f1a ff_rcb, min pulse width / recovery / removal
+# seeded at -1e-5 -> coverage violated 1, report_constraint 0), <note> its remark.  <coverage text> =
 # report_analysis_coverage -status_details {untested violated} -check_type <keys>: the summary table (header "Type of
 # Check Total Met Violated Untested", a dash line, one row "<type> <total> <met> (<%>) <violated> (<%>) <untested> (<%>)"
 # per type, a dash line, the row "All Checks" of the same form), then the checks "<pin> [<related pin>] [<clock>] <type>
@@ -395,7 +442,8 @@ proc qb_pt_untested_except {{file ""}} {
 #   -1     the coverage report does not parse (R122; round-21 finding: a row of the type that failed to parse read as "no
 #          <type> check", i.e. n/a: every row of the summary table must parse, and the All Checks totals must be the sum of
 #          the rows), its untested / violated rows of the type are not its Untested / Violated
-#          count, or (R121; round-20 hardening) report_constraint's violators disagree with the coverage's violated checks:
+#          count, or (R121; round-20 hardening) the violators disagree with the coverage's violated checks (a coverage
+#          check's (rise) / (fall) aside: the recovery / removal endpoint is the pin, R124 [M] above):
 #          a violator outside the clock_tree_pulse_width section that is no violated check, or a violated check that is no
 #          violator ([M] a min pulse width seeded on qb_clk: rgr rg822a612a ss 2 ns, report_constraint 259
 #          sequential_clock_pulse_width + 13 clock_tree_pulse_width rows (clock buffers, the clk port), the coverage 259
@@ -406,7 +454,7 @@ proc qb_pt_untested_except {{file ""}} {
 #          > 0 and every check untested was n/a, so nothing was checked); an exception (<exceptions>,
 #          qb_pt_untested_except) covers a check of its type whose whole pin name its regexp matches, of the same
 #          PrimeTime untested reason
-proc qb_pt_na_judge {k v rc cov exc} {
+proc qb_pt_na_judge {k v viol note cov exc} {
     # the summary table, line by line: the rows between the dash line under the header and the next dash line, then All
     # Checks (the check list after it has a dash line of its own)
     set L [split $cov "\n"]; set dash {^-{20,}[ \t]*$}
@@ -429,22 +477,19 @@ proc qb_pt_na_judge {k v rc cov exc} {
     } else {
         lassign {0 0 0 0} tot met vio un; set what "report_analysis_coverage: no $k check"
     }
-    # report_constraint's violator rows "<pin> [(high|low)] ... (VIOLATED) ..." by section (a line of one word; [ \t],
-    # not \s: \s also matches the newline): S = outside clock_tree_pulse_width, T = in it, each as "<pin>[(<edge>)]"
-    set sec {}; set S {}; set T {}
-    foreach l [split $rc "\n"] {
-        if {[regexp {^[ \t]+([a-z_]+)[ \t]*$} $l -> sec]} continue
-        if {![string match {*(VIOLATED)*} $l]} continue
-        if {![regexp {^[ \t]*(\S+)(?:[ \t]+(\((?:high|low)\)))?} $l -> pin e]} { return [list -1 "$what; report_constraint -$k: unparsed row '$l'" 0] }
-        if {$sec eq "clock_tree_pulse_width"} { lappend T $pin$e } else { lappend S $pin$e }
+    # the violators by section: S = outside clock_tree_pulse_width, T = in it, each as "<pin>[(<edge>)]"
+    set S {}; set T {}
+    foreach c $viol {
+        if {![regexp {^([a-z_]*):(.+)$} $c -> sec pin]} { return [list -1 "$what; -$k: unparsed violator '$c'" 0] }
+        if {$sec eq "clock_tree_pulse_width"} { lappend T $pin } else { lappend S $pin }
     }
-    # the coverage's violated checks "<pin>[(<edge>)] [<related pin>] [<clock>] <type> <slack>"
-    set V [lmap {- p} [regexp -all -inline -line "^(\\S+)\[ \t\]+(?:.*\[ \t\])?$k\[ \t\]+-?\[0-9.\]+\[ \t\]*$" $cov] { set p }]
+    # the coverage's violated checks "<pin>[(<edge>)] [<related pin>] [<clock>] <type> <slack>" (a (rise) / (fall) edge off)
+    set V [lmap {- p} [regexp -all -inline -line "^(\\S+)\[ \t\]+(?:.*\[ \t\])?$k\[ \t\]+-?\[0-9.\]+\[ \t\]*$" $cov] { regsub {\((?:rise|fall)\)$} $p {} }]
     if {[llength $V] != $vio} { return [list -1 "$what; [llength $V] violated $k rows listed" 0] }
     # every violator outside the clock-tree section is a violated coverage check, and every violated check a violator of
     # either section ([M] col r91b ss, 4 ns seeded: the 227 clock-gate CP pins are coverage checks listed under
     # clock_tree_pulse_width)
-    set rcw [expr {[regexp {no constraints of the specified types} $rc] ? "no constraints of the specified types" : "[llength $S] violators + [llength $T] clock_tree_pulse_width"}]
+    set rcw "[llength $S] violators + [llength $T] clock_tree_pulse_width[expr {$note ne "" ? " ($note)" : ""}]"
     foreach x {V S T} { array set in$x {}; foreach p [set $x] { set in${x}($p) 1 } }
     set miss [concat [lmap p $S { if {[info exists inV($p)]} continue; set p }] [lmap p $V { if {[info exists inS($p)] || [info exists inT($p)]} continue; set p }]]
     if {[llength $miss]} { return [list -1 "$what; report_constraint -$k: $rcw: [llength $miss] violators not the coverage's ([lrange $miss 0 4])" 0] }
@@ -468,10 +513,20 @@ proc qb_pt_na_eval {counts} {
     set out {}
     foreach {k v} $counts {
         if {$k ni $::QB_PT_NA_KEYS} continue
-        redirect -variable rc { report_constraint -$k -all_violators -nosplit }
-        dict set out $k [qb_pt_na_judge $k $v $rc $cov $exc]
+        dict set out $k [qb_pt_na_judge $k $v {*}[qb_pt_na_viol $k] $cov $exc]
     }
     return $out
+}
+# qb_pt_na_viol <key of ::QB_PT_NA_KEYS>: {violators note} for qb_pt_na_judge: the checks of slack < 0 as
+# "<section>:<pin>[(<edge>)]" (qb_pt_pulse_viol; recovery / removal: qb_pt_slack_viol's endpoints, section ""), note =
+# report_constraint's "no constraints of the specified types" when it says so, its violator count otherwise
+proc qb_pt_na_viol {k} {
+    if {$k in {recovery removal}} {
+        lassign [qb_pt_slack_viol $k] v n
+        return [list [lmap e $v { set e ":$e" }] "report_constraint $n"]
+    }
+    lassign [qb_pt_pulse_viol $k] v r
+    return [list $v [expr {[regexp {no constraints of the specified types} $r] ? "no constraints of the specified types" : "report_constraint [regexp -all -line {VIOLATED} $r]"}]]
 }
 # qb_pt_na <counts> <fh>: the sign-off counts with each key of ::QB_PT_NA_KEYS judged (qb_pt_na_eval: its value replaces
 # the count; one "<key> <value>: <why>" line to fh); n/a also gives the log line "QB_PT_NA <key> <why>", which common/env.sh
@@ -504,13 +559,38 @@ proc qb_pt_na_split {counts} {
     }
     return $out
 }
-# qb_pt_pulse [<rpt>]: "min_pulse_width N min_period N" violators (report_constraint -all_violators), both reports to
+# qb_pt_pulse_viol <min_pulse_width|min_period>: {violators report_constraint_text}: the checks "<section>:<pin>[(<edge>)]"
+# of slack < 0 in the full check report (report_min_pulse_width / report_min_period, every check, 10 digits), sorted
+# unique; every VIOLATED row of report_constraint -all_violators must be one of them, and every check row ("(MET" /
+# "(VIOLATED") of either report must parse (error otherwise).  Why (R124 [M] rgr rg6f907f1a ff_rcb, set_min_pulse_width
+# stepped on one register clock pin): report_constraint lists the check at slack -1.5e-5 ns as "(MET: ignoring
+# floating-point imprecision)", VIOLATED from -2.5e-5, the tolerance of qb_pt_slack_viol
+proc qb_pt_pulse_viol {ty} {
+    redirect -variable r { report_constraint -$ty -all_violators -nosplit }
+    redirect -variable f { report_$ty -nosplit -significant_digits 10 }
+    set row {^[ \t]*(\S+)(?:[ \t]+(\((?:high|low)\)))?[ \t]+(-?[0-9.]+)[ \t]+(-?[0-9.]+)[ \t]+(-?[0-9.]+)[ \t]+\((MET|VIOLATED)}
+    array set V {f {} r {}}
+    foreach x {f r} {
+        set sec ""
+        foreach l [split [set $x] "\n"] {
+            if {[regexp {^[ \t]+([a-z_]+)[ \t]*$} $l -> sec]} continue
+            if {![regexp {\((?:MET|VIOLATED)} $l]} continue
+            if {![regexp $row $l -> pin e - - s st]} { error "qb_pt_pulse_viol $ty: unparsed check row '$l'" }
+            if {$x eq "f" ? $s < 0 : $st eq "VIOLATED"} { lappend V($x) $sec:$pin$e }
+        }
+    }
+    foreach c $V(f) { set in($c) 1 }
+    set miss [lmap c $V(r) { if {[info exists in($c)]} continue; set c }]
+    if {[llength $miss]} { error "qb_pt_pulse_viol $ty: [llength $miss] report_constraint violators not of slack < 0 in report_$ty ([lrange $miss 0 4])" }
+    return [list [lsort -unique $V(f)] $r]
+}
+# qb_pt_pulse [<rpt>]: "min_pulse_width N min_period N" violators (qb_pt_pulse_viol), both report_constraint reports to
 # <rpt>_pulse.rpt when given (qb_pt_si_checks; the ECO's pre-fix record, signoff/pt/drv_eco.tcl)
 proc qb_pt_pulse {{rpt ""}} {
-    redirect -variable w { report_constraint -min_pulse_width -all_violators -nosplit }
-    redirect -variable p { report_constraint -min_period -all_violators -nosplit }
-    if {$rpt ne ""} { redirect ${rpt}_pulse.rpt { puts $w; puts $p } }
-    return "min_pulse_width [regexp -all -line {VIOLATED} $w] min_period [regexp -all -line {VIOLATED} $p]"
+    lassign [qb_pt_pulse_viol min_pulse_width] w wr
+    lassign [qb_pt_pulse_viol min_period] p pr
+    if {$rpt ne ""} { redirect ${rpt}_pulse.rpt { puts $wr; puts $pr } }
+    return "min_pulse_width [llength $w] min_period [llength $p]"
 }
 # qb_pt_noise_undriven_pins (after update_noise): driver pins PrimeTime holds with no model at all (check_noise "none",
 # both regions; 0, or the noise count is not evidence); -1 when the report has no such row

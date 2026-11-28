@@ -91,16 +91,18 @@ if {[qb_blk_has]} {
     foreach {k a} [qb_blk_hook hold $regs] { fl $fh $k [get_timing_paths -delay_type min -max_paths 1 {*}$a] $per }
     qb_blk_hook lines $fh
 }
-redirect -variable hv { report_constraint -min_delay -all_violators -nosplit }
-puts $fh "hold_violating_endpoints [regexp -all -line {VIOLATED} $hv]"
-redirect -variable sv { report_constraint -max_delay -all_violators -nosplit }
-puts $fh "setup_violating_endpoints [regexp -all -line {VIOLATED} $sv]"
+# endpoints of slack < 0 (R124: report_constraint's tolerance, signoff/pt/common.tcl qb_pt_slack_viol)
+foreach k {hold setup} {
+    lassign [qb_pt_slack_viol $k] v n
+    set nv($k) [llength $v]
+    puts $fh "${k}_violating_endpoints $nv($k) (report_constraint $n)"
+}
 set drv [qb_pt_drv $fh]
 set as [qb_pt_async $fh]
 # R68: setup / hold / DRV violators gate the run too (common/env.sh qb_pt fails on any non-zero QB_PT_SIGNOFF count;
 # before, only noise / pulse / period did, so a DRV violator was reported but passed the post step); recovery /
 # removal too (signoff/pt/common.tcl qb_pt_async; the clock-gating checks are in setup / hold)
-puts "QB_PT_SIGNOFF setup [regexp -all -line {VIOLATED} $sv] hold [regexp -all -line {VIOLATED} $hv] $drv $as"
+puts "QB_PT_SIGNOFF setup $nv(setup) hold $nv(hold) $drv $as"
 qb_pt_coverage $fh
 # path evidence (worst N per class whatever the slack, signoff/pt/common.tcl qb_pt_paths)
 set r $dir/rpt/pt_blk_$corner
