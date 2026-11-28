@@ -12,8 +12,10 @@ instead of 12356 ports, ETM MEXT-97).  Concatenations count bit by bit (R114; hu
 bit selects, sized constants), paired from the LSB, and any port bit assigned from a port bit fails; an assign whose
 sides cannot be expanded to equal widths joins every bit it names.  Chains count too (R115): two port bits joined
 through wires by several assigns ('assign w = a; assign b = w;') fail, and so does each assignment of a statement that
-lists several ('assign a = b, c = d;').  Prints one PORTCHECK line (port_to_port_assigns = the groups of port bits the
-assigns join), then one PORTCHECK_DIFF line per differing port (at most 10).
+lists several ('assign a = b, c = d;').  Verilog escaped identifiers ('\\act[3]_x ': a backslash up to white space, any
+character in between, one name) are names of their own everywhere (R127; round-25 finding: '\\act[3]_x' in an assign
+was read as the bus act, bit 3, and a ',', ';' or '//' in one split it).  Prints one PORTCHECK line (port_to_port_assigns
+= the groups of port bits the assigns join), then one PORTCHECK_DIFF line per differing port (at most 10).
 """
 import re
 import sys
@@ -22,29 +24,40 @@ import sys
 DECL = re.compile(r'^\s*(input|output|inout)\b\s*(?:\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\])?\s*(.*)$', re.S)
 ASSIGN = re.compile(r'^\s*assign\b(.*)$', re.S)
 WIRE = re.compile(r'^\s*wire\b\s*(?:\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\])?\s*(.*)$', re.S)
-ELEM = re.compile(r"^\\?([^\s\[\]{}]+)\s*(?:\[\s*(-?\d+)\s*(?::\s*(-?\d+)\s*)?\])?$")
+# an identifier, escaped (group 1, without its backslash) or simple (group 2), with an optional bit / part select
+ELEM = re.compile(r"^(?:\\(\S+)|([A-Za-z_][\w$]*))\s*(?:\[\s*(-?\d+)\s*(?::\s*(-?\d+)\s*)?\])?$")
+IDENT = re.compile(r"\\(\S+)|(?<!['\w$])([A-Za-z_][\w$]*)")   # every identifier of a text (not the base letter of a constant)
+STMT = re.compile(r'(?:\\\S*|[^;\\])+')   # the statements of a module body: text between ';' outside escaped identifiers
+COMMENT = re.compile(r'(\\\S+)|//[^\n]*|/\*.*?\*/', re.S)   # comments, escaped identifiers kept whole
 CONST = re.compile(r"^(\d+)\s*'\s*[sS]?[bBoOdDhH]\s*[0-9a-fA-FxXzZ_?]+$")
 
 
 def top_module(path, top):
     with open(path) as f:
         text = f.read()
+    text = COMMENT.sub(lambda c: c.group(1) or ' ', text)
     m = re.search(r'^\s*module\s+' + re.escape(top) + r'\b(.*?)^\s*endmodule', text, re.S | re.M)
     if not m:
         sys.exit(f'PORTCHECK FAIL no module {top} in {path}')
-    return re.sub(r'//[^\n]*', '', m.group(1))
+    return m.group(1)
+
+
+def name(n):
+    """the name of a declared identifier: an escaped one without its backslash"""
+    n = n.strip()
+    return n[1:] if n.startswith('\\') else n
 
 
 def ports(body, path):
     """{base name: (direction, msb, lsb)} of the port declarations of a module body (msb = lsb = None: a scalar)"""
     decl = {}
-    for stmt in body.split(';'):
+    for stmt in STMT.findall(body):
         d = DECL.match(stmt)
         if not d:
             continue
         r = (int(d.group(2)), int(d.group(3))) if d.group(2) else (None, None)
-        for n in d.group(4).split(','):
-            n = n.strip().lstrip('\\')
+        for n in top_split(d.group(4), ','):
+            n = name(n)
             if n:
                 if n in decl:
                     sys.exit(f'PORTCHECK FAIL port {n} declared twice in {path}')
@@ -55,12 +68,12 @@ def ports(body, path):
 def wires(body):
     """{name: (msb, lsb)} of the wire declarations of a module body (scalars: (None, None))"""
     w = {}
-    for stmt in body.split(';'):
+    for stmt in STMT.findall(body):
         d = WIRE.match(stmt)
         if d:
-            for n in d.group(3).split(','):
-                if n.strip():
-                    w[n.strip().lstrip('\\')] = (int(d.group(1)), int(d.group(2))) if d.group(1) else (None, None)
+            for n in top_split(d.group(3), ','):
+                if name(n):
+                    w[name(n)] = (int(d.group(1)), int(d.group(2))) if d.group(1) else (None, None)
     return w
 
 
@@ -68,7 +81,7 @@ def expand(side, ranges):
     """the bits of one assign side, MSB first: (name, bit) per bit (bit None: a scalar; name None: a constant bit);
     None when it cannot be expanded (unknown construct, replication)"""
     s = side.strip()
-    items = [x.strip() for x in s[1:-1].split(',')] if s.startswith('{') and s.endswith('}') else [s]
+    items = [x.strip() for x in top_split(s[1:-1], ',')] if s.startswith('{') and s.endswith('}') else [s]
     out = []
     for x in items:
         c = CONST.match(x)
@@ -76,20 +89,23 @@ def expand(side, ranges):
             out += [(None, None)] * int(c.group(1))
             continue
         e = ELEM.match(x)
-        if not e or '{' in x:
+        if not e:
             return None
-        n, a, b = e.group(1), e.group(2), e.group(3)
-        m, l = ranges.get(n, (None, None))
-        if a is None and m is None:
-            out.append((n, None))
-        elif a is None:
-            step = -1 if m >= l else 1
-            out += [(n, i) for i in range(m, l + step, step)]
-        else:
-            a = int(a); b = a if b is None else int(b)
-            step = -1 if a >= b else 1
-            out += [(n, i) for i in range(a, b + step, step)]
+        out += name_bits(e.group(1) or e.group(2), e.group(3), e.group(4), ranges)
     return out
+
+
+def name_bits(n, a, b, ranges):
+    """the bits (name, bit), MSB first, of identifier n with the select [a:b] / [a] (a None: no select)"""
+    m, l = ranges.get(n, (None, None))
+    if a is None and m is None:
+        return [(n, None)]
+    if a is None:
+        a, b = m, l
+    else:
+        a = int(a); b = a if b is None else int(b)
+    step = -1 if a >= b else 1
+    return [(n, i) for i in range(a, b + step, step)]
 
 
 def top_split(s, sep):
@@ -114,7 +130,7 @@ def top_split(s, sep):
 def assignments(body):
     """(lhs, rhs, text) of every assignment of the module's assign statements ('assign a = b, c = d;' is two, R115);
     rhs None when the text is not one '<lhs> = <rhs>'"""
-    for st in body.split(';'):
+    for st in STMT.findall(body):
         a = ASSIGN.match(st)
         for x in top_split(a.group(1), ',') if a else []:
             lr = top_split(x, '=')
@@ -135,11 +151,11 @@ def port_groups(body, pp, ranges):
     def join(xs):
         for x in xs[1:]:
             up[find(x)] = find(xs[0])
-    names = lambda s: sorted(set(re.findall(r"(?<!['\w$\\])\\?([A-Za-z_][\w$]*)", s)))   # (not the base letter of a constant)
+    names = lambda s: sorted(set(e or n for e, n in IDENT.findall(s)))
     for lhs, rhs, _ in assignments(body):
         a, b = expand(lhs, ranges), (None if rhs is None else expand(rhs, ranges))
         if a is None or b is None or len(a) != len(b):
-            join([x for n in names(lhs + ' ' + (rhs or '')) for x in expand(n, ranges)])
+            join([x for n in names(lhs + ' ' + (rhs or '')) for x in name_bits(n, None, None, ranges)])
         else:
             for x, y in zip(a, b):
                 if x[0] is not None and y[0] is not None:

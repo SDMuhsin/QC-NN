@@ -69,8 +69,11 @@ proc qb_eco_loads {c} {
     set l {}
     if {[sizeof_collection $n]} {
         set n [get_nets -quiet -segments $n]
-        set l [concat [get_object_name [get_pins -quiet -leaf -of_objects $n -filter "direction==in"]] \
-            [get_object_name [get_ports -quiet -of_objects $n -filter "direction==out"]]]
+        # (each collection named only when not empty: PrimeTime's get_object_name of an empty one warns SEL-003, R127 [M]
+        # rgr rg2980287a, a new cell driving no output port)
+        foreach x [list [get_pins -quiet -leaf -of_objects $n -filter "direction==in"] [get_ports -quiet -of_objects $n -filter "direction==out"]] {
+            if {[sizeof_collection $x]} { lappend l {*}[get_object_name $x] }
+        }
     }
     if {![llength $l]} { error "qb_eco_loads: [get_object_name $c] drives no leaf input pin and no output port (an empty load record compares nothing)" }
     return [lsort -unique $l]

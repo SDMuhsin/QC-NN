@@ -666,8 +666,26 @@ blk_cal_reports() {
         [ -z "$q" ] || echo "$d/calibre/${w%%:*}/$q"
     done
 }
+# blk_rulechecks <dir>:<mode> ...: per DRC / antenna run one line "RULECHECKS <mode> PASS|FAIL executed <n|none> expected
+# <n|none> edits <the record's words>": the RULECHECK lines with a result count of its summary report (blk_cal_reports)
+# against the count signoff/calibre/rulechecks.txt commits for its deck edit record (calibre/<dir>/deck_edits.txt);
+# exit status 0 when every one passes.  R127 (round-25 finding: only the regression compared the count, with its
+# reference): signoff/verdict.py gate rulechecks, common/regress.sh check rulechecks
+blk_rulechecks() {
+    local w m r n k e x b=0
+    for w; do
+        m=${w#*:}; r=$(blk_cal_reports "$w:DRC")
+        n=$([ -n "$r" ] && [ -f "$r" ] && awk '/^RULECHECK .* TOTAL Result Count = / { n++ } END { print n + 0 }' "$r" || echo none)
+        k=$(sed -n "s/^deck_edits $m //p" "$d/calibre/${w%%:*}/deck_edits.txt" 2> /dev/null | head -n 1)
+        e=$([ -n "$k" ] && awk -v m="$m" -v k="$k" '$1 == m { c = $2; $1 = $2 = ""; sub(/^ +/, ""); if ($0 == k) { print c; exit } }' "$QBF/signoff/calibre/rulechecks.txt")
+        [ "$n" != none ] && [ "$n" = "${e:-none}" ] && x=PASS || { x=FAIL; b=1; }
+        echo "RULECHECKS $m $x executed $n expected ${e:-none} edits ${k:-none}"
+    done
+    return $b
+}
 # PrimeTime in every sign-off corner on the ICC2 netlist + SPEF (fails on any setup / hold / DRV / noise / min pulse width
-# / min period violator, common/env.sh qb_pt), then the ETMs of every corner (R71; fails on MEXT-6 / MEXT-80 (R111) / MEXT-81 / MEXT-97)
+# / min period violator, common/env.sh qb_pt), then the ETMs of every corner (R71; fails on MEXT-6 / MEXT-80 (R111) / MEXT-81 / MEXT-97
+# and, R127, on an extract_model warning signoff/etm/warn_allow.txt does not list: blk_etm_warnings)
 blk_post() {
     local l; l=$(blk_label) || return 1
     # the SPEFs PrimeTime reads are the extract step's of label $l, from the netlist + fill DEF as they are now (its record,
@@ -697,17 +715,37 @@ blk_post() {
           e=out/etm/${BLK_TOP}_$c; rm -f "$e.lib" "${e}_lib.db" "${e}_ref.txt"
           i=$(blk_md5 "out/$BLK_TOP.v" "out/${BLK_TOP}_${c}_pt.spef.gz") || { r=1; continue; }
           q=0; QC_CORNER=$c qb_pt -nosignoff "etm_$c.log" pt_shell -f "$QBF/signoff/etm/etm.tcl" || q=1
-          ! blk_etm_warnings "etm_$c.log" | head -n 3 | grep . || { echo "ETM $c: table limit / port aggressor filter / driving cell / feedthrough warnings"; q=1; }
+          w=$(blk_etm_warnings "etm_$c.log"); [ $? = 1 ] || { head -n 3 <<< "$w"; echo "ETM $c: MEXT-6/80/81/97 or extract_model warnings not in signoff/etm/warn_allow.txt (blk_etm_warnings)"; q=1; }
           [ -s "$e.lib" ] && [ -s "${e}_lib.db" ] && [ -s "${e}_ref.txt" ] && ! [ "${e}_lib.db" -ot "$e.lib" ] && ! [ "${e}_ref.txt" -ot "${e}_lib.db" ] \
               || { echo "ETM $c: $e.lib / _lib.db / _ref.txt missing, empty or out of order"; q=1; }
           [ $q = 0 ] && blk_chain etm "$c" "$l" "$i" "$e.lib" "${e}_lib.db" "${e}_ref.txt" "etm_$c.log" "etm_$c.log.time" "etm_${c}_parasitics.log" || r=1
           echo "ETM $c $(grep -c 'RC-011' "etm_$c.log") RC-011 lines"
       done; exit $r )
 }
-# blk_etm_warnings <log>: the lines of an ETM extraction log with a message the ETM must not have, by its exact ID
-# "(MEXT-6)" table limit, "(MEXT-80)" port aggressor filter (R111), "(MEXT-81)" driving cell, "(MEXT-97)" feedthrough
-# (R118; round-18 finding: the pattern matched longer IDs too, e.g. MEXT-61 / MEXT-810); signoff/verdict.py etm_log
-blk_etm_warnings() { grep -E '\(MEXT-(6|80|81|97)\)' "$1"; }
+# blk_etm_warnings <log>: the lines of an ETM extraction log with a message the ETM must not have; exit status 0 / 1 =
+# found / none (as grep), 2 = error (no log, or an allow-list line not "<ID> -- <reason>" or naming one of the four).
+# Anywhere in the log, by its exact ID: "(MEXT-6)" table limit, "(MEXT-80)" port aggressor filter (R111), "(MEXT-81)"
+# driving cell, "(MEXT-97)" feedthrough (R118; round-18 finding: the pattern matched longer IDs too, e.g. MEXT-61).
+# And (R127; round-25 finding: any other extract_model warning passed) every "Warning:" line of extract_model (from its
+# command line to the qb_etm_ref command line, signoff/etm/etm.tcl) whose ID signoff/etm/warn_allow.txt does not list,
+# a warning without an ID, and a log without the extract_model command line.  signoff/verdict.py etm_log, blk_post
+blk_etm_warnings() {
+    awk -v A="$QBF/signoff/etm/warn_allow.txt" '
+        BEGIN { while ((r = getline l < A) > 0) {
+                    if (l ~ /^[ \t]*(#|$)/) continue
+                    if (split(l, w, " ") < 3 || w[1] !~ /^[A-Z]+-[0-9]+$/ || w[1] ~ /^MEXT-(6|80|81|97)$/ || w[2] != "--") {
+                        print "blk_etm_warnings: bad line of " A ": " l > "/dev/stderr"; err = 1; exit 2 }
+                    ok[w[1]] = 1 }
+                if (r < 0) { print "blk_etm_warnings: no " A > "/dev/stderr"; err = 1; exit 2 } }
+        /\(MEXT-(6|80|81|97)\)/ { print; f = 1; next }
+        /^extract_model / { em = 1; seen = 1; next }
+        /^qb_etm_ref / { em = 0 }
+        em && /^Warning:/ { id = match($0, /\([A-Z]+-[0-9]+\) *$/) ? substr($0, RSTART + 1, RLENGTH - 1) : ""
+                            sub(/\).*/, "", id); if (!(id in ok)) { print; f = 1 } }
+        END { if (err) exit 2
+              if (!seen) { print "no extract_model command line in " FILENAME; f = 1 }
+              exit f ? 0 : 1 }' "$1"
+}
 # Views for the chip top: ICC2 abstract LEF with port antenna data + antenna / abutment / PG pin gates (flow/icc2/
 # abstract.tcl, on the label of out/, which it records in summary.txt for signoff/verdict.py) -> out/<top>.lef; ETM
 # gate (signoff/etm/etmcheck.py: against the netlist reference of the same session) of the post step's ETMs

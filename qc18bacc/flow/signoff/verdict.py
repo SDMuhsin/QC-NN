@@ -140,11 +140,13 @@ for c in corners:
     md5('pt', c)
     # ETM of the corner: extraction log evidence + its own markers, the model files, the scan of signoff/etm/etmcheck.py
     # (the warning lines: common/block.sh blk_etm_warnings, its stdout alone, R122; round-21 finding: stderr was merged in,
-    # so a stray line of sourcing env.sh / block.sh counted as a warning; its exit status 0 / 1 = found / none, else error)
+    # so a stray line of sourcing env.sh / block.sh counted as a warning; its exit status 0 / 1 = found / none, else error;
+    # R127: MEXT-6/80/81/97 anywhere and every extract_model warning signoff/etm/warn_allow.txt does not list)
     e = 'etm_%s.log' % c; et = text(e); ok, l = pt_log(e, '-nosignoff')
     done = ('QB_ETM_DONE %s' % c) in et.splitlines(); wrc, w = blk_sh('blk_etm_warnings %s' % e, False); bad = len(w.splitlines())
     gate('etm_log', c, ok and done and not bad and wrc in (0, 1) if ok is not None else None,
-         '%s; QB_ETM_DONE %d; MEXT-6/80/81/97 lines %d%s' % (l, done, bad, '' if wrc in (0, 1) else '; blk_etm_warnings exit status %d' % wrc))
+         '%s; QB_ETM_DONE %d; MEXT-6/80/81/97 or unlisted extract_model warning lines %d%s' % (
+             l, done, bad, ('; first: ' + w.splitlines()[0][:120]) if bad else '' if wrc in (0, 1) else '; blk_etm_warnings exit status %d' % wrc))
     db = lib[:-4] + '_lib.db'
     rc, out = sh('%s -I %s/signoff/etm/etmcheck.py %s' % (sys.executable, flow, lib)) if have(lib) else (None, '')
     gate('etmcheck', c, rc == 0 and have(db) if have(lib) else None, '%s; %s %d' % (last(out, 'ETMCHECK %s ' % lib) or out.strip()[-160:] or 'no ' + lib, db, have(db)))
@@ -155,7 +157,25 @@ for c in corners:
     md5('etm', c)
 
 # ICC2 gates recorded in summary.txt: dont_use of every step, the name / load gate of every ECO round, the abstract
-s = text('summary.txt')
+s = text('summary.txt'); sl = s.splitlines()
+def latest(head):   # the index of the last summary.txt line whose first words are head (None: no such line)
+    x = [i for i, l in enumerate(sl) if l.split()[:len(head)] == head]
+    return x[-1] if x else None
+# The gate lines of an ICC2 step are read from the attempt whose outputs are current (R127; round-25 finding: the last
+# matching line was read whichever attempt wrote it, so a later failed attempt's line, or an earlier one's, decided a
+# gate of the current layout): the step's latest completion record "icc2_done <step> <label>" (common/env.sh qb_icc2,
+# written when the step passed; the record flow_snapshot judges, R118 / R119) and the lines its attempt wrote before it,
+# i.e. after the last icc2_done or BLK_KNOBS line (common/block.sh blk_main: a new step instance) before the record.
+# (lab None: the step's latest record of any label: the abstract, whose label abstract_label judges)
+def attempt(step, lab=None):   # (the attempt's lines as one text, evidence); text None: no record
+    h = ['icc2_done', step] + ([lab] if lab else []); i = latest(h)
+    if i is None: return None, 'no "%s" record in summary.txt' % ' '.join(h)
+    j = max([k for k in range(i) if sl[k].startswith(('icc2_done ', 'BLK_KNOBS '))], default=-1)
+    return '\n'.join(sl[j + 1:i]), 'summary.txt lines %d..%d (the attempt of the last %s)' % (j + 2, i, ' '.join(h))
+def att_last(step, lab, rx):   # the attempt's last line matching rx (re.M) and its evidence: (match or None, evidence)
+    t, ev = attempt(step, lab)
+    m = list(re.finditer(rx, t, re.M)) if t is not None else []
+    return (m[-1] if m else None), ev
 # dont_use of the labels out/ was built through (icc2/common.tcl qb_done: "dont_use <label> ..."): init .. route, then the
 # ECO labels eco, eco2, ... up to the label of out/; the latest line of each, which must be there (R109; hunt round 12:
 # the latest line of every tag counted, so a later round's attempt that never became the label of out/, or a label of an
@@ -164,9 +184,11 @@ def eco_chain(lab):   # the ECO labels up to lab (route: none); None for a label
     m = re.match(r'^eco(\d*)$', lab)
     return [] if lab == 'route' else None if not m else ['eco'] + ['eco%d' % k for k in range(2, int(m.group(1) or 1) + 1)]
 chain = eco_chain(label)
-du = dict((l.split()[1], l) for l in s.splitlines() if l.startswith('dont_use ') and len(l.split()) > 1)
+def step_of(lab): return 'eco' if lab.startswith('eco') else lab   # the ICC2 step that makes a label of out/'s chain
 want = ['init', 'floorplan', 'place', 'cts', 'route'] + (chain or [])
-du_bad = ['%s: %s' % (k, du[k] if k in du else 'no line') for k in want if k not in du or not zeros(du[k], ('usable', 'design_cells'))]
+du = dict((k, att_last(step_of(k), k, r'^dont_use %s .*$' % k)) for k in want)
+du = dict((k, m.group(0)) for k, (m, _) in du.items() if m)
+du_bad = ['%s: %s' % (k, du[k] if k in du else 'no line of its current attempt') for k in want if k not in du or not zeros(du[k], ('usable', 'design_cells'))]
 gate('dont_use_icc2', '-', not du_bad if chain is not None else None,
      ('labels %s, latest line each; %s' % (' '.join(want), ' | '.join(du_bad) or du['route'])) if chain is not None else
      'label of out/ %s is not route / eco<n>' % (label or 'missing'))
@@ -183,20 +205,20 @@ else: gate('portcheck', '-', None, 'no out/%s.v or no synthesis tag ("init input
 # label (a failed earlier attempt of a round is not the layout); R117 (round-17 finding: only the round that built the
 # label of out/ was gated, so an earlier round's missing / mismatched objects passed under a later round)
 EN = ('missing', 'load_mismatch', 'record_mismatch', 'unparsed')
-en = [(lab, [l for l in s.splitlines() if l.startswith('%s eco names ' % lab)]) for lab in chain or []]
+en = [(lab, [m.group(0)] if m else []) for lab, (m, _) in ((lab, att_last('eco', lab, r'^%s eco names .*$' % lab)) for lab in chain or [])]
 if label == 'route': gate('eco_names', '-', True, 'label of out/ = route (no ECO round)')
 elif chain is None: gate('eco_names', '-', None, 'label of out/ %s is not route / eco<n>' % (label or 'missing'))
 else:
     bad = ['%s: %s' % (lab, ls[-1] if ls else 'no "%s eco names" line in summary.txt' % lab) for lab, ls in en if ls and not zeros(ls[-1], EN)]
     gone = [lab for lab, ls in en if not ls]
     gate('eco_names', '-', False if bad else None if gone else True,
-         ' | '.join(bad + ['no "%s eco names" line in summary.txt' % lab for lab in gone]) or ' | '.join(ls[-1] for _, ls in en))
+         ' | '.join(bad + ['no "%s eco names" line of the current icc2_done eco %s attempt in summary.txt' % (lab, lab) for lab in gone]) or ' | '.join(ls[-1] for _, ls in en))
 # place-and-route gates (icc2/common.tcl qb_track_check, qb_legality, qb_route_close; the last ECO round's route gate under
 # the label of out/): a database made before a gate existed has no line, which is MISSING
-def pnr(name, what, rx, ok):   # the last line in the gate's own format; an older record of the same step is not the gate
-    m = list(re.finditer(rx, s, re.M))
-    gate(name, '-', bool(ok(m[-1])) if m else None, m[-1].group(0) if m else 'no "%s" gate line in summary.txt' % what)
-pnr('pnr_tracks', 'floorplan tracks ok|FAIL', r'^floorplan tracks (\S+) row_origin .*$', lambda m: m.group(1) == 'ok')
+def pnr(name, what, rx, ok, step, lab):   # the last line in the gate's own format of the current attempt of step / lab
+    m, ev = att_last(step, lab, rx)
+    gate(name, '-', bool(ok(m)) if m else None, m.group(0) if m else 'no "%s" gate line in %s' % (what, ev))
+pnr('pnr_tracks', 'floorplan tracks ok|FAIL', r'^floorplan tracks (\S+) row_origin .*$', lambda m: m.group(1) == 'ok', 'floorplan', 'floorplan')
 # (route and the ECO label of out/, R107: hunt round 11 on d1978e1, nothing checked legality after route_opt / the fillers,
 # and the verdict read place / cts only; the ECO round's line is its legality after place_eco_cells, icc2/eco.tcl)
 # (R111; hunt round 13 on 1940fd4) every ECO label of out/'s chain, not only the label of out/: its line after
@@ -204,20 +226,20 @@ pnr('pnr_tracks', 'floorplan tracks ok|FAIL', r'^floorplan tracks (\S+) row_orig
 LEG = r'^%s check_legality: total (\S+) violations, cell overlaps (\S+), unplaced cells (\S+), verdict (\S+)$'
 def legal(m): return m.groups() == ('0', '0', '0', 'succeeded')
 for st in ('place', 'cts', 'route'):
-    pnr('pnr_legality_' + st, st + ' check_legality: total / cell overlaps / unplaced cells / verdict', LEG % st, legal)
+    pnr('pnr_legality_' + st, st + ' check_legality: total / cell overlaps / unplaced cells / verdict', LEG % st, legal, st, st)
 for name, suf in ((('eco', ''), ('eco_filled', '_filled')) if label != 'route' else ()):
-    ls = [(lab + suf, list(re.finditer(LEG % re.escape(lab + suf), s, re.M))) for lab in chain or []]
-    bad = ['%s: %s' % (st, m[-1].group(0) if m else 'no "%s check_legality" line' % st) for st, m in ls if not m or not legal(m[-1])]
-    gate('pnr_legality_' + name, '-', not bad if chain else None, '; '.join(bad) or ' | '.join(m[-1].group(0) for _, m in ls) if chain else
+    ls = [(lab + suf, att_last('eco', lab, LEG % re.escape(lab + suf))) for lab in chain or []]
+    bad = ['%s: %s' % (st, m.group(0) if m else 'no "%s check_legality" line in %s' % (st, ev)) for st, (m, ev) in ls if not m or not legal(m)]
+    gate('pnr_legality_' + name, '-', not bad if chain else None, '; '.join(bad) or ' | '.join(m.group(0) for _, (m, _) in ls) if chain else
          'label of out/ %s is not eco<n>' % (label or 'missing'))
 for name, lab in [('pnr_route_gate', 'route')] + ([('pnr_eco_gate', label or 'eco')] if label != 'route' else []):
     pnr(name, lab + ' gate: ... closure pass(es): PASS|FAIL', r'^%s gate: check_routes .*; check_lvs .* closure pass\(es\): (PASS|FAIL.*)$' % re.escape(lab),
-        lambda m: m.group(1) == 'PASS')
+        lambda m: m.group(1) == 'PASS', step_of(lab), lab)
 # PG connectivity of route and of the ECO label of out/ (R109, icc2/common.tcl qb_pg_connect)
 for name, lab in [('pnr_pg_route', 'route')] + ([('pnr_pg_eco', label or 'eco')] if label != 'route' else []):
-    pnr(name, lab + ' pg_connectivity: ... PASS|FAIL', r'^%s pg_connectivity: .*: (PASS|FAIL.*)$' % re.escape(lab), lambda m: m.group(1) == 'PASS')
+    pnr(name, lab + ' pg_connectivity: ... PASS|FAIL', r'^%s pg_connectivity: .*: (PASS|FAIL.*)$' % re.escape(lab), lambda m: m.group(1) == 'PASS', step_of(lab), lab)
 for k in ('lef', 'obs', 'abutment', 'pg_pins'):
-    l = last(s, 'abstract %s ' % k)
+    l = last(attempt('abstract')[0] or '', 'abstract %s ' % k)
     if k == 'abutment' and not l and 'abstract_abutment' not in optin: continue   # opt-in (icc2/abstract.tcl P(ABUT_PAIR))
     n = re.findall(r'\b(?:bad|missing) (-?\d+)', l)
     # (abutment, R114; hunt round 15 on f8f6eee: "ok 0 bad 0" of a P(ABUT_PAIR) that matched no port passed) at least one pair
@@ -225,7 +247,7 @@ for k in ('lef', 'obs', 'abutment', 'pg_pins'):
     # (lef, R115; round-16 hunt: abstract.tcl failed on it, the verdict did not check it) one signal PIN per signal port
     pins = re.findall(r'\bsignal PIN (\d+) \(ports (\d+)\)', l)
     more = more and (k != 'lef' or (len(pins) == 1 and pins[0][0] == pins[0][1]))
-    gate('abstract_' + k, '-', set(n) == {'0'} and more if l else None, l or 'no "abstract %s" line in summary.txt' % k)
+    gate('abstract_' + k, '-', set(n) == {'0'} and more if l else None, l or 'no "abstract %s" line in %s' % (k, attempt('abstract')[1]))
 # The ICC2 step logs of out/'s label chain (R111; hunt round 13 on 1940fd4: only the abstract's was checked, and an
 # ICC2 step saves its label (qb_done) before qb_icc2 judges the step, so a step that failed on an error under redirect,
 # seen only in its QB_ICC2_MSG count, left a label that the next steps built on): init .. route in the run dir, the ICC2
@@ -267,13 +289,10 @@ else:
 # control knob (CONTROL) set on such a step fails with its own message: a sign-off record is a from-scratch run with the
 # committed settings (README "Sign-off scope").
 CONTROL = ('QC_PNR_FROM', 'QC_PNR_TO', 'QC_ECO_OVERRIDE_STOP', 'QC_ECO_PT_ONLY')
-sl = s.splitlines(); own = []; cur = None
+own = []; cur = None
 for i, l in enumerate(sl):
     if l.startswith('BLK_KNOBS '): cur = i
     own.append(cur)
-def latest(head):   # the index of the last summary.txt line whose first words are head (None: no such line)
-    x = [i for i, l in enumerate(sl) if l.split()[:len(head)] == head]
-    return x[-1] if x else None
 recs = []
 if chain is not None:
     recs = [('icc2_done %s %s' % sc, latest(['icc2_done', *sc])) for sc in [(x, x) for x in ('init', 'floorplan', 'place', 'cts', 'route')] +
@@ -305,10 +324,10 @@ gate('flow_snapshot', '-', roots == [os.path.realpath(flow)] and set(need) <= st
      if recs else 'no record of a current artefact (icc2_done / chain line of out/\'s label chain) in summary.txt')
 # the content chain (R113, md5 above) of the fill and extract of the label of out/, and (R114) its abstract
 md5('fill', '-'); md5('extract', '-'); md5('abstract', '-')
-# the label the abstract was made from (icc2/abstract.tcl, its last summary line) = the label of out/ (R99)
-m = list(re.finditer(r'^abstract label (\S+) done\b.*$', s, re.M))
-gate('abstract_label', '-', m[-1].group(1) == label if m else None,
-     '%s; out/label.txt %s' % (m[-1].group(0) if m else 'no "abstract label ... done" line in summary.txt', label or 'missing'))
+# the label the abstract was made from (icc2/abstract.tcl, its last summary line; R127: of its latest attempt) = the label of out/ (R99)
+m, ev = att_last('abstract', None, r'^abstract label (\S+) done\b.*$')
+gate('abstract_label', '-', m.group(1) == label if m else None,
+     '%s; out/label.txt %s' % (m.group(0) if m else 'no "abstract label ... done" line in %s' % ev, label or 'missing'))
 fresh('abstract', '-', ['out/%s.def.gz' % top, 'out/%s.lef' % top])
 
 # Calibre on the filled GDS: cal.sh check (LVS CORRECT; the LVS run's ERC; DRC / antenna 0 results, every QB_ gate rule
@@ -343,6 +362,13 @@ for name, mode, d, dm in (('lvs', 'lvs', 'lvs', 'lvs'), ('lvs_erc', 'erc', 'lvs'
 qb = lambda t: set(re.findall(r'^(QB_[A-Za-z0-9_.]*) *\{', t, re.M))
 want = qb(open('%s/drc_blk.sed' % cal).read()); got = qb(text('calibre/drcb/deck.drc'))
 gate('drc_qb_rules', '-', bool(want) and want <= got if have('calibre/drcb/deck.drc') else None, 'block deck gate rules %s, in the deck copy %s' % (sorted(want), sorted(got)))
+# the executed rule checks of DRC / antenna (R127; round-25 finding: only the regression compared them, with its
+# reference) = the count signoff/calibre/rulechecks.txt commits for the run's deck edit record (common/block.sh blk_rulechecks)
+rc, out = blk_sh('blk_rulechecks drcb:drc ant:ant')
+for d, mode in (('drcb', 'drc'), ('ant', 'ant')):
+    l = last(out, 'RULECHECKS %s ' % mode)
+    gate('rulechecks', mode, l.split()[2:3] == ['PASS'] if have('calibre/%s/deck.%s' % (d, mode)) else None,
+         l or out.strip()[-160:] or 'no RULECHECKS %s line' % mode)
 fresh('gds_fill_def', '-', g[:2] + ['out/%s_fill.def' % top])
 for x in ('lvs', 'drc', 'ant'): md5(x, '-')   # (the content chain of the Calibre runs, R113)
 # the deck copies (R106): per mode the edits / add-ons cal.sh applied (its deck_edits.txt, not older than the deck copy) =

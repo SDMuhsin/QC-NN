@@ -98,6 +98,7 @@
 #                             PrimeTime would hold with no driver model) joins the QB_PT_SIGNOFF counts.  The caller
 #                             must have written every timing result before: the session is in the noise state afterwards
 #   qb_pt_neg <slack string>  1 when a slack PrimeTime gives as text is negative by its sign ("-0.000000" too, R126)
+#   qb_pt_names <collection>  get_object_name, {} for an empty collection (no SEL-003 warning, R127)
 #   qb_pt_noise_viol <report> the violators of a report_noise -all_violators -nosplit report (every listed pin line counts;
 #                             qb_pt_si_checks, the ECO's noise counts signoff/pt/drv_eco.tcl)
 #   qb_pt_noise_pins <region pins ...>  after update_noise: {violators text unanalysed} of load pins, each in the noise
@@ -158,6 +159,11 @@ source [file normalize [file dirname [info script]]/io_lat.tcl]
 # -0.0, not < 0, while report_noise -all_violators listed it; +5e-8 read "0.000000" and was not listed.  The sign is the
 # violation.  Users: qb_pt_noise_pins (noise slack attributes), qb_pt_pulse_viol (report_min_pulse_width / min_period rows)
 proc qb_pt_neg {s} { return [expr {[string is double -strict $s] && [string index [string trim $s] 0] eq "-"}] }
+# qb_pt_names <collection>: the object names of a collection, {} for an empty one.  get_object_name of an empty
+# collection warns "Nothing implicitly matched ''" (SEL-003): R127, round-25 finding [M] rgr rg375e945a, 6 per sign-off
+# session and in the DMSA ECO scenarios from qb_pt_slack_viol's all_registers -async_pins on a design without an async
+# pin (R109 guarded qb_pt_coverage the same way).  Every get_object_name of a collection that can be empty goes through it.
+proc qb_pt_names {c} { if {[sizeof_collection $c]} { return [get_object_name $c] }; return {} }
 proc qb_pt_lat {dir corner} {
     lassign [qb_clk_arrival late] L n mn mx p10 p90
     # a setup-only session (ECO scenario, diagnostic) must not replace the value a sign-off session recorded for the chip top
@@ -283,7 +289,7 @@ proc qb_pt_slack_viol {ck} {
     lassign [dict get {setup {max_delay max 0} hold {min_delay min 0} recovery {recovery max 1} removal {removal min 1}} $ck] t dt as
     redirect -variable r { report_constraint -$t -all_violators -nosplit }
     set v [qb_pt_viol_pins $r]
-    foreach p [get_object_name [all_registers -async_pins]] { set A($p) 1 }
+    foreach p [qb_pt_names [all_registers -async_pins]] { set A($p) 1 }
     set cap 1000000
     set P [get_timing_paths -delay_type $dt -max_paths $cap -slack_lesser_than 0]
     if {[sizeof_collection $P] >= $cap} { error "qb_pt_slack_viol $ck: $cap paths of slack < 0 or more (a path group may be cut)" }
@@ -334,7 +340,7 @@ proc qb_pt_unclocked_inputs {} {
     }
     set want [lsort [get_object_name $ins]]
     if {[lsort $seen] ne $want} { return [list -1 "unparsed: report_port -input_delay listed [llength $seen] of [llength $want] input ports"] }
-    set ck [get_object_name [get_attribute -quiet [get_clocks -quiet *] sources]]
+    set ck [qb_pt_names [get_attribute -quiet [get_clocks -quiet *] sources]]
     set dl [expr {[info exists ::QB_UNTIMED_INPUTS] ? $::QB_UNTIMED_INPUTS : {}}]
     set u [lmap w $nd { if {$w in $ck || $w in $dl} continue; set w }]
     lappend u {*}[lmap w $dl { if {$w in $want} continue; string cat "declared_not_an_input:" $w }]

@@ -29,9 +29,11 @@
 #                                               netlist / DEF / PG netlist / GDS md5 (summary.txt outputs_md5, R110) equal it,
 #                                               and so do those of every ECO label (eco_md5 lines, R121); the
 #                                               executed rule checks of the DRC and antenna runs (their summary
-#                                               reports' RULECHECK lines with a result count) equal the reference's
-#                                               rulechecks line (R122: a deck edit that drops rule checks fails).  The
-#                                               reference is blocks/rgr/reference.txt of <commit | tree-ish> (git show;
+#                                               reports' RULECHECK lines with a result count) equal the count
+#                                               signoff/calibre/rulechecks.txt commits for the run's deck edits
+#                                               (common/block.sh blk_rulechecks, the verdict's rulechecks gate; R122:
+#                                               a deck edit that drops rule checks fails; R127: before, the count was
+#                                               the reference's rulechecks line).  The reference is blocks/rgr/reference.txt of <commit | tree-ish> (git show;
 #                                               R104: before, the checkout's file)
 #   regress.sh ref <host> <run> [<commit | tree-ish>]
 #                                               writes blocks/rgr/reference.txt of this checkout from <run>, which must
@@ -124,12 +126,9 @@ grep '^init inputs ' "$d/summary.txt" 2> /dev/null | tail -n 1 | sed 's/^init in
 grep '^outputs_md5 route ' "$d/summary.txt" 2> /dev/null | tail -n 1 | sed 's/^outputs_md5 route /L /'
 # and of every ECO label (R121): the last outputs_md5 line of each, "E <label> netlist <md5> ..."
 awk '$1 == "outputs_md5" && $2 ~ /^eco[0-9]*$/ { l[$2] = $0 } END { for (k in l) print l[k] }' "$d/summary.txt" 2> /dev/null | LC_ALL=C sort | sed 's/^outputs_md5 /E /'
-# the executed rule checks of the DRC and antenna runs (R122): "C <mode> <n>", n = the RULECHECK lines with a result count
-# of the summary report the deck copy names (common/block.sh blk_cal_reports), none without one
-for m in drcb:drc ant:ant; do
-    r=$(. "$snap/qc18bacc/flow/common/env.sh" && . "$snap/qc18bacc/flow/common/block.sh" && blk_cal_reports "$m:DRC")
-    echo "C ${m#*:} $([ -f "$r" ] && awk '/^RULECHECK .* TOTAL Result Count = / { n++ } END { print n + 0 }' "$r" || echo none)"
-done
+# the executed rule checks of the DRC and antenna runs (R122; R127: against signoff/calibre/rulechecks.txt):
+# "C RULECHECKS <mode> PASS|FAIL ..." of the snapshot's common/block.sh blk_rulechecks, the verdict's rulechecks gate
+( . "$snap/qc18bacc/flow/common/env.sh" && . "$snap/qc18bacc/flow/common/block.sh" && blk_rulechecks drcb:drc ant:ant ) 2>&1 | sed 's/^/C /'
 sed 's/^/Q /' "$q/queue.state" || exit 1
 # the settings (R103): every step's BLK_KNOBS line (common/block.sh blk_knobs) as its queue output has it (K), the
 # snapshot's committed defaults = common/env.sh qb_committed_knobs: run.sh knobs in an empty environment (D), the snapshot's flow root (F),
@@ -146,8 +145,6 @@ n=$(awk '$3 == "signoff" { print $1 }' "$q/queue.state")
 exit 0
 EOF
 }
-# rulechecks <facts>: the reference line "rulechecks drc <n> ant <n>" of the run's executed DRC / antenna rule checks
-rulechecks() { echo "rulechecks $(sed -n 's/^C //p' <<< "$1" | tr '\n' ' ' | sed 's/ $//')"; }
 # the gate set of GATE lines on stdin: one line "gate <name> <corner ...>" per gate name, in verdict order
 gates() { awk '$1 == "GATE" { if (!($2 in c)) o[n++] = $2; c[$2] = c[$2] " " $3 } END { for (i = 0; i < n; i++) print "gate " o[i] c[o[i]] }'; }
 
@@ -253,7 +250,6 @@ check() {
           sed -n 's/^S /site_md5 /p; s/^T /kit_md5 /p; s/^I /inputs /p' <<< "$f"
           echo "knobs $k"
           [[ " $k " != *" QB_ICC2_CORES=1 "* ]] || sed -n 's/^L /route_md5 /p; s/^E /eco_md5 /p' <<< "$f"
-          rulechecks "$f"
           echo "$v"; grep '^GATE ' <<< "$f" | gates; } > "$ref"
         echo "REGRESS reference $ref from $2: $(grep -c '^gate ' "$ref") gate names"; return 0
     fi
@@ -277,10 +273,12 @@ check() {
             || { echo "CHECK eco_md5 FAIL (< reference, > run):"; diff <(echo "$l") <(echo "$m") | grep '^[<>]' | cut -c1-200 | head -n 10; bad=1; }
     else echo "CHECK route_md5 SKIP the reference is not of a 1-core run (no route_md5 line)"; fi
     # (R122; round-21 finding: a deck edit that dropped rule checks passed while the kept ones were clean) the executed rule
-    # checks of DRC / antenna = the reference's
-    l=$(grep '^rulechecks ' <<< "$rt"); m=$(rulechecks "$f")
-    [ -n "$l" ] && [ "$l" = "$m" ] && echo "CHECK rulechecks PASS executed DRC / antenna rule checks = reference: ${m#rulechecks }" \
-        || { echo "CHECK rulechecks FAIL run: ${m#rulechecks }; reference: ${l:-no rulechecks line}"; bad=1; }
+    # checks of DRC / antenna = the committed count of the deck edits (R127: signoff/calibre/rulechecks.txt of the snapshot,
+    # common/block.sh blk_rulechecks, one source with the verdict's rulechecks gate; before, the reference's line)
+    m=$(sed -n 's/^C //p' <<< "$f")
+    [ "$(grep -c '^RULECHECKS \(drc\|ant\) PASS ' <<< "$m")" = 2 ] && [ "$(grep -c . <<< "$m")" = 2 ] \
+        && echo "CHECK rulechecks PASS executed DRC / antenna rule checks = signoff/calibre/rulechecks.txt: $(awk '{ printf "%s %s ", $2, $5 }' <<< "$m")" \
+        || { echo "CHECK rulechecks FAIL $(tr '\n' ' ' <<< "$m" | cut -c1-300)"; bad=1; }
     [ "$v" = "$(grep '^VERDICT ' <<< "$rt")" ] && echo "CHECK verdict_line PASS = reference" \
         || { echo "CHECK verdict_line FAIL reference: $(grep '^VERDICT ' <<< "$rt")"; bad=1; }
     if g=$(diff <(grep '^gate ' <<< "$rt" | sort) <(grep '^GATE ' <<< "$f" | gates | sort)); then

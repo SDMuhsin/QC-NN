@@ -108,7 +108,7 @@ proc qb_eco_buffers {} {
 # adds the rest: r74 / r75 clk_gate_shd_reg_3 CKLNQD2 0.119 / 0.1185 pF at ss) and its post-route clock DRC fixing never
 # resizes a clock gate (flow/icc2/cts.tcl); fix_eco_drc -cell_type clock_network fixes it (r74 ss: one CKBD4 after the gate).
 proc qb_eco_clock_buffers {} {
-    set b {}; foreach g $::QC_PNR_CTS_BUF { lappend b {*}[lmap c [get_object_name [get_lib_cells -quiet -filter dont_use==false */$g]] { file tail $c }] }
+    set b {}; foreach g $::QC_PNR_CTS_BUF { lappend b {*}[lmap c [qb_pt_names [get_lib_cells -quiet -filter dont_use==false */$g]] { file tail $c }] }
     return [lsort -unique $b]
 }
 # Physical mode of every fix pass (R108): open_site, PT places a new or sized cell only on free sites (filler / decap,

@@ -1,0 +1,11 @@
+# The executed rule checks of each DRC / antenna deck configuration (common/block.sh blk_rulechecks, R127): the RULECHECK
+# lines with a result count ("TOTAL Result Count =", i.e. not NOT EXECUTED) of the summary report the deck copy names,
+# which must equal the count here, so a deck edit (or a new kit deck) that drops or adds rule checks fails until its count
+# is committed here, reviewed.  The configuration is the run's deck edit record (calibre/<dir>/deck_edits.txt, cal.sh
+# cal_edits: "deck_edits <mode> <var>=<value> ...", flow paths as <flow>/...), so every block with the same edits shares
+# a line (rgr and col: drc_blk.sed); the kit deck itself is the kit_md5 role of the regression (common/regress.sh).
+# One line per configuration, "<mode> <executed rule checks> <the record's words after the mode>".
+# [M] R127: rgr rg375e945a / rg6a15341a / rg3f802a1a (tau14) and col r103 (tau08): drc 1570 (of 1572 RULECHECK lines,
+# the 2 NOT EXECUTED ones of drc_allow.txt), ant 38 (of 38).
+drc 1570 QB36_DRC_SED=-f,<flow>/signoff/calibre/drc_blk.sed
+ant 38 QB36_ANT_SED=<unset>

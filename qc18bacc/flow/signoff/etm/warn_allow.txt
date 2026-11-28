@@ -1,0 +1,7 @@
+# The warning IDs extract_model may emit in an ETM extraction log (common/block.sh blk_etm_warnings, R127): every other
+# "Warning:" line between the extract_model command and qb_etm_ref fails the ETM (blk_post) and the verdict's etm_log
+# gate, and so does a warning without an ID.  MEXT-6 / MEXT-80 / MEXT-81 / MEXT-97 fail anywhere in the log and can
+# never be listed here.  One line per ID, "<ID> -- <reason>".
+# [M] R127: the warning IDs inside extract_model of every ETM log of the rgr runs on tau04 (198 logs) / tau14 (306) and
+# of col r103 on tau08 (9): RC-011 (rgr all, col 4 of 9) and MEXT-80 (81 rgr logs of runs before R111: still a failure).
+RC-011 -- delay extrapolation below the library slew range at the ETM's 0 ns slew index points on the first cells behind the ports (signoff/pt/common.tcl qb_etm_context; [M] every line a slew of 1e-5 .. 8e-5 ns against a range from 0.0044 / 0.0046 ns)
