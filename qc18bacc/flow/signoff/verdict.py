@@ -70,11 +70,12 @@ def fresh(name, corner, chain):   # every file exists and none is older than the
 # PrimeTime sign-off per corner: one QB_PT_SIGNOFF count per check (signoff/pt/common.tcl, blk.tcl), each 0, and
 # the clock latency file of the chip top = the session's own QB_PT_LAT line (gate clk_lat)
 # (noise is judged on the block's noise state: noise_undriven_ports / noise_undriven_pins = port-driven nets / driver pins
-# without a holding model in it; opt-in act_noise = the column's act load pins on the QB5_FT driver, signoff/pt/col_blk.tcl;
-# their summary line as evidence)
+# without a holding model in it; tie_noise / tie_noise_unanalysed = the tie cells' load pins in their constant's region,
+# detailed analysis (R125, signoff/pt/common.tcl qb_pt_tie_noise); opt-in act_noise = the column's act load pins on the
+# QB5_FT driver, signoff/pt/col_blk.tcl; their summary line as evidence)
 PT = ('setup hold recovery removal max_transition max_capacitance clock_max_transition min_pulse_width min_period '
       'unannotated_pin_to_pin unconstrained_endpoints unclocked_inputs unclocked_register_pins loops unexpected_disabled_arcs floating_nets '
-      'noise noise_undriven_ports noise_undriven_pins').split()
+      'noise noise_undriven_ports noise_undriven_pins tie_noise tie_noise_unanalysed').split()
 PT_OPT = ('act_noise', 'act_noise_unanalysed')   # (opt-in act_noise: gated when declared or logged)
 # sign-off limits (R99): the committed values, common/limits.txt (of the flow under test), against the session's
 # QB_PT_LIMITS line (signoff/pt/blk.tcl: the values in force); an environment override of any of them fails

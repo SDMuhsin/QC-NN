@@ -99,17 +99,23 @@
 #                             must have written every timing result before: the session is in the noise state afterwards
 #   qb_pt_noise_viol <report> the violators of a report_noise -all_violators -nosplit report (every listed pin line counts;
 #                             qb_pt_si_checks, the ECO's noise counts signoff/pt/drv_eco.tcl)
-#   qb_pt_noise_pins <pins>   after update_noise: {violators text unanalysed} of the given load pins from their si_noise_*
-#                             pin attributes (above_low and below_high: pins PrimeTime analysed in detail, worst total
-#                             bump, negative slacks; unanalysed: pins on a net with an aggressor and no bump, see the proc)
+#   qb_pt_noise_pins <region pins ...>  after update_noise: {violators text unanalysed} of load pins, each in the noise
+#                             region(s) (above_low / below_high) it is listed under, from their si_noise_* pin attributes
+#                             (pins PrimeTime gave a bump, worst total bump, negative slacks; unanalysed: pins on a net
+#                             with an aggressor and no bump in a region of theirs, see the proc)
+#   qb_pt_noise_detail <region pins ...>  qb_pt_noise_pins after a detailed noise analysis of every net (the act pins of
+#                             the column, signoff/pt/col_blk.tcl; the tie-net pins, qb_pt_tie_noise); the session stays in it
+#   qb_pt_tie_noise <region pins ...>  {"tie_noise N tie_noise_unanalysed N" text}: qb_pt_noise_detail of the constant
+#                             drivers' load pins (qb_pt_const_hold), gated by the sign-off (qb_pt_si_checks) and the ECO
 #   qb_pt_const_hold <corner> holding model of the constant drivers (R92): the kit's tie cells have no noise model
 #                             (check_noise "none": r91b 147 driver pins, holding 227 clock-gate TE pins and one flop E),
 #                             so a "noise 0" said nothing about those pins.  The kit does give the tie's resistance to
 #                             its rail (liberty intrinsic_parasitic / intrinsic_resistance, signoff/pt/lib_hold_res.py
 #                             on the corner's library: tc TIEL 1.285, TIEH 2.423 kohm); it becomes the lib pin's
 #                             steady-state resistance (set_steady_state_resistance, above and below its rail) for every
-#                             such cell the design uses.  Returns {record load_pins}; qb_pt_si_checks writes the
-#                             "noise_hold ..." line and gates noise_undriven_pins = check_noise's "none" count after it
+#                             such cell the design uses.  Returns {record {above_low <tie-low load pins> below_high
+#                             <tie-high load pins>}}; qb_pt_si_checks writes the "noise_hold ..." line and gates
+#                             noise_undriven_pins = check_noise's "none" count after it, and tie_noise / _unanalysed
 #   qb_etm_context            ETM extraction context (R45 bug 2): no driving cell on any input, clk included
 #                             (constraints.sdc / the hub SDC put a BUFFD4 on the data inputs and a CKBD8 on clk,
 #                             extract_model then varied the driving cell's *input* slew: MEXT-81, and the R63 clock
@@ -611,8 +617,11 @@ proc qb_pt_si_checks {fh rpt {noise_state {}}} {
     redirect -variable n { report_noise -all_violators -nosplit }
     redirect ${rpt}_noise.rpt { puts $n }
     set none [qb_pt_noise_undriven_pins]
-    puts $fh "noise_hold constant drivers $hold; on their [sizeof_collection $cpins] load pins: [lindex [qb_pt_noise_pins $cpins] 1]"
     set l "noise [qb_pt_noise_viol $n] $l noise_undriven_pins $none"
+    # (after the design's noise gate, which stays in the default analysis type, as the ECO's noise count)
+    lassign [qb_pt_tie_noise $cpins] tg tt
+    puts $fh "noise_hold constant drivers $hold; analysis_type all, each load pin in its constant's region: $tt"
+    append l " $tg"
     puts $fh "signoff $l"
     puts "QB_PT_SIGNOFF $l"
 }
@@ -637,42 +646,65 @@ proc qb_pt_noise_viol {rpt} {
     return [expr {[lsort $reg] eq {above_low below_high} ? $n : -1}]
 }
 proc qb_pt_const_hold {corner} {
-    set rec {}; set pins {}
+    set rec {}; set pins {above_low {} below_high {}}
     foreach l [split [exec $::env(QC_PY) -I $::QB_PT_DIR/lib_hold_res.py $::QC_LIBDIR/$::QC_LIB($corner).lib] "\n"] {
         lassign $l cell pin lv r
         set drv [get_pins -quiet -of_objects [get_cells -quiet -hierarchical -filter "ref_name==$cell"] -filter "lib_pin_name==$pin"]
         if {![sizeof_collection $drv]} continue
         # (both rails: the opposite state never occurs on a constant net, the value there only completes check_noise's count)
         foreach rail {low high} { foreach region {above below} { set_steady_state_resistance -$region -$rail $r [get_lib_pins */$cell/$pin] } }
-        append_to_collection pins [get_pins -quiet -leaf -of_objects [get_nets -quiet -segments -of_objects $drv] -filter "direction==in"]
+        # (the load pins under the noise region of the constant: a tie-low net can only bump up, a tie-high net down)
+        if {![dict exists {low above_low high below_high} $lv]} { error "qb_pt_const_hold: $cell/$pin level '$lv' is not low / high" }
+        set rg [dict get {low above_low high below_high} $lv]
+        set c [dict get $pins $rg]
+        append_to_collection c [get_pins -quiet -leaf -of_objects [get_nets -quiet -segments -of_objects $drv] -filter "direction==in"]
+        dict set pins $rg $c
         lappend rec "$cell/$pin [sizeof_collection $drv] x $lv $r"
     }
     return [list "[join $rec {, }] (steady-state resistance = library intrinsic_resistance, library unit)" $pins]
 }
-# qb_pt_noise_pins <pins>: {violators text unanalysed} of load pins after update_noise.  A pin is analysed in a region when
-# PrimeTime gave it a bump (si_noise_total_bump_*); unanalysed = pins on a net with an aggressor (number_of_aggressors > 0)
-# that lack a bump in either region: PrimeTime's default noise analysis type (violators) analyses in detail only the nets
-# it deems potentially violating, the others get no bump at all (NOISE-015), so their slack is no evidence (R100)
-proc qb_pt_noise_pins {pins} {
-    set viol 0; set txt {}; set un 0; set cp 0
-    foreach r {above_low below_high} {
+# qb_pt_noise_pins <region pins ...>: {violators text unanalysed} of load pins after update_noise, each pin in the noise
+# region (above_low / below_high) it is listed under (the act pins in both; a constant net's pins only in its constant's,
+# qb_pt_const_hold).  A pin is analysed in a region when PrimeTime gave it a bump (si_noise_total_bump_*); unanalysed =
+# pins on a net with an aggressor (number_of_aggressors > 0) that lack a bump in a region of theirs: PrimeTime's default
+# noise analysis type (violators) analyses in detail only the nets it deems potentially violating, the others get no bump
+# at all (NOISE-015), so their slack is no evidence (R100).  On a constant net PrimeTime never analyses the other region
+# (R125 [M] col d103 ml_rcb / ff_rcb, analysis type all: the 227 tie-low load pins have an above_low bump and none
+# below_high, the tie-high one the reverse; with the tie constants not propagated, disable_case_analysis_ti_hi_lo, all
+# 228 have both), so the pins listed under both regions counted all 218 tie pins with aggressors unanalysed; under its
+# own region: 20 tie-low pins in the default type, 0 in type all.  Violators: negative slack per pin and region (a
+# non-violating pin's slack is POSITIVE, no number: signoff/pt/drv_eco.tcl qb_eco_noise_guard)
+proc qb_pt_noise_pins {rp} {
+    set viol 0; set txt {}; array set all {}; array set cp {}; array set un {}
+    foreach {r pins} $rp {
         set w 0.0; set wp -; set n 0
         foreach_in_collection p $pins {
+            set nm [get_object_name $p]; set all($nm) 1
+            set a [get_attribute -quiet [get_nets -of_objects $p] number_of_aggressors]
+            set ag [expr {[string is integer -strict $a] && $a > 0}]
+            if {$ag} { set cp($nm) 1 }
             set h [lindex [get_attribute -quiet $p si_noise_total_bump_$r] 0]   ;# {height width}
-            if {![string is double -strict $h]} continue
-            incr n; if {$h > $w} { set w $h; set wp [get_object_name $p] }
+            if {![string is double -strict $h]} { if {$ag} { set un($nm) 1 }; continue }
+            incr n; if {$h > $w} { set w $h; set wp $nm }
             set s [lindex [get_attribute -quiet $p si_noise_slack_$r] 0]
             if {[string is double -strict $s] && $s < 0} { incr viol }
         }
-        lappend txt [format "%s %d analysed, worst bump %.3f V at %s" $r $n $w $wp]
+        lappend txt [format "%s %d of %d analysed, worst bump %.3f V at %s" $r $n [sizeof_collection $pins] $w $wp]
     }
-    foreach_in_collection p $pins {
-        set a [get_attribute -quiet [get_nets -of_objects $p] number_of_aggressors]
-        if {![string is integer -strict $a] || $a == 0} continue
-        incr cp
-        foreach r {above_low below_high} {
-            if {![string is double -strict [lindex [get_attribute -quiet $p si_noise_total_bump_$r] 0]]} { incr un; break }
-        }
-    }
-    return [list $viol "[sizeof_collection $pins] load pins: [join $txt {; }]; on nets with aggressors $cp, of them unanalysed $un; violators $viol" $un]
+    return [list $viol "[array size all] load pins: [join $txt {; }]; on nets with aggressors [array size cp], of them unanalysed [array size un]; violators $viol" [array size un]]
+}
+# qb_pt_noise_detail <region pins ...>: qb_pt_noise_pins after a detailed noise analysis of every net (set_noise_parameters
+# -analysis_type all), so each listed pin on a net with an aggressor has its bump (R100 the act pins, R125 the tie-net
+# pins: the default type left 20 of them without one).  The session stays in type all; the caller returns to the default
+# (violators) where its noise counts and fixes need it (signoff/pt/drv_eco.tcl qb_eco_signoff_noise_count)
+proc qb_pt_noise_detail {rp} {
+    set_noise_parameters -analysis_type all
+    update_noise
+    return [qb_pt_noise_pins $rp]
+}
+# qb_pt_tie_noise <region pins ...> (qb_pt_const_hold's): {"tie_noise N tie_noise_unanalysed N" text}, the gate counts of
+# the constant drivers' load pins (sign-off qb_pt_si_checks, ECO signoff/pt/drv_eco.tcl qb_eco_signoff_noise_count)
+proc qb_pt_tie_noise {rp} {
+    lassign [qb_pt_noise_detail $rp] v t u
+    return [list "tie_noise $v tie_noise_unanalysed $u" $t]
 }

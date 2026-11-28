@@ -5,7 +5,7 @@
 # written by regress.sh ref, a change is a deliberate reference update.  Repeatability: ICC2 on several cores is
 # not run-to-run repeatable (R109 [M]); on 1 core it is (QB_ICC2_CORES=1, the block default, R110), and then the
 # route label's netlist / DEF md5 (route_md5) and every ECO label's (eco_md5) are compared too; only the lines below are compared
-# run rgc6936f7a host engr-tau-14.usask.ca snapshot commit none tree c6936f758f05ac59da911044243e2972de3f0ac3
+# run rg3f802a1a host engr-tau-14.usask.ca snapshot commit none tree 3f802a1a1ba66716052b4606c06fc9a466865595
 site_md5 50b51bb3d985181eb1ca5dd9aaabe024 flow/tsmc65/site/pnr.tcl
 site_md5 427a2e0002c1bc97682e2f4be2030d87 flow/tsmc65/site/site.csh
 site_md5 a992ad0a90ae60eae61911156b0a57b3 flow/tsmc65/site/site.sh
@@ -55,7 +55,7 @@ knobs QC_PNR_GUARD_HOLD=0.010 QC_PNR_GUARD_TRAN=0.05 QC_PNR_FROM=<unset> QC_PNR_
 route_md5 netlist fd6e69c33460f5b33ebe45f301ea94ed def fd69c2962d8fdd4f0e6303caf6bd3f1b pg 1ff94e0e3af3b909c2af6c57e4f0a252 gds ebf369325637f6587d764c6bdcf2ef8b
 eco_md5 eco netlist a87d014c0073bf72701b69c60ccc2889 def fa473f2ccde9c16229087139529e3db4 pg 76120cef8e1d2e5d428c39f61ecf4d67 gds 1da584aaa260771595b03d453ba33c05
 rulechecks drc 1570 ant 38
-VERDICT qb_lane_n gates 341 pass 341 fail 0 missing 0; FAIL: none; MISSING: none; opt-in declared: none
+VERDICT qb_lane_n gates 359 pass 359 fail 0 missing 0; FAIL: none; MISSING: none; opt-in declared: none
 gate pt_log ss ss_rcw wcl wcl_rcw tt ff ff_rcb ml ml_rcb
 gate limits ss ss_rcw wcl wcl_rcw tt ff ff_rcb ml ml_rcb
 gate setup ss ss_rcw wcl wcl_rcw tt ff ff_rcb ml ml_rcb
@@ -77,6 +77,8 @@ gate floating_nets ss ss_rcw wcl wcl_rcw tt ff ff_rcb ml ml_rcb
 gate noise ss ss_rcw wcl wcl_rcw tt ff ff_rcb ml ml_rcb
 gate noise_undriven_ports ss ss_rcw wcl wcl_rcw tt ff ff_rcb ml ml_rcb
 gate noise_undriven_pins ss ss_rcw wcl wcl_rcw tt ff ff_rcb ml ml_rcb
+gate tie_noise ss ss_rcw wcl wcl_rcw tt ff ff_rcb ml ml_rcb
+gate tie_noise_unanalysed ss ss_rcw wcl wcl_rcw tt ff ff_rcb ml ml_rcb
 gate pt_signoff_keys ss ss_rcw wcl wcl_rcw tt ff ff_rcb ml ml_rcb
 gate clk_lat ss ss_rcw wcl wcl_rcw tt ff ff_rcb ml ml_rcb
 gate annotation ss ss_rcw wcl wcl_rcw tt ff ff_rcb ml ml_rcb

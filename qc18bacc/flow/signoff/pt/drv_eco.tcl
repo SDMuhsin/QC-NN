@@ -8,9 +8,10 @@
 #        (setup + hold + recovery + removal + max_transition + max_capacitance + noise violators over all corners, zero
 #        margin: every violator count the sign-off gates, signoff/pt/blk.tcl QB_PT_SIGNOFF; the clock-network DRV counts
 #        are part of max_transition / max_capacitance; noise counted as the sign-off counts it, in the block's noise
-#        state, qb_eco_noise_state; + the column's act_noise violators).  Then "prefix_unfixable m": the corner:check
-#        counts of the sign-off's other gates (min pulse width / period, unannotated pin-to-pin, coverage, undriven noise
-#        drivers, unanalysed act pins: qb_eco_signoff_count / _noise_count; the undeclared untested recovery / removal
+#        state, qb_eco_noise_state; + the tie-net pins' tie_noise and the column's act_noise violators).  Then
+#        "prefix_unfixable m": the corner:check counts of the sign-off's other gates (min pulse width / period, unannotated
+#        pin-to-pin, coverage, undriven noise drivers, unanalysed tie-net / act pins: qb_eco_signoff_count / _noise_count;
+#        the undeclared untested recovery / removal
 #        checks, R122) that are not 0, which no pass below fixes:
 #        m > 0 ends the round with no change list (eco none: FAIL), and the loop stops (R103).  n = 0 and m = 0: the
 #        block has converged (the post step's PrimeTime gates as far as this session sees them), no change list.
@@ -198,15 +199,19 @@ proc qb_eco_timing_count {} {
 # qb_eco_signoff_count (timing state) / qb_eco_signoff_noise_count (noise state): the sign-off's other gate counts
 # (signoff/pt/blk.tcl QB_PT_SIGNOFF; R103) with the same procs: min pulse width / min period (judged as the sign-off judges
 # them, qb_pt_na_split, R122: n/a = 0, undeclared untested checks as <key>_untested), unannotated pin-to-pin nets,
-# coverage (signoff/pt/common.tcl), then noise_undriven_ports / _pins and the block's noise-stage gates (qb_blk_hook
-# noise_count: the column's act_noise / act_noise_unanalysed)
+# coverage (signoff/pt/common.tcl), then noise_undriven_ports / _pins, the tie-net pins' tie_noise / tie_noise_unanalysed
+# (qb_pt_tie_noise on the load pins of the current netlist) and the block's noise-stage gates (qb_blk_hook noise_count:
+# the column's act_noise / act_noise_unanalysed), both in the detailed analysis type; then the default type (violators)
+# again for the ECO's noise passes and counts, as the sign-off's design noise gate has it
 proc qb_eco_signoff_count {} {
     redirect -variable a { report_annotated_parasitics }
     return "[qb_pt_na_split [qb_pt_pulse]] unannotated_pin_to_pin [dict get [qb_pt_ann_rows $a] pin_to_pin] [qb_pt_coverage]"
 }
 proc qb_eco_signoff_noise_count {} {
     set r "noise_undriven_ports [qb_pt_check_count no_driving_cell] noise_undriven_pins [qb_pt_noise_undriven_pins]"
+    append r " [lindex [qb_pt_tie_noise [lindex [qb_pt_const_hold $::env(QC_CORNER)] 1]] 0]"
     if {[llength [info procs qb_blk_hook]]} { append r " [qb_blk_hook noise_count]" }
+    set_noise_parameters -analysis_type violators
     return [string trim $r]
 }
 # qb_eco_guard <max_transition|max_capacitance> on|off|scan: the DRV fix guard-band (header).  The pins (and ports, R124) at or over limit x
@@ -410,9 +415,11 @@ incr tot [qb_eco_sum $nb noise]
 lappend other {*}[qb_eco_all before_signoff_noise qb_eco_signoff_noise_count]
 qb_eco_noise_state off
 # the sign-off's other gates (R103; before, prefix_total 0 was "converged" whatever they said, and the post step failed
-# on them later): act_noise violators are noise the noise passes fix (PT man set_noise_parameters: both analysis types
-# catch all noise violations), so they count in prefix_total; every other one is a check no ECO pass fixes (pulse width
-# / period, annotation, coverage, undriven noise drivers, unanalysed act pins): any non-zero one stops the loop
+# on them later): tie_noise / act_noise violators are noise the noise passes fix (PT man set_noise_parameters: both
+# analysis types catch all noise violations), so they count in prefix_total; every other one is a check no ECO pass fixes
+# (pulse width / period, annotation, coverage, undriven noise drivers, unanalysed tie-net / act pins): any non-zero one
+# stops the loop
+set noise_gates {tie_noise act_noise}
 set unfix {}
 # (R122; round-21 finding: the ECO counted report_constraint's recovery / removal violators only) undeclared untested
 # recovery / removal checks (qb_eco_timing_count *_untested; -1: the reports did not parse) fail the sign-off, and no ECO
@@ -421,9 +428,9 @@ foreach {c x} $before { dict for {k v} $x { if {[string match *_untested $k] && 
 # (R114) a noise report qb_pt_noise_viol could not read (-1) is no count: unfixable, never summed into a smaller total
 foreach {c x} $nb { if {[dict get $x noise] < 0} { incr tot [expr {-[dict get $x noise]}]; lappend unfix "$c:noise_unparsed" } }
 foreach {c x} $other {
-    dict for {k v} $x { if {$k eq "act_noise"} { incr tot $v } elseif {$v != 0} { lappend unfix "$c:$k=$v" } }
+    dict for {k v} $x { if {$k in $noise_gates} { incr tot $v } elseif {$v != 0} { lappend unfix "$c:$k=$v" } }
 }
-qb_eco_note "prefix_total $tot (setup + hold + recovery + removal + max_tran + max_cap + noise + act_noise violators of [llength $corners] corners before any fix, zero margin)"
+qb_eco_note "prefix_total $tot (setup + hold + recovery + removal + max_tran + max_cap + noise + tie_noise + act_noise violators of [llength $corners] corners before any fix, zero margin)"
 qb_eco_note "prefix_tns [format %.4f [qb_eco_sum $before {setup_tns hold_tns}]] (setup + hold total negative slack of [llength $corners] corners before any fix, zero margin, ns)"
 qb_eco_note "prefix_unfixable [llength $unfix] (non-zero sign-off counts no ECO pass fixes: [expr {[llength $unfix] ? [lrange $unfix 0 19] : "none"}])"
 if {[llength $unfix]} {
@@ -498,7 +505,7 @@ qb_eco_note "eco size_cell [regexp -all -line {^\s*size_cell} $t] insert_buffer 
 qb_eco_note "eco_changes [qb_eco_change_count $o/pt_eco.tcl] (change commands of pt_eco.tcl: its command lines but current_instance)"
 # the end state at the sign-off criterion as prefix_total counts it (R116: the record of a round PrimeTime cannot fix)
 set res {}
-foreach {recs keys} [list $end {setup hold recovery removal max_tran max_cap} $en noise $es act_noise] {
+foreach {recs keys} [list $end {setup hold recovery removal max_tran max_cap} $en noise $es $noise_gates] {
     # (act_noise: a block hook's count, the column's; a block without it has none)
     foreach {c x} $recs { foreach k $keys { if {[dict exists $x $k] && [dict get $x $k] != 0} { lappend res "$c:$k=[dict get $x $k]" } } }
 }
