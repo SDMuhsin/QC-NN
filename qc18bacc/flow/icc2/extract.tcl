@@ -26,12 +26,24 @@ update_timing -full
 file delete {*}[glob -nocomplain $o.*.spef ${o}_*_pt.spef ${o}_*_pt.spef.gz]
 write_parasitics -output $o
 # write_parasitics names each file after its parasitic tech and temperature (<o>.<tluplus>_<T>.spef) and lists the
-# scenarios of every file in <o>.spef_scenario ("<file> for scenarios:" then "scenario: func_<c>, ..." lines)
-set map [exec cat $o.spef_scenario]
-foreach l [split $map "\n"] {
-    if {[regexp {^(\S+\.spef) for scenarios:} $l -> f]} { continue }
-    if {[regexp {scenario:\s*func_(\S+?),} $l -> c] && [info exists f]} { set spef($c) $f }
+# scenarios of every file in <o>.spef_scenario ("<file> for scenarios:" then "scenario: func_<c>, corner type: ..." lines;
+# [M] rgr: one scenario per file, each on its own line).  qb_spef_scenarios <text>: {corner file ...} of every scenario
+# func_<c> named on any scenario line (R119; round-19 finding: only the first of a line was taken); error on a scenario
+# line before any file line or a corner listed for two files
+proc qb_spef_scenarios {map} {
+    set r [dict create]
+    foreach l [split $map "\n"] {
+        if {[regexp {^(\S+\.spef) for scenarios:} $l -> f]} { continue }
+        if {![regexp {^\s*scenario:} $l]} continue
+        if {![info exists f]} { error "QB extract: a scenario line before any file line in the spef_scenario map: $l" }
+        foreach {- c} [regexp -all -inline {\mfunc_([^\s,]+)} $l] {
+            if {[dict exists $r $c] && [dict get $r $c] ne $f} { error "QB extract: corner $c listed for [dict get $r $c] and $f" }
+            dict set r $c $f
+        }
+    }
+    return $r
 }
+array set spef [qb_spef_scenarios [exec cat $o.spef_scenario]]
 foreach c $::QC_SIGNOFF_CORNERS {
     if {![info exists spef($c)] || ![file exists $spef($c)]} { error "QB extract: no SPEF for corner $c in $o.spef_scenario" }
     incr users($spef($c))

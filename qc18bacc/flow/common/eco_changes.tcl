@@ -6,6 +6,7 @@
 #                               (0: PrimeTime made no change, R116)
 #   qb_eco_parse <line> <sc>    one line under current_instance <sc> ("" = top) -> {kind fields}, every name made full
 #                               (<sc>/<name>):  scope {sc} | size {cell ref} | loc {cell} | ins {pin|port obj ref net cell}
+#                               (obj: the pin / port names of the insert_buffer, one or several, each made full)
 #                               | abor {pin cell ref [cell ref ...]} (add_buffer_on_route: one cell / ref pair per buffer
 #                               of -user_specified_buffers; PT gives the buffer's leaf name, made full under <sc>; the
 #                               block is flat since R91, flow/icc2 qb_flatten) | unparsed {}
@@ -35,7 +36,7 @@ proc qb_eco_parse {l sc} {
     if {[regexp {^size_cell \{([^\}]*)\} \{([^\}]*)\}$} $l -> c r]} { return [list size [list [qb_eco_full $sc $c] [file tail $r]]] }
     if {[regexp {^set_cell_location .*\[get_cells \{([^\}]*)\} ?\]$} $l -> c]} { return [list loc [list [qb_eco_full $sc $c]]] }
     if {[regexp {^insert_buffer \[get_(pins|ports) \{([^\}]*)\}\] (\S+) -new_net_names \{([^\}]*)\} -new_cell_names \{([^\}]*)\}} $l -> ty p r nn c]} {
-        return [list ins [list [string range $ty 0 end-1] [qb_eco_full $sc $p] [file tail $r] [qb_eco_full $sc $nn] [qb_eco_full $sc $c]]]
+        return [list ins [list [string range $ty 0 end-1] [join [lmap x $p { qb_eco_full $sc $x }]] [file tail $r] [qb_eco_full $sc $nn] [qb_eco_full $sc $c]]]
     }
     if {[llength [set a [qb_eco_abor $l]]]} {
         lassign $a p b

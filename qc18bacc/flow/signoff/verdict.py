@@ -103,7 +103,13 @@ for c in corners:
             for k, x in zip(t[0::2], t[1::2]): v.setdefault(k, []).append(x)
     # (act_noise_unanalysed, R100: the act load pins on nets with an aggressor that PrimeTime gave no bump; without it the
     # act_noise count was over 0 analysed pins in 6 of 9 corners of r94 / r97)
+    # (R119; round-19 finding [M] rgr: "min_period 0" of a design without a min_period check) a count n/a passes only with
+    # the session's reason, its "QB_PT_NA <key> <reason>" line (signoff/pt/common.tcl qb_pt_na), which is the evidence
+    na = dict((l.split()[1], ' '.join(l.split()[2:])) for l in text(log).splitlines() if l.startswith('QB_PT_NA ') and len(l.split()) > 2)
     for k in PT + [k for k in PT_OPT if 'act_noise' in optin or 'act_noise' in v]:
+        if v.get(k) == ['n/a']:
+            gate(k, c, k in na, 'n/a (not applicable): %s' % na[k] if k in na else 'n/a without a QB_PT_NA %s reason line in %s' % (k, log))
+            continue
         gate(k, c, v[k] == ['0'] if k in v else None,
              'violators %s%s' % (' '.join(v[k]), '; ' + last(text(txt), k + ' ') if last(text(txt), k + ' ') else '') if k in v else 'no QB_PT_SIGNOFF %s count in %s' % (k, log))
     # (R107; hunt round 11 on d1978e1: a QB_PT_SIGNOFF count of a new key, e.g. from a block hook, was never gated) every
@@ -136,8 +142,9 @@ for c in corners:
     rc, out = sh('%s -I %s/signoff/etm/etmcheck.py %s' % (sys.executable, flow, lib)) if have(lib) else (None, '')
     gate('etmcheck', c, rc == 0 and have(db) if have(lib) else None, '%s; %s %d' % (last(out, 'ETMCHECK %s ' % lib) or out.strip()[-160:] or 'no ' + lib, db, have(db)))
     # (the .db in the chain, R104: extract_model writes .lib, then .db, then qb_etm_ref the _ref.txt; before, the .db
-    # was only required to exist, so one of an earlier session passed)
-    fresh('etm', c, [log, lib, db, lib[:-4] + '_ref.txt'])
+    # was only required to exist, so one of an earlier session passed; R119: then the session's log, which ends last)
+    # (md5_etm: the etm chain line has the log too, R119, common/block.sh blk_post: the etm_log gate above judges it)
+    fresh('etm', c, [log, lib, db, lib[:-4] + '_ref.txt', e])
     md5('etm', c)
 
 # ICC2 gates recorded in summary.txt: dont_use of every step, the name / load gate of every ECO round, the abstract

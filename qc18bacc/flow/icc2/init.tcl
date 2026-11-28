@@ -3,8 +3,8 @@
 # library by QC_OC, TLU+ QC_TLU_FILE, role QC_ROLE setup or hold), P&R SDC -> block label init.
 #   SDC: common/block_sdc.tcl (DC SDC without the per-net estimates, period QB_PNR_PERIOD) + the block IO budget
 #   (P(IO_BUDGET), qb5_io_apply at that period per scenario: the min input delay is the corner's library clock -> Q, R77)
-#   in place of DC's IO delays (block_sdc's IO rescale does not match DC's
-#   "-clock qb_clk  -max" lines); ICC2 picks each corner's library by operating condition, so DC's
+#   in place of DC's IO delays (block_sdc's IO rescale matches DC's plain "-clock qb_clk <v>" lines only, not its
+#   "-clock qb_clk  -max <v>" ones; without an IO budget such a line fails, R119); ICC2 picks each corner's library by operating condition, so DC's
 #   set_operating_conditions and the -library of set_driving_cell are dropped.  Written to <run>/<top>_icc2.sdc.
 #   Scenarios: setup by QC_ROLE (R68: setup wc / wcl x Cworst / RCworst), hold in every scenario (R78; was hold lt / ml x Cbest / RCbest + tc only),
 #   max transition / capacitance everywhere.

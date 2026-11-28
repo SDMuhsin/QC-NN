@@ -647,7 +647,7 @@ proc qb_flatten {} {
 # PT change-list gate (R89; R91 flat), eco.tcl right after sourcing the list, before placement / routing.  It reads the list
 # as PT wrote it (common/eco_changes.tcl; nothing is rewritten) and checks, in the block: every named cell (size_cell,
 # get_cells, -new_cell_names, add_buffer_on_route buffers), net (-new_net_names), pin (get_pins, get_net -of) and port
-# exists; size_cell / insert_buffer / add_buffer_on_route lib cells = the cell's ref; and every new cell of the list against
+# exists (an insert_buffer on several pins / ports: each of them, R119); size_cell / insert_buffer / add_buffer_on_route lib cells = the cell's ref; and every new cell of the list against
 # PT's new-cell record (qb_eco_cells_file, signoff/pt/drv_eco.tcl): one record per new cell, the ICC2 cell of that name with
 # PT's lib cell and exactly PT's load pins (R90 [M]: a name match alone missed a buffer driving 1 of PT's 2 loads).  A line
 # of no known form is counted as unparsed.  The driver of an add_buffer_on_route net is a pin or an input port
@@ -679,8 +679,13 @@ proc qb_eco_names {chg} {
             switch $k {
                 cell - abor { set ok [sizeof_collection [get_cells -quiet $o]] }
                 net  { set ok [sizeof_collection [get_nets -quiet $o]] }
-                pin  { set ok [sizeof_collection [get_pins -quiet $o]] }
-                port { set ok [sizeof_collection [get_ports -quiet $o]] }
+                pin - port {
+                    # every pin / port of the list (insert_buffer on several loads names them all, R119; round-19 finding:
+                    # the collection of the whole list passed when any one of them existed)
+                    set miss [lmap x $o { if {[sizeof_collection [get_${k}s -quiet $x]]} continue; set x }]
+                    set ok [expr {[llength $o] && ![llength $miss]}]
+                    if {[llength $miss]} { set o "$miss (of {$o})" }
+                }
                 drv  { set ok [sizeof_collection [qb_eco_driver $o]] }
                 ref  { lassign $o c r; set ok [expr {[get_attribute -quiet [get_cells -quiet $c] ref_name] eq $r}] }
             }

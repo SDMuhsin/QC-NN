@@ -29,6 +29,11 @@ if {[info exists ::env(QC_PNR_OUT)] && [file exists $_s/$P(TOP).sdc]} {
         if {$_n < 1 || $_nc != $_n} { error "common/block_sdc.tcl: QB_PNR_PERIOD $_p rewrote $_nc of $_n create_clock lines of $_s/$P(TOP).sdc (want all, at least one: create_clock ... -period <p> -waveform {...})" }
         set _ni [regexp -all -line {^set_(input|output)_delay } $_t]
         set _nio [regsub -all -line {(^set_(input|output)_delay -clock qb_clk\s+)[0-9.]+} $_t "\\1[qb_io_delay $_p]" _t]
+        # only DC's plain form "-clock qb_clk <v>" (both checks) is rescaled; any other form (DC's "-clock qb_clk  -max
+        # <v>" / "-min <v>", a -clock_fall ...) keeps DC's value at the DC period.  A block IO budget replaces every IO
+        # delay line (icc2/init.tcl qb_sdc); a block without one fails on such a line (R119; round-19 finding: they were
+        # counted in the log line only, latent as both live blocks have an IO budget)
+        if {$_nio != $_ni && ![info exists P(IO_BUDGET)]} { error "common/block_sdc.tcl: QB_PNR_PERIOD $_p rescaled $_nio of $_ni IO delay lines of $_s/$P(TOP).sdc (only 'set_input|output_delay -clock qb_clk <v>'); the others keep DC's value at the DC period and the block has no IO budget P(IO_BUDGET) to replace them" }
         set _nt [regsub -all -line {(^set_max_transition )[0-9.]+( \[current_design\])} $_t "\\1[qb_max_tran $_p]\\2" _t]
         if {$_nt != 1} { error "common/block_sdc.tcl: QB_PNR_PERIOD $_p rewrote $_nt design set_max_transition lines of $_s/$P(TOP).sdc (want 1)" }
         puts "QB_PNR_PERIOD: DC period $_p0 -> $_p ns: create_clock $_nc, max transition $_nt, IO delay $_nio of $_ni lines rescaled"

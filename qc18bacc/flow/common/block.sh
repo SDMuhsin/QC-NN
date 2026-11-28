@@ -19,7 +19,8 @@
 #                  ECO history out/eco aside (blk_unlabel), and so does a range that starts at outputs, once the route
 #                  step's log passes (qb_icc2 -check, R111) and route completed after init .. cts (blk_done_order, R113);
 #                  every precondition of the range is checked before anything is dropped or moved (blk_pnr_pre, R118:
-#                  init on an existing design library fails with out/ intact);
+#                  init on an existing design library fails with out/ intact; R119: a range from floorplan .. outputs
+#                  needs the step before it to have passed and completed last of init .. that step, blk_done_order);
 #                  init records the md5 of its DC inputs in summary.txt once it succeeded (blk_inputs)
 #         eco      sign-off ECO loop, at most QC_ECO_ROUNDS (common/env.sh) rounds: PrimeTime DMSA -> ICC2 eco -> outputs -> portcheck
 #                  -> fill; ends when a round's pre-fix state is clean in every corner at zero margin; fails if it never
@@ -133,16 +134,20 @@ blk_pnr() {
 #   init in the range   no design library <run>/<top>.nlib (icc2/init.tcl writes a new one only, R109) and every DC /
 #                       BLK_INPUTS input there (blk_inputs)
 #   floorplan in it     the block has its pin DEF writer blk_pre_pnr (blk_pins)
-#   from floorplan .. route   the design library exists and the step before <from> passed (qb_icc2 -check)
-#   from outputs        (R111; hunt round 13 on 1940fd4) the route step passed (qb_done saves the label before qb_icc2
-#                       judges the step, so a route step that failed on an error under redirect left a saved route label)
-#                       and (R113; hunt round 14 on f9f2580: a partial re-run place .. cts followed by a range from outputs
-#                       relabelled the route label of the layout before) completed after every earlier step of its chain
-#                       (blk_done_order: the completion record of common/env.sh qb_icc2)
+#   from floorplan .. outputs  the design library exists, the step before <from> passed (qb_icc2 -check) and it
+#                       completed after every earlier step of its chain init .. (blk_done_order: the completion record
+#                       of common/env.sh qb_icc2; R113 for a range from outputs, hunt round 14 on f9f2580: a partial
+#                       re-run place .. cts followed by a range from outputs relabelled the route label of the layout
+#                       before; R119 for every start, round-19 finding: a range from place / cts / route checked only that
+#                       the step before passed, so a range from cts after a floorplan-only re-run built on the place
+#                       label of the floorplan before).  From outputs (R111; hunt round 13 on 1940fd4)
+#                       the step before is route: qb_done saves the label before qb_icc2 judges the step, so a route step
+#                       that failed on an error under redirect left a saved route label
 blk_pnr_pre() {
-    local from=$1 to=$2 all="libs init floorplan place cts route outputs" r= s p= on=0 l=
+    local from=$1 to=$2 all="libs init floorplan place cts route outputs" r= s p= on=0 l= o=
     for s in $all; do
-        [ "$s" = "$from" ] && on=1; [ $on = 1 ] && r="$r $s"; [ "$s" = "$to" ] && break; [ $on = 1 ] || p=$s
+        [ "$s" = "$from" ] && on=1; [ $on = 1 ] && r="$r $s"; [ "$s" = "$to" ] && break
+        [ $on = 1 ] || { p=$s; [ "$s" = libs ] || o="$o $s:$s"; }
     done
     if [[ " $r " == *" init "* ]]; then
         [ ! -e "$d/$BLK_TOP.nlib" ] || { echo "BLK_FAIL pnr init: design library $d/$BLK_TOP.nlib exists (init writes a new one only: a new run dir); nothing changed"; return 1; }
@@ -152,13 +157,10 @@ blk_pnr_pre() {
         echo "BLK_FAIL pnr floorplan: the block has no blk_pre_pnr (pin DEF)"; return 1
     fi
     case $from in
-    floorplan|place|cts|route)
+    floorplan|place|cts|route|outputs)
         [ -e "$d/$BLK_TOP.nlib" ] || { echo "BLK_FAIL pnr $from: no design library $d/$BLK_TOP.nlib"; return 1; }
-        qb_icc2 -check "$d" "$p" > /dev/null || { echo "BLK_FAIL pnr $from: the step before it, $p, did not pass ($(qb_icc2 -check "$d" "$p"))"; return 1; } ;;
-    outputs)
-        qb_icc2 -check "$d" route > /dev/null || { echo "BLK_FAIL pnr outputs: the route step did not pass ($(qb_icc2 -check "$d" route)): no outputs of label route"; return 1; }
-        s=$(blk_done_order init:init floorplan:floorplan place:place cts:cts route:route) \
-            || { echo "BLK_FAIL pnr outputs: route is not the last step of init .. route to complete ($s): no outputs of label route"; return 1; } ;;
+        qb_icc2 -check "$d" "$p" > /dev/null || { echo "BLK_FAIL pnr $from: the step before it, $p, did not pass ($(qb_icc2 -check "$d" "$p"))"; return 1; }
+        s=$(blk_done_order $o) || { echo "BLK_FAIL pnr $from: $p is not the last step of init .. $p to complete ($s)"; return 1; } ;;
     esac
     echo "$l"
 }
@@ -292,7 +294,7 @@ blk_done_order() {
 # of the files it wrote, as one summary.txt line "chain <step> <corner|-> label <label> <file>=<md5> ..." (files relative
 # to the run dir):  fill  out GDS -> dummy metal, filled GDS, dummy OD / PO, LVS / DRC GDS, fill DEF;  extract  netlist +
 # fill DEF -> SPEF of every corner;  pt <corner>  netlist + SPEF -> its report and log;  etm <corner>  netlist + SPEF ->
-# ETM .lib / .db / ref;  lvs  LVS / DRC GDS + LVS source -> lvs.rep;  drc, ant  the GDS -> summary report;  abstract
+# ETM .lib / .db / ref and its log (R119);  lvs  LVS / DRC GDS + LVS source -> lvs.rep;  drc, ant  the GDS -> summary report;  abstract
 # (views, R114)  the DEF of the label of out/ -> abstract LEF.  The inputs'
 # md5 are taken before the step and must be the same after it.  blk_chain_check (views: the ETMs; signoff/verdict.py
 # md5_<step>) holds a record against the files as they are now.
@@ -566,7 +568,10 @@ blk_eco() {
         ( blk_pt_env || exit 1
           QB_ECO_CHECK=$(( k > max )) QB_PT_SCRIPT=$BLK_PT QB_ECO_CORNERS=$cs QB_ECO_NLIB=$d/$BLK_TOP.nlib \
               QB_ECO_BLOCK=$BLK_TOP/$from qb_pt -nosignoff pt_eco.log pt_shell -multi_scenario -f "$QBF/signoff/pt/drv_eco.tcl" ); r=$?
-        rm -f "$e"/work/.eco_ndm_*   # (the DMSA workers' NDM copies, ~0.42 GB each: disk, R71; their logs stay)
+        # (the DMSA workers' NDM copies, ~0.42 GB each: disk, R71; their logs stay) in the session's own work dir (its
+        # QB_PT_WORKDIR line, signoff/pt/drv_eco.tcl, R119)
+        f=$(sed -n 's/^QB_PT_WORKDIR //p' "$d/pt_eco.log" 2> /dev/null | tail -n 1)
+        [ -n "$f" ] && [ -d "$f" ] && rm -f "$f"/.eco_ndm_*
         for f in "$d/pt_eco.log" "$d/pt_eco.log.time" "$e"/*.txt "$e"/*.tcl "$e"/*.log; do [ -f "$f" ] && [ "$f" != "$h" ] && cp "$f" "$a/"; done
         # (R117; round-17 finding: the unfixable and not-converged stops left the round's change list as if to be applied)
         # every end of the loop before ICC2 (a stop, PrimeTime only, converged) marks the round's change list not applied
@@ -645,14 +650,15 @@ blk_post() {
           # the corner's ETM files are this session's (R104; hunt round 9 on 018af5e: the .db was only counted over
           # out/etm, so an older one passed): removed first, then each there and none older than the one before; their
           # content chain: netlist + SPEF of the corner -> .lib / .db / ref (blk_chain; views checks it), recorded only
-          # when the session and these checks passed (R115)
+          # when the session and these checks passed (R115); and (R119; round-19 finding: the extraction log, which the
+          # verdict's etm_log gate judges, was in no record) its log etm_<corner>.log
           e=out/etm/${BLK_TOP}_$c; rm -f "$e.lib" "${e}_lib.db" "${e}_ref.txt"
           i=$(blk_md5 "out/$BLK_TOP.v" "out/${BLK_TOP}_${c}_pt.spef.gz") || { r=1; continue; }
           q=0; QC_CORNER=$c qb_pt -nosignoff "etm_$c.log" pt_shell -f "$QBF/signoff/etm/etm.tcl" || q=1
           ! blk_etm_warnings "etm_$c.log" | head -n 3 | grep . || { echo "ETM $c: table limit / port aggressor filter / driving cell / feedthrough warnings"; q=1; }
           [ -s "$e.lib" ] && [ -s "${e}_lib.db" ] && [ -s "${e}_ref.txt" ] && ! [ "${e}_lib.db" -ot "$e.lib" ] && ! [ "${e}_ref.txt" -ot "${e}_lib.db" ] \
               || { echo "ETM $c: $e.lib / _lib.db / _ref.txt missing, empty or out of order"; q=1; }
-          [ $q = 0 ] && blk_chain etm "$c" "$l" "$i" "$e.lib" "${e}_lib.db" "${e}_ref.txt" || r=1
+          [ $q = 0 ] && blk_chain etm "$c" "$l" "$i" "$e.lib" "${e}_lib.db" "${e}_ref.txt" "etm_$c.log" || r=1
           echo "ETM $c $(grep -c 'RC-011' "etm_$c.log") RC-011 lines"
       done; exit $r )
 }

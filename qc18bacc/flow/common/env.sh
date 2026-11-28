@@ -70,7 +70,8 @@ qb_kit() {
 # logs (out.log and parasitics logs in subdirs); PT prints the reduced line only when it grounds coupling, the
 # kept count is "Annotated coupling capacitances" (logged).
 # Sign-off gate (R67, signoff/pt/common.tcl qb_pt_si_checks; R68 col_blk.tcl: setup / hold / DRV): non-zero on any non-zero count of a QB_PT_SIGNOFF line of
-# <log> (noise, min pulse width, min period violators), and on any count that is not an integer (qb_pt_signoff_fails, R109).
+# <log> (noise, min pulse width, min period violators), and on any count that is not an integer (qb_pt_signoff_fails, R109)
+# but n/a with its QB_PT_NA reason line (R119, signoff/pt/common.tcl qb_pt_na: a check the design has none of).
 # Positive evidence (R92; before, the gate only looked for bad lines, so a log that lacked them passed): non-zero also
 # unless <log> has PrimeTime's completion line "Thank you for using pt_shell!" (a killed / crashed session has none; a
 # script error ends the script with an '^Error' line) and no error in its "Diagnostics summary", the annotated coupling
@@ -80,7 +81,10 @@ qb_kit() {
 # The scenario logs are the session's own (R97; before, any out.log / parasitics log under the run dir newer than the
 # session's start counted, so a later ECO round's workers added errors or coupling counts to an older session's
 # evidence): only those in the DMSA work dir the session names in its log (QB_PT_WORKDIR line, signoff/pt/drv_eco.tcl;
-# a session without one has no scenario logs) and written between its start and its end.
+# a session without one has no scenario logs).  That dir is the session's own (R119; round-19 finding: one work dir
+# out/eco/work for every round, the logs taken by a window of file times, start = <log>.time's mtime - its elapsed
+# time, which a copy or a touch moves): drv_eco.tcl makes a new one per session, so every scenario log in it is that
+# session's, with no time window; a named dir that is gone is no evidence (worker_errors NA, evidence bad).
 # Errors of a command run under redirect (the report counts of signoff/pt/common.tcl) ARE counted, by diagnostics_errors:
 # their message goes to the redirect variable / file, not the log, but PrimeTime's exit line "Diagnostics summary: N
 # errors" counts them.  [M] R100: that line counted 9 errors against 4 visible '^Error' log lines, = get_message_info
@@ -90,46 +94,47 @@ qb_kit() {
 # The PT_ERRORS line ends "signoff_fails N evidence ok|bad": evidence = everything but the QB_PT_SIGNOFF counts (and their
 # presence, R117: below).
 # qb_pt -check <log>: the same gate on the logs of a finished run, no tool run (signoff/verdict.py, which reads the
-# evidence word; run it in the dir the run ran in): exit status, start and end time from qc_tool's <log>.time (rc NA
-# without one, which fails).
+# evidence word; run it in the dir the run ran in): exit status from qc_tool's <log>.time (rc NA without one, which
+# fails).
 # Sign-off evidence (R117; round-17 finding: a session that printed no QB_PT_SIGNOFF line had signoff_fails 0 and passed):
 # "signoff_lines N" = its QB_PT_SIGNOFF lines, and the evidence is bad without one, unless the session is no sign-off
 # session (-nosignoff: the DMSA ECO, the ETM extraction, which print none).  Options -check / -nosignoff in any order.
 qb_pt() {
-    local log rc e p=0 x c k v sl t0 t1 F W wd pl b we dn de chk=0 nos=0 ev=bad
+    local log rc e p=0 x c k v sl F W= wd pl b we dn de chk=0 nos=0 ev=bad
     while :; do case ${1:-} in -check) chk=1; shift ;; -nosignoff) nos=1; shift ;; *) break ;; esac; done
     log=$1; pl=${1%.log}_parasitics.log; b=$(basename "$pl")
     if [ $chk = 1 ]; then
         rc=$(qb_time_rc "$log.time")
-        t0=$(awk '/Elapsed/ {n = split($NF, a, ":"); for (i = 1; i <= n; i++) s = s * 60 + a[i]} END {printf "%d", s + 1}' "$log.time" 2> /dev/null)
-        t1=$(( $(stat -c %Y "$log.time" 2> /dev/null || echo 0) + 1 )); t0=$(( t1 - 1 - ${t0:-0} ))
     else
-        rm -f "$pl" "$b"; t0=$(date +%s)
+        rm -f "$pl" "$b"
         QB_PT_PARA_LOG=$b qc_tool "$@"; rc=$?   # relative: DMSA scenario workers write theirs in their own work dirs
-        t1=$(( $(date +%s) + 1 ))
         if [ -f "$b" ] && ! [ "$b" -ef "$pl" ]; then mv "$b" "$pl"; fi
     fi
     e=$(grep -c '^Error' "$log"); [ -f "$pl" ] && p=$(grep -c '^Error' "$pl")
     wd=$(sed -n 's/^QB_PT_WORKDIR //p' "$log" | tail -n 1)
-    W=$([ -n "$wd" ] && [ -d "$wd" ] && find "$wd" -mindepth 1 -maxdepth 3 -type f \( -name "$b" -o -name parasitics_command.log \
-        -o -name out.log \) -newermt "@$t0" ! -newermt "@$t1" -print)
+    if [ -n "$wd" ]; then
+        W=$([ -d "$wd" ] && find "$wd" -mindepth 1 -maxdepth 2 -type f \( -name "$b" -o -name parasitics_command.log -o -name out.log \) -print) \
+            || W=missing
+    fi
+    if [ "$W" = missing ]; then W= we="NA (no work dir $wd)"; else we=$(cat $W /dev/null | grep -c '^Error'); fi
     F="$W $([ -f "$pl" ] && echo "$pl")"
-    we=$(cat $W /dev/null | grep -c '^Error')
     dn=$(grep -c '^Thank you for using pt_shell!' "$log"); de=$(grep -c '^Diagnostics summary:.* error' "$log")
     x=$(cat "$log" $F /dev/null | grep -c 'XTALK-011')
     c=$(cat $F /dev/null | grep -h 'Reduced coupling capacitances' | awk '{s += $NF; n++} END {printf "%d (%d lines)", s, n}')
     k=$(cat $F /dev/null | grep -h 'Annotated coupling capacitances' | awk '{s += $NF; n++} END {printf "%d (%d reads)", s, n}')
-    v=$(grep -h '^QB_PT_SIGNOFF' "$log" | qb_pt_signoff_fails); sl=$(grep -c '^QB_PT_SIGNOFF' "$log")
+    v=$(grep -h '^QB_PT_SIGNOFF' "$log" | qb_pt_signoff_fails "$(sed -n 's/^QB_PT_NA \([^ ]*\) ..*/\1/p' "$log")"); sl=$(grep -c '^QB_PT_SIGNOFF' "$log")
     [ "$rc" = 0 ] && [ "$e" = 0 ] && [ "$p" = 0 ] && [ "$we" = 0 ] && [ "$x" = 0 ] && [ "${c%% *}" = 0 ] && [ "${k%% *}" -gt 0 ] \
         && [ "$dn" = 1 ] && [ "$de" = 0 ] && { [ $nos = 1 ] || [ "${sl:-0}" -gt 0 ]; } && ev=ok
     echo "PT_ERRORS $(basename "$log") rc $rc errors ${e:-NA} parasitics_errors $p worker_errors $we xtalk011 $x reduced_coupling $c coupling_annotated $k completed $dn diagnostics_errors $de signoff_lines ${sl:-0}$([ $nos = 1 ] && echo ' (no sign-off session)') signoff_fails $v evidence $ev"
     [ $ev = ok ] && [ "$v" = 0 ]
 }
-# qb_pt_signoff_fails: QB_PT_SIGNOFF lines on stdin ("QB_PT_SIGNOFF <key> <count> ..."); prints how many counts fail: a
-# count that is not an integer (R109; hunt round 12: "$i + 0" made a non-numeric count, e.g. NA or a missing value, 0 =
-# pass) or not 0; and one per line that is not key / count pairs
+# qb_pt_signoff_fails [<keys>]: QB_PT_SIGNOFF lines on stdin ("QB_PT_SIGNOFF <key> <count> ..."); prints how many counts
+# fail: a count that is not an integer (R109; hunt round 12: "$i + 0" made a non-numeric count, e.g. NA or a missing
+# value, 0 = pass) or not 0, but "n/a" of a key in <keys> (R119: the keys the session's QB_PT_NA lines give the reason
+# for, signoff/pt/common.tcl qb_pt_na); and one per line that is not key / count pairs
 qb_pt_signoff_fails() {
-    awk '{ if (NF < 3 || NF % 2 == 0) b++; for (i = 3; i <= NF; i += 2) if ($i !~ /^-?[0-9]+$/ || $i + 0 != 0) b++ } END { print b + 0 }'
+    awk -v na=" ${1//[[:space:]]/ } " '{ if (NF < 3 || NF % 2 == 0) b++
+        for (i = 3; i <= NF; i += 2) if (!($i == "n/a" && index(na, " " $(i - 1) " ")) && ($i !~ /^-?[0-9]+$/ || $i + 0 != 0)) b++ } END { print b + 0 }'
 }
 # qb_corners: site.tcl QC_SIGNOFF_CORNERS (every sign-off corner: PrimeTime sign-off / DMSA ECO, ICC2 MCMM, the block ETMs
 # and the chip top, R71), read from the corner table itself.  Non-zero with a QB_FAIL line on stderr when tclsh or

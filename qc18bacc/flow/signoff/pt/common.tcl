@@ -49,8 +49,20 @@
 #                             ([M] r91b ss / ff, every check made to fail: the 227 clock_gating_setup / _hold endpoints
 #                             of the ICG E pins, group **clock_gating_default**, are 227 of the 31527 -max_delay / -min_delay
 #                             violators).  r91b has no async set / clear pin (all_registers -async_pins 0), so these counts
-#                             guard a future one.  "async ..." line to fh; returns "recovery N removal N" (QB_PT_SIGNOFF)
+#                             guard a future one.  "async ..." line to fh; returns "recovery N removal N" (QB_PT_SIGNOFF;
+#                             n/a for a type the design has no check of, qb_pt_na)
 #   qb_pt_async_count         the counts alone: "recovery N removal N" (qb_pt_async; the ECO's state, drv_eco.tcl)
+#   qb_pt_na <counts> <fh>    the sign-off counts "<key> N ..." with each check of ::QB_PT_NA_KEYS (min_pulse_width,
+#                             min_period, recovery, removal) that PrimeTime times nowhere as n/a, not 0 (R119; round-19
+#                             finding [M] rgr: "This design has no constraints of the specified types" for -min_period,
+#                             and a "min_period 0" that checked nothing; rgr has no async pin, rst_n is synchronous and a
+#                             false path, so recovery / removal had none either).  Not applicable = report_analysis_coverage
+#                             has no met or violated check of that type and report_constraint lists no violator; the reason
+#                             (the coverage row, report_constraint's own words) is one "QB_PT_NA <key> <reason>" log line
+#                             and a "not_applicable" line to fh.  common/env.sh qb_pt passes n/a only for a key with such a
+#                             line, signoff/verdict.py prints the reason as the gate's evidence.  A coverage report that does
+#                             not parse gives -1 (fails).  [M] rgr rg1f95e13a ss: min_pulse_width 518 checks met,
+#                             min_period / recovery / removal no row
 #   qb_pt_check_count <check> violations of one check_timing check: 0 on "check_timing succeeded", else the sum of its
 #                             "There are N" counts, -1 if it reports neither (a gate never passes on an unread report)
 #   qb_pt_coverage <fh>       coverage gates (R92): what the checks above do NOT time must be explained by the design.
@@ -66,7 +78,7 @@
 #                             qb_pt_ann's pin-to-pin gate every net with a load is driven and annotated: r91b [M] the
 #                             829 driverless nets have no load, bus bits the flattened netlist leaves dangling)
 #   qb_pt_si_checks <fh> <rpt> [<noise state>]  sign-off checks beyond delta delay (R67): the clock pulse checks
-#                             (report_constraint -min_pulse_width / -min_period -all_violators), then crosstalk noise /
+#                             (report_constraint -min_pulse_width / -min_period -all_violators; n/a: qb_pt_na), then crosstalk noise /
 #                             glitch (update_noise on the coupled SPEF against the CCS-noise immunity of the libraries;
 #                             report_noise -all_violators, every listed pin counts, above_low and below_high) ->
 #                             <rpt>_pulse.rpt, <rpt>_noise.rpt, a "signoff ..." line to fh and QB_PT_SIGNOFF on stdout,
@@ -189,7 +201,7 @@ proc qb_pt_async_count {} {
     return "recovery [regexp -all -line {VIOLATED} $r] removal [regexp -all -line {VIOLATED} $m]"
 }
 proc qb_pt_async {fh} {
-    set l [qb_pt_async_count]
+    set l [qb_pt_na [qb_pt_async_count] $fh]
     puts $fh "async $l (register async set / clear pins [sizeof_collection [all_registers -async_pins]])"
     return $l
 }
@@ -312,6 +324,28 @@ proc qb_etm_ref {file} {
     }
     close $f
 }
+set ::QB_PT_NA_KEYS {min_pulse_width min_period recovery removal}
+proc qb_pt_na {counts fh} {
+    redirect -variable cov { report_analysis_coverage -check_type $::QB_PT_NA_KEYS }
+    set ok [regexp -line {^Type of Check\s+Total\s+Met\s+Violated\s+Untested\s*$} $cov]
+    set out {}
+    foreach {k v} $counts {
+        if {$k in $::QB_PT_NA_KEYS} {
+            if {!$ok} {
+                set v -1; puts $fh "not_applicable $k: unparsed report_analysis_coverage, count -1"
+            } elseif {$v == 0} {
+                set row [regexp -inline -line "^$k\\s+(\\d+)\\s+(\\d+)\\s*\\(\[^)\]*\\)\\s+(\\d+)\\s*\\(\[^)\]*\\)\\s+(\\d+).*$" $cov]
+                if {![llength $row] || [lindex $row 2] + [lindex $row 3] == 0} {
+                    redirect -variable rc { report_constraint -$k -all_violators -nosplit }
+                    set why "report_analysis_coverage: [expr {[llength $row] ? "[lindex $row 1] $k checks, none met or violated" : "no $k check"}]; report_constraint -$k: [expr {[regexp {no constraints of the specified types} $rc] ? "no constraints of the specified types" : "no violator"}]"
+                    set v n/a; puts "QB_PT_NA $k $why"; puts $fh "not_applicable $k: $why"
+                }
+            }
+        }
+        lappend out $k $v
+    }
+    return $out
+}
 # qb_pt_pulse [<rpt>]: "min_pulse_width N min_period N" violators (report_constraint -all_violators), both reports to
 # <rpt>_pulse.rpt when given (qb_pt_si_checks; the ECO's pre-fix record, signoff/pt/drv_eco.tcl)
 proc qb_pt_pulse {{rpt ""}} {
@@ -327,8 +361,9 @@ proc qb_pt_noise_undriven_pins {} {
     return [expr {[regexp -line {^\s*none\s+(\d+)\s+(\d+)\s*$} $cn -> a b] ? $a + $b : -1}]
 }
 proc qb_pt_si_checks {fh rpt {noise_state {}}} {
-    # the clock pulse checks are timing results: before the noise state, which changes the port drivers
-    set l [qb_pt_pulse $rpt]
+    # the clock pulse checks are timing results: before the noise state, which changes the port drivers (a check the
+    # design has none of: n/a, qb_pt_na)
+    set l [qb_pt_na [qb_pt_pulse $rpt] $fh]
     if {[llength $noise_state]} {
         puts $fh "noise_state [uplevel #0 $noise_state]"
         append l " noise_undriven_ports [qb_pt_check_count no_driving_cell]"

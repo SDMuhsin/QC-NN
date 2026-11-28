@@ -28,10 +28,12 @@ max_transition, each port's netlist capacitance).  Exit 1 on any of:
              100 data inputs setup + hold, 18 outputs clock -> out (max + min), rst_n untimed; column r100 ss: 6957 data inputs, 787
              outputs, 4608 act_o feedthroughs, rst_n.
   no table values, or no reference.
+The timing groups of a bus outside its pin groups (bus-level) are checked as a pin's (values) and their arcs count for
+every pin of the bus (arcs; R119, round-19 finding: they were not scanned).  [M] rgr ETMs: 7 buses, no bus-level group.
 Not detected: a timing table copied from another pin with the same capacitance (a timing comparison against PrimeTime
 per port is not exact: R98 [M] 30 ps of 3.5 ns on s_rd[306], derate / slew handling of extract_model).
 usage: etmcheck.py <etm.lib>"""
-import bisect, math, os, re, sys
+import math, os, re, sys
 src = sys.argv[1]
 if not src.endswith('.lib'): sys.exit('etmcheck.py: not a .lib: ' + src)
 ref = src[:-4] + '_ref.txt'
@@ -45,14 +47,20 @@ except (OSError, ValueError, AttributeError) as e:
 t = open(src).read()
 def nums(s): return [float(x) for q in re.findall(r'"([^"]*)"', s) for x in q.split(',')]
 pins = list(re.finditer(r'\n\s*pin\s*\(\s*"?([^")]+)"?\s*\)\s*\{', t))
-# a pin's body ends at the next pin or bus header (R117; round-17 finding: at the next pin only, so the last pin before a
-# bus took the bus's own attributes and arcs as its own)
-heads = sorted([m.start() for m in pins] + [m.start() for m in re.finditer(r'\n\s*bus\s*\(\s*"?[^")]+"?\s*\)\s*\{', t)])
-def body_end(i):   # the start of the first pin / bus header after pin i, or the end of the text
-    k = bisect.bisect_right(heads, pins[i].start())
-    return heads[k] if k < len(heads) else len(t)
+buses = list(re.finditer(r'\n\s*bus\s*\(\s*"?([^")]+)"?\s*\)\s*\{', t))
 bad = {'values': [], 'capacitance': [], 'max_transition': [], 'arcs': []}; n = 0; vmax = (0.0, ''); seen = set()
 def flag(k, what): bad[k].append(what)
+# A group's body ends at its own closing brace (R119; R117 ended a pin's body at the next pin / bus header, so the last
+# pin of a bus took the bus-level groups after it as its own): braces matched once over the text with its comments and
+# strings blanked
+mask = re.sub(r'/\*.*?\*/|"[^"\n]*"', lambda x: ' ' * len(x.group(0)), t, flags=re.S)
+close, st = {}, []
+for b in re.finditer(r'[{}]', mask):
+    if b.group(0) == '{': st.append(b.start())
+    elif st: close[st.pop()] = b.start()
+def group_end(m):   # the index of the closing brace of the group whose header m ends with its '{'
+    if m.end() - 1 not in close: flag('values', 'group %s not closed' % m.group(1)); return len(t)
+    return close[m.end() - 1]
 # the declared arc exceptions: (kind, port regexp, related pin template, reason)
 EXC = []
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'arc_except.txt')) as f:
@@ -64,22 +72,12 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'arc_except.t
 def arc(a):   # (timing_type, related_pin, min) of a timing group's text (min: a min_delay_flag arc, the early delays)
     ty, rp = re.search(r'timing_type\s*:\s*(\w+)', a), re.search(r'related_pin\s*:\s*"([^"]*)"', a)
     return ty.group(1) if ty else '', rp.group(1) if rp else '', bool(re.search(r'min_delay_flag\s*:\s*true\s*;', a))
-pin = {}   # pin -> (direction, clock pin, [(timing_type, related_pin, min)])
-for i, m in enumerate(pins):
-    p = m.group(1); body = t[m.end():body_end(i)]; seen.add(p)
-    d = re.search(r'^\s*direction\s*:\s*"?(\w+)', body, re.M); c = re.search(r'^\s*capacitance\s*:\s*(\S+?)\s*;', body, re.M)
-    pin[p] = (d.group(1) if d else '', bool(re.search(r'^\s*clock\s*:\s*true\s*;', body, re.M)),
-              [arc(a) for a in re.findall(r'timing\s*\(\s*\)\s*\{(.*?)\}\s*/\* end of arc', body, re.S)])
-    if p not in rcap: flag('capacitance', p + ' not in the reference')
-    elif not c or not abs(float(c.group(1)) - rcap[p]) <= CAP_TOL:
-        flag('capacitance', '%s %s vs netlist %.6f' % (p, c.group(1) if c else 'none', rcap[p]))
-    if d and d.group(1) == 'input':
-        v = re.search(r'^\s*max_transition\s*:\s*(\S+?)\s*;', body, re.M)
-        if not v or not abs(float(v.group(1)) - MT) <= 1e-6: flag('max_transition', '%s %s' % (p, v.group(1) if v else 'none'))
+def scan(owner, body):   # the timing groups of a pin / bus body: their tables checked (values), their arcs returned
+    global n, vmax
     for a in re.finditer(r'timing\s*\(\s*\)\s*\{(.*?)\}\s*/\* end of arc', body, re.S):
         tt = re.search(r'timing_type\s*:\s*(\w+)', a.group(1)).group(1)
         for g, tb in re.findall(r'(\w+)\s*\(\s*\w+\s*\)\s*\{(.*?)\}', a.group(1), re.S):
-            w = '%s %s %s' % (p, tt, g)
+            w = '%s %s %s' % (owner, tt, g)
             for ix in re.findall(r'index_\d\s*\((.*?)\)\s*;', tb, re.S):
                 x = nums(ix)
                 if not all(math.isfinite(y) and y >= 0 for y in x) or any(b <= a for a, b in zip(x, x[1:])):
@@ -90,6 +88,26 @@ for i, m in enumerate(pins):
             if not all(math.isfinite(y) and abs(y) < P for y in x) or ('transition' in g and min(x) <= 0):
                 flag('values', '%s %s' % (w, max(x, key=lambda y: abs(y) if math.isfinite(y) else math.inf)))
             vmax = max(vmax, (max(abs(y) for y in x), w), key=lambda z: z[0] if math.isfinite(z[0]) else math.inf)
+    return [arc(a) for a in re.findall(r'timing\s*\(\s*\)\s*\{(.*?)\}\s*/\* end of arc', body, re.S)]
+pin = {}   # pin -> (direction, clock pin, [(timing_type, related_pin, min)])
+for m in pins:
+    p = m.group(1); body = t[m.end():group_end(m)]; seen.add(p)
+    d = re.search(r'^\s*direction\s*:\s*"?(\w+)', body, re.M); c = re.search(r'^\s*capacitance\s*:\s*(\S+?)\s*;', body, re.M)
+    pin[p] = (d.group(1) if d else '', bool(re.search(r'^\s*clock\s*:\s*true\s*;', body, re.M)), scan(p, body))
+    if p not in rcap: flag('capacitance', p + ' not in the reference')
+    elif not c or not abs(float(c.group(1)) - rcap[p]) <= CAP_TOL:
+        flag('capacitance', '%s %s vs netlist %.6f' % (p, c.group(1) if c else 'none', rcap[p]))
+    if d and d.group(1) == 'input':
+        v = re.search(r'^\s*max_transition\s*:\s*(\S+?)\s*;', body, re.M)
+        if not v or not abs(float(v.group(1)) - MT) <= 1e-6: flag('max_transition', '%s %s' % (p, v.group(1) if v else 'none'))
+# bus-level timing groups (R119; round-19 finding: only pin bodies were scanned): the bus body without its pin groups;
+# its tables are checked as a pin's, and its arcs hold for every pin of the bus
+nbus = 0
+for m in buses:
+    e = group_end(m); inner = [q for q in pins if m.end() <= q.start() < e]; k = m.end(); own = ''
+    for q in inner: own += t[k:q.start()]; k = group_end(q) + 1
+    own += t[k:e]; ba = scan('bus ' + m.group(1), own); nbus += len(ba)
+    for q in inner: pin[q.group(1)][2].extend(ba)
 miss = sorted(set(rcap) - seen)
 if miss: flag('capacitance', '%d reference ports without a pin (%s)' % (len(miss), ' '.join(miss[:3])))
 # arcs per pin: data inputs setup + hold, outputs clock -> out, but the clock pins and the declared exceptions
@@ -118,7 +136,7 @@ for p, (d, ck, arcs) in pin.items():
             else: cnt['clock_out'] += 1
 print('ETMCHECK %s reference %s: period %.3f ns, max_transition %.3f ns, %d ports' % (src, ref, P, MT, len(rcap)))
 print('ETMCHECK %d pins, %d table values, largest |value| %.3f ns (%s), limit |value| < period %.3f' % (len(pins), n, vmax[0], vmax[1], P))
-print('ETMCHECK arcs: %s (signoff/etm/arc_except.txt: %d exceptions)' % (', '.join('%s %d' % kv for kv in cnt.items()), len(EXC)))
+print('ETMCHECK arcs: %s (signoff/etm/arc_except.txt: %d exceptions); bus-level arcs %d on %d buses' % (', '.join('%s %d' % kv for kv in cnt.items()), len(EXC), nbus, len(buses)))
 for k, l in bad.items(): print('ETMCHECK %-14s %d bad %s' % (k, len(l), '; '.join(l[:3])))
 fail = ['%s %d' % (k, len(l)) for k, l in bad.items() if l] + (['no table values'] if not n else [])
 print('ETMCHECK %s %s' % (src, 'FAIL ' + ', '.join(fail) if fail else 'PASS'))

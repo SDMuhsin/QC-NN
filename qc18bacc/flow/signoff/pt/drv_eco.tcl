@@ -380,8 +380,13 @@ set dir $::env(QC_PNR_OUT); set o $dir/out/eco; file mkdir $o
 file delete -force $o/pt_eco.tcl $o/pt_eco_cells.txt $o/pt_eco_ndr.txt   ;# (R90: never a change list or record of an earlier round)
 set corners $::env(QB_ECO_CORNERS)
 set_host_options -num_processes [llength $corners] -max_cores $::env(QB_ECO_CORES)
-set multi_scenario_working_directory $o/work
-puts "QB_PT_WORKDIR [file normalize $o/work]"   ;# (common/env.sh qb_pt: the scenario logs of this session)
+# the session's own DMSA work dir (R119): every scenario log in it is this session's (common/env.sh qb_pt, no file-time
+# window); one per session under out/eco/work, never reused
+set wd [file normalize $o/work/s[clock seconds]_[pid]]
+if {[file exists $wd]} { error "QB_PT_ECO: DMSA work dir $wd exists" }
+file mkdir [file dirname $wd]
+set multi_scenario_working_directory $wd
+puts "QB_PT_WORKDIR $wd"   ;# (common/env.sh qb_pt: the scenario logs of this session)
 set multi_scenario_merged_error_log $o/merged_errors.log
 foreach c $corners {
     set qb_eco_corner $c
