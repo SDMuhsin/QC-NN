@@ -10,7 +10,8 @@
 #        are part of max_transition / max_capacitance; noise counted as the sign-off counts it, in the block's noise
 #        state, qb_eco_noise_state; + the column's act_noise violators).  Then "prefix_unfixable m": the corner:check
 #        counts of the sign-off's other gates (min pulse width / period, unannotated pin-to-pin, coverage, undriven noise
-#        drivers, unanalysed act pins: qb_eco_signoff_count / _noise_count) that are not 0, which no pass below fixes:
+#        drivers, unanalysed act pins: qb_eco_signoff_count / _noise_count; the undeclared untested recovery / removal
+#        checks, R122) that are not 0, which no pass below fixes:
 #        m > 0 ends the round with no change list (eco none: FAIL), and the loop stops (R103).  n = 0 and m = 0: the
 #        block has converged (the post step's PrimeTime gates as far as this session sees them), no change list.
 #        QB_ECO_CHECK=1 (the loop's check after its last round): state only, no change list either.  Also "prefix_tns t"
@@ -176,16 +177,18 @@ proc qb_eco_sum {recs keys} {
     return $t
 }
 # The procs below run in a scenario process and return a record for qb_eco_all.
-# qb_eco_timing_count: violators at the sign-off criterion (timing state, no guard active; recovery / removal:
-# signoff/pt/common.tcl qb_pt_async_count, as the sign-off); setup_tns / hold_tns = the sum of the slacks of exactly
+# qb_eco_timing_count: violators at the sign-off criterion (timing state, no guard active; max_cap as the sign-off counts it,
+# signoff/pt/common.tcl qb_pt_drv_viol, R122; recovery / removal judged as the
+# sign-off judges them, signoff/pt/common.tcl qb_pt_na_split of qb_pt_async_count, R122: recovery / removal = the
+# violators, recovery_untested / removal_untested = the undeclared untested checks, unfixable); setup_tns / hold_tns = the sum of the slacks of exactly
 # those setup / hold violators (ns, R108); hold_band / setup_band = endpoints with 0 <= slack < the pass's fix margin
 # QC_ECO_HOLD_MARGIN / QC_ECO_SETUP_MARGIN (the margin populations; not violators)
 proc qb_eco_timing_count {} {
     redirect -variable s { report_constraint -max_delay -all_violators -nosplit -significant_digits 4 }
     redirect -variable h { report_constraint -min_delay -all_violators -nosplit -significant_digits 4 }
     redirect -variable t { report_constraint -max_transition -all_violators -nosplit }
-    redirect -variable k { report_constraint -max_capacitance -all_violators -nosplit }
-    set r "setup [regexp -all -line {VIOLATED} $s] hold [regexp -all -line {VIOLATED} $h] [qb_pt_async_count] max_tran [regexp -all -line {VIOLATED} $t] max_cap [regexp -all -line {VIOLATED} $k] clock_max_tran [qb_eco_clk_viol $t] clock_max_cap [qb_eco_clk_viol $k] cells [sizeof_collection [get_cells -hier -filter is_hierarchical==false]]"
+    set t [qb_pt_viol_pins $t]; set k [lindex [qb_pt_drv_viol max_capacitance] 0]
+    set r "setup [regexp -all -line {VIOLATED} $s] hold [regexp -all -line {VIOLATED} $h] [qb_pt_na_split [qb_pt_async_count]] max_tran [llength $t] max_cap [llength $k] clock_max_tran [qb_eco_clk_viol $t] clock_max_cap [qb_eco_clk_viol $k] cells [sizeof_collection [get_cells -hier -filter is_hierarchical==false]]"
     foreach {ty m} [list min $::env(QC_ECO_HOLD_MARGIN) max [qb_limit QC_ECO_SETUP_MARGIN]] {
         set b 0
         if {$m > 0} { foreach_in_collection p [get_timing_paths -delay_type $ty -max_paths 100000 -slack_lesser_than $m] { if {[get_attribute $p slack] >= 0} { incr b } } }
@@ -202,12 +205,13 @@ proc qb_eco_tns {rpt} {
     return [format %.4f $t]
 }
 # qb_eco_signoff_count (timing state) / qb_eco_signoff_noise_count (noise state): the sign-off's other gate counts
-# (signoff/pt/blk.tcl QB_PT_SIGNOFF; R103) with the same procs: min pulse width / min period, unannotated pin-to-pin nets,
+# (signoff/pt/blk.tcl QB_PT_SIGNOFF; R103) with the same procs: min pulse width / min period (judged as the sign-off judges
+# them, qb_pt_na_split, R122: n/a = 0, undeclared untested checks as <key>_untested), unannotated pin-to-pin nets,
 # coverage (signoff/pt/common.tcl), then noise_undriven_ports / _pins and the block's noise-stage gates (qb_blk_hook
 # noise_count: the column's act_noise / act_noise_unanalysed)
 proc qb_eco_signoff_count {} {
     redirect -variable a { report_annotated_parasitics }
-    return "[qb_pt_pulse] unannotated_pin_to_pin [dict get [qb_pt_ann_rows $a] pin_to_pin] [qb_pt_coverage]"
+    return "[qb_pt_na_split [qb_pt_pulse]] unannotated_pin_to_pin [dict get [qb_pt_ann_rows $a] pin_to_pin] [qb_pt_coverage]"
 }
 proc qb_eco_signoff_noise_count {} {
     set r "noise_undriven_ports [qb_pt_check_count no_driving_cell] noise_undriven_pins [qb_pt_noise_undriven_pins]"
@@ -215,16 +219,12 @@ proc qb_eco_signoff_noise_count {} {
     return [string trim $r]
 }
 # qb_eco_guard <max_transition|max_capacitance> on|off|scan: the DRV fix guard-band (header).  The pins at or over limit x
-# (1 - QC_ECO_DRV_MARGIN), by the pin attributes report_constraint evaluates (man pin_attributes; r92 ss [M]: 84 pins over
-# the transition limit = report_constraint's 84, a tightened limit on 334 pins -> 333 violators, removed -> 84 and every
-# limit as before).  on: each gets limit x (1 - margin) as a pin-level limit; off: exactly those are removed; scan: count
-# only.  The record is taken at the sign-off limits (before on / after off): over = pins over their limit (the constant
-# pins too, which report_constraint lists since R100, signoff/pt/common.tcl; r92 ss [M] before: 8 against its 6), band = pins in [limit x
-# (1 - margin), limit].
-array set ::QB_ECO_DRV_ATTR {
-    max_transition  {drc_actual_max_transition constraining_max_transition}
-    max_capacitance {drc_actual_max_capacitance drc_constraining_max_capacitance}
-}
+# (1 - QC_ECO_DRV_MARGIN), by the pin attributes report_constraint evaluates (signoff/pt/common.tcl qb_pt_drv_scan; r92 ss
+# [M]: 84 pins over the transition limit = report_constraint's 84, a tightened limit on 334 pins -> 333 violators, removed
+# -> 84 and every limit as before).  on: each gets limit x (1 - margin) as a pin-level limit; off: exactly those are
+# removed; scan: count only.  The record is taken at the sign-off limits (before on / after off): over = pins over their
+# limit (the constant pins too, which report_constraint lists since R100, signoff/pt/common.tcl; r92 ss [M] before: 8
+# against its 6), band = pins in [limit x (1 - margin), limit].
 set ::QB_ECO_GUARDED {}
 proc qb_eco_guard {ty mode} {
     set m $::env(QC_ECO_DRV_MARGIN)
@@ -234,13 +234,11 @@ proc qb_eco_guard {ty mode} {
         if {[sizeof_collection $g] != [llength $::QB_ECO_GUARDED]} { error "qb_eco_guard $ty off: [sizeof_collection $g] of [llength $::QB_ECO_GUARDED] guarded pins found" }
         remove_$ty $g; set ::QB_ECO_GUARDED {}
     }
-    lassign $::QB_ECO_DRV_ATTR($ty) a l
-    set P [get_pins -quiet -hierarchical -filter "defined($a) && defined($l)"]
-    set over 0; set band 0; set i -1
-    foreach x [get_attribute $P $a] y [get_attribute $P $l] {
-        incr i
-        if {$x > $y} { incr over } elseif {$x >= $y * (1 - $m)} { incr band } else continue
-        if {$mode eq "on" && $m > 0} { set p [index_collection $P $i]; set_$ty [expr {$y * (1 - $m)}] $p; lappend ::QB_ECO_GUARDED [get_object_name $p] }
+    set over 0; set band 0
+    foreach e [qb_pt_drv_scan $ty $m] {
+        lassign $e p x y o
+        if {$o} { incr over } else { incr band }
+        if {$mode eq "on" && $m > 0} { set_$ty [expr {$y * (1 - $m)}] [get_pins $p]; lappend ::QB_ECO_GUARDED $p }
     }
     return "margin $m over $over band $band guarded [llength $::QB_ECO_GUARDED]"
 }
@@ -342,11 +340,11 @@ proc qb_eco_phys {corner} {
     set_eco_options -physical_icc2_lib $::env(QB_ECO_NLIB) -physical_icc2_blocks $::env(QB_ECO_BLOCK) -physical_enable_clock_data \
         -filler_cell_names [concat $::QC_PNR_DCAP $::QC_PNR_FILL] -log_file $::env(QC_PNR_OUT)/out/eco/phys_$corner.log
 }
-# violator pins of a report_constraint -max_transition / -max_capacitance report that are in the clock network (PT pin
-# attribute is_clock_network): the post-route clock DRV of R81 decision 3, counted before any ECO (qb_eco_timing_count)
-proc qb_eco_clk_viol {rpt} {
+# the max_transition / max_capacitance violator pins (qb_eco_timing_count) that are in the clock network (PT pin attribute
+# is_clock_network): the post-route clock DRV of R81 decision 3, counted before any ECO
+proc qb_eco_clk_viol {pins} {
     set n 0
-    foreach {- p} [regexp -all -inline -line {^\s*(\S+)\s+[-0-9.]+\s+[-0-9.]+\s+[-0-9.]+\s+\(VIOLATED} $rpt] {
+    foreach p $pins {
         set q [get_pins -quiet $p]
         if {[sizeof_collection $q] && [get_attribute -quiet $q is_clock_network] eq "true"} { incr n }
     }
@@ -420,6 +418,10 @@ qb_eco_noise_state off
 # catch all noise violations), so they count in prefix_total; every other one is a check no ECO pass fixes (pulse width
 # / period, annotation, coverage, undriven noise drivers, unanalysed act pins): any non-zero one stops the loop
 set unfix {}
+# (R122; round-21 finding: the ECO counted report_constraint's recovery / removal violators only) undeclared untested
+# recovery / removal checks (qb_eco_timing_count *_untested; -1: the reports did not parse) fail the sign-off, and no ECO
+# pass makes a check tested: unfixable, by name
+foreach {c x} $before { dict for {k v} $x { if {[string match *_untested $k] && $v != 0} { lappend unfix "$c:$k=$v" } } }
 # (R114) a noise report qb_pt_noise_viol could not read (-1) is no count: unfixable, never summed into a smaller total
 foreach {c x} $nb { if {[dict get $x noise] < 0} { incr tot [expr {-[dict get $x noise]}]; lappend unfix "$c:noise_unparsed" } }
 foreach {c x} $other {

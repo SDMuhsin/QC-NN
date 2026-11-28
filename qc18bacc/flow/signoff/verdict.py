@@ -30,8 +30,8 @@ def text(p):
     try:
         with open(os.path.join(run, p), errors='replace') as f: return f.read()
     except OSError: return ''
-def sh(cmd):
-    r = subprocess.run(['bash', '-c', cmd], cwd=run, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+def sh(cmd, err=True):   # (exit status, output); err False: stdout alone, stderr dropped (a count of the command's own lines)
+    r = subprocess.run(['bash', '-c', cmd], cwd=run, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if err else subprocess.DEVNULL, universal_newlines=True)
     return r.returncode, r.stdout
 def last(out, key):      # the last line starting with key ('' if none)
     l = [x for x in out.splitlines() if x.startswith(key)]
@@ -50,8 +50,8 @@ def icc2_log(step, done, sub=''):   # common/env.sh qb_icc2 -check of <sub>/<ste
     return rc == 0 and bool(l) and d, '%s: %s; "%s" %d' % (log, l or out.strip()[-160:], done, d)
 # the label of out/ (common/block.sh blk_out): out/label.txt, and no unfinished label (out/label.new)
 label = text('out/label.txt').strip(); pend = text('out/label.new').strip()
-def blk_sh(cmd):   # a common/block.sh function on the run dir (its d, BLK_TOP)
-    return sh('. %s/common/env.sh; . %s/common/block.sh; d=%s; BLK_TOP=%s; %s' % (flow, flow, run, top, cmd))
+def blk_sh(cmd, err=True):   # a common/block.sh function on the run dir (its d, BLK_TOP)
+    return sh('. %s/common/env.sh; . %s/common/block.sh; d=%s; BLK_TOP=%s; %s' % (flow, flow, run, top, cmd), err)
 # Freshness, two kinds (R113).  md5_<step>: the content chain, authoritative (common/block.sh blk_chain_check: the step's
 # record of the md5 of what it read and wrote, of the label of out/, = the files now; holds for a run dir copied without
 # its file times, which can make a stale file look fresh to an mtime gate).  fresh_*: file times, kept as a second check
@@ -138,9 +138,12 @@ for c in corners:
     fresh('pt', c, [spef, txt, log])
     md5('pt', c)
     # ETM of the corner: extraction log evidence + its own markers, the model files, the scan of signoff/etm/etmcheck.py
+    # (the warning lines: common/block.sh blk_etm_warnings, its stdout alone, R122; round-21 finding: stderr was merged in,
+    # so a stray line of sourcing env.sh / block.sh counted as a warning; its exit status 0 / 1 = found / none, else error)
     e = 'etm_%s.log' % c; et = text(e); ok, l = pt_log(e, '-nosignoff')
-    done = ('QB_ETM_DONE %s' % c) in et.splitlines(); bad = len(blk_sh('blk_etm_warnings %s 2> /dev/null' % e)[1].splitlines())
-    gate('etm_log', c, ok and done and not bad if ok is not None else None, '%s; QB_ETM_DONE %d; MEXT-6/80/81/97 lines %d' % (l, done, bad))
+    done = ('QB_ETM_DONE %s' % c) in et.splitlines(); wrc, w = blk_sh('blk_etm_warnings %s' % e, False); bad = len(w.splitlines())
+    gate('etm_log', c, ok and done and not bad and wrc in (0, 1) if ok is not None else None,
+         '%s; QB_ETM_DONE %d; MEXT-6/80/81/97 lines %d%s' % (l, done, bad, '' if wrc in (0, 1) else '; blk_etm_warnings exit status %d' % wrc))
     db = lib[:-4] + '_lib.db'
     rc, out = sh('%s -I %s/signoff/etm/etmcheck.py %s' % (sys.executable, flow, lib)) if have(lib) else (None, '')
     gate('etmcheck', c, rc == 0 and have(db) if have(lib) else None, '%s; %s %d' % (last(out, 'ETMCHECK %s ' % lib) or out.strip()[-160:] or 'no ' + lib, db, have(db)))
@@ -167,6 +170,14 @@ gate('dont_use_icc2', '-', not du_bad if chain is not None else None,
      ('labels %s, latest line each; %s' % (' '.join(want), ' | '.join(du_bad) or du['route'])) if chain is not None else
      'label of out/ %s is not route / eco<n>' % (label or 'missing'))
 gate('out_label', '-', bool(label) and not pend, 'out/label.txt %s, out/label.new %s' % (label or 'missing', pend or 'none'))
+# the port gate re-run here (R122; round-21 finding: it was inferred from out/label.txt, which blk_out writes after its
+# portcheck): common/block.sh blk_portcheck (signoff/portcheck.py) of out/<top>.v against the DC netlist of the run's
+# synthesis tag (summary.txt, last "init inputs syn <tag>" line; blk_input: its md5 must still be the recorded one)
+syn = (last(s, 'init inputs syn ').split()[3:4] or [''])[0]
+if re.fullmatch(r'[A-Za-z0-9_.-]+', syn) and have('out/%s.v' % top):
+    rc, out = blk_sh('BLK_SYN=%s; blk_portcheck' % syn)
+    gate('portcheck', '-', rc == 0, ' | '.join(x for x in out.splitlines() if x.startswith(('PORTCHECK', 'BLK_FAIL')))[:400] or out.strip()[-160:])
+else: gate('portcheck', '-', None, 'no out/%s.v or no synthesis tag ("init inputs syn <tag>") in summary.txt' % top)
 # the name / load gate of every ECO round of out/'s chain (icc2/eco.tcl "<label> eco names ..."): the latest line of each
 # label (a failed earlier attempt of a round is not the layout); R117 (round-17 finding: only the round that built the
 # label of out/ was gated, so an earlier round's missing / mismatched objects passed under a later round)

@@ -95,7 +95,9 @@ The block sign-off is the machine verdict `signoff/verdict.sh` (run.sh signoff):
 sign-off corner (R119: a min pulse width / min period / recovery / removal check the design has none of is n/a with its
 reason, signoff/pt/common.tcl qb_pt_na, never a checked 0; R121: n/a only without a coverage row or with Total 0, an
 untested check of those types counts unless `signoff/pt/untested_except.txt` declares it with its reason, and
-report_constraint's violators must be the coverage report's), the ICC2 step logs and P&R gates, Calibre LVS (+ ERC), DRC and antenna, ETMs and the abstract.  Provenance
+report_constraint's violators must be the coverage report's; R122: a coverage table row that does not parse fails, and the
+DMSA ECO judges these checks with the same function, signoff/pt/common.tcl qb_pt_na_split, an undeclared untested check
+being unfixable), the ICC2 step logs and P&R gates, Calibre LVS (+ ERC), DRC and antenna, ETMs and the abstract.  Provenance
 (R113): every ICC2 step that passes appends `icc2_done <step> <label> <epoch>` to summary.txt (common/env.sh qb_icc2), and
 the verdict's step_order gate requires the label chain of out/ to have completed in order (init < floorplan < place < cts
 < route < ECO rounds < outputs < extract, and outputs < abstract (R114); summary.txt line order, not file times), as does a pnr range from outputs for
@@ -122,7 +124,8 @@ the verdict holds against the DIEAREA of the DEF of out/ (deck_fill / deck_odpo,
 of the links no step records; a run dir copied without its times can only fail them.
 Out of scope by the project owner's decision: formal equivalence checking (LEC / Formality) of the P&R netlist against
 the synthesis netlist; the CAS papers the chip is compared with do not report it.  The netlist checks the flow does make
-are the port gate (signoff/portcheck.py), the ECO change-list gates (icc2/common.tcl qb_eco_names) and LVS against the
+are the port gate (signoff/portcheck.py; R122: re-run by the verdict, gate portcheck, against the DC netlist of the run's
+synthesis tag), the ECO change-list gates (icc2/common.tcl qb_eco_names) and LVS against the
 P&R netlist.  Also out of scope (paper-only): fabrication, IR drop / EM sign-off (no licence; a labelled PG estimate only).
 
 ## Regression block qb_lane_n (`blocks/rgr`) and flow snapshots (`common/deploy.sh`)
@@ -155,7 +158,8 @@ from place_opt's global route on, also with every ICC2 repeatability option set 
 time.  So the block runs ICC2 on 1 core (R110, PI decision: `rgr.env` QB_ICC2_CORES=1, sourced before common/env.sh's
 default 16; an environment value fails the knobs check), and `check` also compares the route label's netlist / DEF md5
 (summary.txt `outputs_md5 route`, common/block.sh blk_out_md5: without the writers' comment lines) with the reference's
-`route_md5` line, which `ref` writes from a 1-core run, and (R121) every ECO label's with its `eco_md5` lines.  common/queue.sh does not source env.sh (R110): a step's
+`route_md5` line, which `ref` writes from a 1-core run, and (R121) every ECO label's with its `eco_md5` lines; and (R122)
+the executed rule checks of the DRC and antenna runs with its `rulechecks` line (a deck edit that drops rule checks fails).  common/queue.sh does not source env.sh (R110): a step's
 environment is the queue's plus its VAR=val words.  By hand, the chain is:
 ```
 qc18bacc/flow/common/deploy.sh <commit> <host>:<dir>    # git archive of qc18bacc/flow + flow/tsmc65 at <commit> + the host's untracked site files -> <dir>

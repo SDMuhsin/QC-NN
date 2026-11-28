@@ -6,17 +6,19 @@
 #@expect ^//#DEFINE FULL_CHIP\b
 #@expect ^#DEFINE GP\b
 #@expect ^#DEFINE QB_BLK_DN\b
-#@expect ^#IFDEF QB_BLK_DN$
+#@expect ^// QB_BLK_DN: OD\.DN\.1 \(drc_blk\.sed\)$
+#@expect ^// QB_BLK_DN: PO\.DN\.1 \(drc_blk\.sed\)$
 #@expect ^DRC UNSELECT CHECK M8\.DN\.1$
 #@expect ^DRC UNSELECT CHECK M9\.DN\.1$
 s#^\#DEFINE FULL_CHIP#//\#DEFINE FULL_CHIP#
 s#^//\#DEFINE GP #\#DEFINE GP #
 # R77: OD.DN.1 / PO.DN.1 (OD and poly density over the layout extent, after the kit dummy OD / PO fill, cal.sh odpo) on a
 # BLOCK.  The kit deck guards them with FULL_CHIP (off above); they move under QB_BLK_DN, the rest of those FULL_CHIP
-# sections (DOD.EN.2 chip-edge enclosure) stays off.
+# sections (DOD.EN.2 chip-edge enclosure) stays off.  Each insertion carries its own comment line, its #@expect above
+# (R122; round-21 finding: one "#IFDEF QB_BLK_DN" expectation held when either insertion alone took effect)
 s#^//\#DEFINE FULL_CHIP.*#&\n\#DEFINE QB_BLK_DN        // OD.DN.1 / PO.DN.1 on the block extent#
-s#^// OD.DN.1 is checked by#\#ENDIF\n\#IFDEF QB_BLK_DN\n&#
-s#^//PO.DN.1 is checked by#\#ENDIF\n\#IFDEF QB_BLK_DN\n&#
+s#^// OD.DN.1 is checked by#\#ENDIF\n\#IFDEF QB_BLK_DN\n// QB_BLK_DN: OD.DN.1 (drc_blk.sed)\n&#
+s#^//PO.DN.1 is checked by#\#ENDIF\n\#IFDEF QB_BLK_DN\n// QB_BLK_DN: PO.DN.1 (drc_blk.sed)\n&#
 # R82 (PI decision): M8.DN.1 / M9.DN.1 (Metal8 / Metal9 local density over the layout extent) are chip-level density rules;
 # the block has no M8 / M9 metal (column: routing to M7), so on a block they flag the empty window, not the design.  These two
 # rules ONLY are unselected on a block (M8.DN.1.1 / M9.DN.1.1 and every other rule stay); the chip top MUST check them
