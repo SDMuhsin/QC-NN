@@ -74,3 +74,6 @@ qb_legality ${lab}_filled
 qb_isolate_report $lab
 qb_qor $lab
 qb_done $lab
+# the step's own done marker (R121; common/env.sh qb_icc2 matches "QB_ICC2_DONE eco [label <label>]" exactly: qb_done's
+# "QB_ICC2_DONE <label>" names the label, eco2 .. is no marker of step eco)
+puts "QB_ICC2_DONE eco label $lab"

@@ -84,7 +84,8 @@ qb_kit() {
 # a session without one has no scenario logs).  That dir is the session's own (R119; round-19 finding: one work dir
 # out/eco/work for every round, the logs taken by a window of file times, start = <log>.time's mtime - its elapsed
 # time, which a copy or a touch moves): drv_eco.tcl makes a new one per session, so every scenario log in it is that
-# session's, with no time window; a named dir that is gone is no evidence (worker_errors NA, evidence bad).
+# session's, with no time window; a named dir that is gone is no evidence (worker_errors NA, evidence bad), nor (R121;
+# round-20 finding: it counted 0 errors) one that holds no worker log (out.log / parasitics log).
 # Errors of a command run under redirect (the report counts of signoff/pt/common.tcl) ARE counted, by diagnostics_errors:
 # their message goes to the redirect variable / file, not the log, but PrimeTime's exit line "Diagnostics summary: N
 # errors" counts them.  [M] R100: that line counted 9 errors against 4 visible '^Error' log lines, = get_message_info
@@ -115,14 +116,19 @@ qb_pt() {
     if [ -n "$wd" ]; then
         W=$([ -d "$wd" ] && find "$wd" -mindepth 1 -maxdepth 2 -type f \( -name "$b" -o -name parasitics_command.log -o -name out.log \) -print) \
             || W=missing
+        [ -n "$W" ] || W=nolog
     fi
-    if [ "$W" = missing ]; then W= we="NA (no work dir $wd)"; else we=$(cat $W /dev/null | grep -c '^Error'); fi
+    case $W in
+    missing) W= we="NA (no work dir $wd)" ;;
+    nolog) W= we="NA (no worker log in $wd)" ;;
+    *) we=$(cat $W /dev/null | grep -c '^Error') ;;
+    esac
     F="$W $([ -f "$pl" ] && echo "$pl")"
     dn=$(grep -c '^Thank you for using pt_shell!' "$log"); de=$(grep -c '^Diagnostics summary:.* error' "$log")
     x=$(cat "$log" $F /dev/null | grep -c 'XTALK-011')
     c=$(cat $F /dev/null | grep -h 'Reduced coupling capacitances' | awk '{s += $NF; n++} END {printf "%d (%d lines)", s, n}')
     k=$(cat $F /dev/null | grep -h 'Annotated coupling capacitances' | awk '{s += $NF; n++} END {printf "%d (%d reads)", s, n}')
-    v=$(grep -h '^QB_PT_SIGNOFF' "$log" | qb_pt_signoff_fails "$(sed -n 's/^QB_PT_NA \([^ ]*\) ..*/\1/p' "$log")"); sl=$(grep -c '^QB_PT_SIGNOFF' "$log")
+    v=$(grep -h '^QB_PT_SIGNOFF' "$log" | qb_pt_signoff_fails "$(qb_pt_na_keys "$log")"); sl=$(grep -c '^QB_PT_SIGNOFF' "$log")
     [ "$rc" = 0 ] && [ "$e" = 0 ] && [ "$p" = 0 ] && [ "$we" = 0 ] && [ "$x" = 0 ] && [ "${c%% *}" = 0 ] && [ "${k%% *}" -gt 0 ] \
         && [ "$dn" = 1 ] && [ "$de" = 0 ] && { [ $nos = 1 ] || [ "${sl:-0}" -gt 0 ]; } && ev=ok
     echo "PT_ERRORS $(basename "$log") rc $rc errors ${e:-NA} parasitics_errors $p worker_errors $we xtalk011 $x reduced_coupling $c coupling_annotated $k completed $dn diagnostics_errors $de signoff_lines ${sl:-0}$([ $nos = 1 ] && echo ' (no sign-off session)') signoff_fails $v evidence $ev"
@@ -132,6 +138,10 @@ qb_pt() {
 # fail: a count that is not an integer (R109; hunt round 12: "$i + 0" made a non-numeric count, e.g. NA or a missing
 # value, 0 = pass) or not 0, but "n/a" of a key in <keys> (R119: the keys the session's QB_PT_NA lines give the reason
 # for, signoff/pt/common.tcl qb_pt_na); and one per line that is not key / count pairs
+# qb_pt_na_keys <log>: the keys a "QB_PT_NA <key> <reason>" line of <log> gives a not-applicable reason for, the reason
+# being that the coverage has no check of the type: "report_analysis_coverage: no <key> check" or "...: <key> total 0 ..."
+# (R121; round-20 finding: any reason line was accepted, also one of a type with untested checks).  signoff/verdict.py: the same
+qb_pt_na_keys() { sed -En 's/^QB_PT_NA ([^ ]+) report_analysis_coverage: (no \1 check|\1 total 0 )(.*)?$/\1/p' "$1"; }
 qb_pt_signoff_fails() {
     awk -v na=" ${1//[[:space:]]/ } " '{ if (NF < 3 || NF % 2 == 0) b++
         for (i = 3; i <= NF; i += 2) if (!($i == "n/a" && index(na, " " $(i - 1) " ")) && ($i !~ /^-?[0-9]+$/ || $i + 0 != 0)) b++ } END { print b + 0 }'
@@ -191,6 +201,9 @@ qb_wait() { local j r=0; for j in $(jobs -p); do wait "$j" || r=1; done; return 
 # qb_icc2 <rundir> <step> [icc2_shell|icc2_lm_shell]: ICC2 step flow/icc2/<step>.tcl (Q-2019.12-SP2) in <rundir>, log
 # <rundir>/<step>.log (+ .time); env QB_ICC2_CFG = block config.  One ICC2_STEP line; non-zero unless the tool exited 0,
 # the log has the step's QB_ICC2_DONE marker and no '^Error' line, and the tool's own Error-message count is 0.
+# The marker is the whole line "QB_ICC2_DONE <step>" or "QB_ICC2_DONE <step> label <label>" (R121; round-20 finding: a
+# prefix match, so step eco took the marker "QB_ICC2_DONE eco2"; the ECO step's marker is "QB_ICC2_DONE eco label <label>",
+# icc2/eco.tcl).
 # That count (R92): the errors of a command run under redirect go to the variable / report file, not the log ([M]
 # size_cell on a missing cell under redirect: 0 '^Error' log lines, get_message_info -error_count 2), so the step runs
 # through <rundir>/<step>.run.tcl = the step script, then one QB_ICC2_MSG line with get_message_info -error_count.
@@ -218,7 +231,7 @@ qb_icc2() {
         QB_ICC2_RUN=$d qc_tool "$log" "setenv LD_PRELOAD /lib64/libz.so.1; $ICC2_BIN/$sh -batch -f $d/$s.run.tcl"; rc=$?
     fi
     e=$(grep -c '^Error' "$log" 2> /dev/null); m=$(sed -n "s/^QB_ICC2_MSG $s errors //p" "$log" 2> /dev/null | tail -n 1)
-    n=$(grep -c "^QB_ICC2_DONE $s" "$log" 2> /dev/null)
+    n=$(awk -v s="$s" '$1 == "QB_ICC2_DONE" && $2 == s && (NF == 2 || (NF == 4 && $3 == "label")) { n++ } END { print n + 0 }' "$log" 2> /dev/null)
     echo "ICC2_STEP $s rc $rc errors ${e:-NA} tool_errors ${m:-NA} done ${n:-0} $(qc_time "$log")"
     [ "$rc" = 0 ] && [ "$e" = 0 ] && [ "$m" = 0 ] && [ "${n:-0}" -gt 0 ] || return 1
     [ $chk = 1 ] || awk -v s="$s" -v t="$(date +%s)" '$1 == "QB_ICC2_DONE" { l = ($3 == "label" ? $4 : $2) }

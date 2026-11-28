@@ -26,7 +26,8 @@
 #                                               the reference's, the gate set (gate name x corner) equals the
 #                                               reference's (prints the difference of the gate sets otherwise) and, when
 #                                               the reference has a route_md5 line (a 1-core run), the route label's
-#                                               netlist / DEF / PG netlist / GDS md5 (summary.txt outputs_md5, R110) equal it.  The
+#                                               netlist / DEF / PG netlist / GDS md5 (summary.txt outputs_md5, R110) equal it,
+#                                               and so do those of every ECO label (eco_md5 lines, R121).  The
 #                                               reference is blocks/rgr/reference.txt of <commit | tree-ish> (git show;
 #                                               R104: before, the checkout's file)
 #   regress.sh ref <host> <run> [<commit | tree-ish>]
@@ -118,6 +119,8 @@ sed -n 's/^site_md5 /S /p; s/^kit_md5 /T /p' "$snap/VERSION"
 grep '^init inputs ' "$d/summary.txt" 2> /dev/null | tail -n 1 | sed 's/^init inputs /I /'
 # the route label's layout identity (R110, common/block.sh blk_out_md5): md5 of its netlist and DEF
 grep '^outputs_md5 route ' "$d/summary.txt" 2> /dev/null | tail -n 1 | sed 's/^outputs_md5 route /L /'
+# and of every ECO label (R121): the last outputs_md5 line of each, "E <label> netlist <md5> ..."
+awk '$1 == "outputs_md5" && $2 ~ /^eco[0-9]*$/ { l[$2] = $0 } END { for (k in l) print l[k] }' "$d/summary.txt" 2> /dev/null | LC_ALL=C sort | sed 's/^outputs_md5 /E /'
 sed 's/^/Q /' "$q/queue.state" || exit 1
 # the settings (R103): every step's BLK_KNOBS line (common/block.sh blk_knobs) as its queue output has it (K), the
 # snapshot's committed defaults = common/env.sh qb_committed_knobs: run.sh knobs in an empty environment (D), the snapshot's flow root (F),
@@ -234,11 +237,11 @@ check() {
           echo "# (knobs), the verdict line and the gate set (gate name: sign-off corners, '-' = block gate) of the run below;"
           echo "# written by regress.sh ref, a change is a deliberate reference update.  Repeatability: ICC2 on several cores is"
           echo "# not run-to-run repeatable (R109 [M]); on 1 core it is (QB_ICC2_CORES=1, the block default, R110), and then the"
-          echo "# route label's netlist / DEF md5 (route_md5) is compared too; only the lines below are compared"
+          echo "# route label's netlist / DEF md5 (route_md5) and every ECO label's (eco_md5) are compared too; only the lines below are compared"
           echo "# run $2 host $1 snapshot $(sed -n 's/^V //p' <<< "$f")"
           sed -n 's/^S /site_md5 /p; s/^T /kit_md5 /p; s/^I /inputs /p' <<< "$f"
           echo "knobs $k"
-          [[ " $k " != *" QB_ICC2_CORES=1 "* ]] || sed -n 's/^L /route_md5 /p' <<< "$f"
+          [[ " $k " != *" QB_ICC2_CORES=1 "* ]] || sed -n 's/^L /route_md5 /p; s/^E /eco_md5 /p' <<< "$f"
           echo "$v"; grep '^GATE ' <<< "$f" | gates; } > "$ref"
         echo "REGRESS reference $ref from $2: $(grep -c '^gate ' "$ref") gate names"; return 0
     fi
@@ -255,6 +258,11 @@ check() {
     if l=$(grep '^route_md5 ' <<< "$rt"); then
         [ "$l" = "$(sed -n 's/^L /route_md5 /p' <<< "$f")" ] && echo "CHECK route_md5 PASS route netlist / DEF md5 = reference (1-core run)" \
             || { echo "CHECK route_md5 FAIL run: $(sed -n 's/^L //p' <<< "$f" | grep . || echo 'no outputs_md5 route line'); reference: ${l#route_md5 }"; bad=1; }
+        # (R121; round-20 finding: the ECO labels' layout was compared nowhere, [M] deterministic on 1 core) the outputs md5
+        # of every ECO label (eco_md5 lines; none on both sides when the loop converged on route)
+        l=$(grep '^eco_md5 ' <<< "$rt"); m=$(sed -n 's/^E /eco_md5 /p' <<< "$f")
+        [ "$l" = "$m" ] && echo "CHECK eco_md5 PASS ECO label outputs md5 = reference: $(grep -c . <<< "$l") label(s) $(awk '{ printf "%s ", $2 }' <<< "$l")" \
+            || { echo "CHECK eco_md5 FAIL (< reference, > run):"; diff <(echo "$l") <(echo "$m") | grep '^[<>]' | cut -c1-200 | head -n 10; bad=1; }
     else echo "CHECK route_md5 SKIP the reference is not of a 1-core run (no route_md5 line)"; fi
     [ "$v" = "$(grep '^VERDICT ' <<< "$rt")" ] && echo "CHECK verdict_line PASS = reference" \
         || { echo "CHECK verdict_line FAIL reference: $(grep '^VERDICT ' <<< "$rt")"; bad=1; }

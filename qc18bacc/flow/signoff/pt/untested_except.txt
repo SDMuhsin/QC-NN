@@ -1,0 +1,9 @@
+# The untested PrimeTime checks of a min pulse width / min period / recovery / removal type a block may sign off with,
+# each with its reason (signoff/pt/common.tcl qb_pt_untested_except / qb_pt_na_judge, R121): every other untested check
+# of those types counts as a violator.  One line per exception,
+#   "<min_pulse_width|min_period|recovery|removal> <pin regexp> <PrimeTime untested reason> -- <reason>"
+# the pin regexp matching the whole constrained pin as report_analysis_coverage -status_details untested lists it (a pulse
+# width check with its edge, e.g. u/r_reg/CP(high)), the untested reason as it gives it (false_paths, constant_disabled,
+# ...).  E.g. the recovery check of a flop reset by a declared false-path input (common/constraints.sdc QB_UNTIMED_INPUTS):
+#   recovery .*/CDN false_paths -- reset from rst_n, a declared false-path input
+# None so far: [M] rgr rg822a612a ss and col r91b ss have no untested check of these types.

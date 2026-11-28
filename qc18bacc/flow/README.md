@@ -49,7 +49,8 @@ history out/eco aside to out/eco.pnr_<date_time> (R106), and so does a pnr range
 route step's log to pass (`qb_icc2 -check`, R111) and route to have completed after init .. cts (R113, "Sign-off scope"; R119: every range from floorplan .. outputs, the step before its start); the verdict checks the log of every ICC2 step of the label chain of
 out/ (gate icc2_log: init .. route, each ECO round's out/eco/<label>/eco.log, outputs / extract of the label, abstract;
 R111) and the legality of every ECO label after place_eco_cells and after its refill (R111); views makes the abstract
-of the label of out/ only (an inherited QB_ICC2_LABEL naming another label fails) and abstract.tcl records it, which the
+of the label of out/ only (an inherited QB_ICC2_LABEL naming another label fails; R121: one naming that label is dropped,
+not recorded as a knob) and abstract.tcl records it, which the
 verdict's abstract_label gate compares with out/label.txt.  The floorplan pin DEF is the run's own `<run>/pins.def`
 (QB_PIN_DEF, written by the block's blk_pre_pnr before each floorplan step; R99, was one file per host).
 Sign-off limits (R99): `common/limits.txt` is the one committed value of QC_UNC_SETUP / QC_UNC_HOLD / QC_IO_PCT /
@@ -92,12 +93,15 @@ floorplan DEF `<run>/pins.def` by floorplan/abstract_pins.py in the pnr step (R7
 
 The block sign-off is the machine verdict `signoff/verdict.sh` (run.sh signoff): PrimeTime timing / DRV / noise in every
 sign-off corner (R119: a min pulse width / min period / recovery / removal check the design has none of is n/a with its
-reason, signoff/pt/common.tcl qb_pt_na, never a checked 0), the ICC2 step logs and P&R gates, Calibre LVS (+ ERC), DRC and antenna, ETMs and the abstract.  Provenance
+reason, signoff/pt/common.tcl qb_pt_na, never a checked 0; R121: n/a only without a coverage row or with Total 0, an
+untested check of those types counts unless `signoff/pt/untested_except.txt` declares it with its reason, and
+report_constraint's violators must be the coverage report's), the ICC2 step logs and P&R gates, Calibre LVS (+ ERC), DRC and antenna, ETMs and the abstract.  Provenance
 (R113): every ICC2 step that passes appends `icc2_done <step> <label> <epoch>` to summary.txt (common/env.sh qb_icc2), and
 the verdict's step_order gate requires the label chain of out/ to have completed in order (init < floorplan < place < cts
 < route < ECO rounds < outputs < extract, and outputs < abstract (R114); summary.txt line order, not file times), as does a pnr range from outputs for
 init .. route; each consumer step records the md5 of the files it read and wrote (`chain` lines, common/block.sh
-blk_chain: fill, extract, PT and ETM per corner (R119: the ETM with its extraction log), LVS / DRC / antenna, and (R114) the abstract: DEF of the label -> LEF,
+blk_chain: fill, extract, PT and ETM per corner (R119: the ETM with its extraction log), LVS (R121: report, extraction
+report, svdb/<top>.sp, ERC summary) / DRC / antenna, and (R114) the abstract: DEF of the label -> LEF,
 after views checked out/ against the label's `outputs_md5` line, blk_out_check), and the verdict's md5_<step> gates hold them
 against the files as they are (views: the ETMs of the label of out/).  `outputs_md5` covers the netlist, DEF and PG
 netlist (R114) and the GDS (R115, common/gds_md5.py: without its time stamps; the fill step checks out/ against it
@@ -151,7 +155,7 @@ from place_opt's global route on, also with every ICC2 repeatability option set 
 time.  So the block runs ICC2 on 1 core (R110, PI decision: `rgr.env` QB_ICC2_CORES=1, sourced before common/env.sh's
 default 16; an environment value fails the knobs check), and `check` also compares the route label's netlist / DEF md5
 (summary.txt `outputs_md5 route`, common/block.sh blk_out_md5: without the writers' comment lines) with the reference's
-`route_md5` line, which `ref` writes from a 1-core run.  common/queue.sh does not source env.sh (R110): a step's
+`route_md5` line, which `ref` writes from a 1-core run, and (R121) every ECO label's with its `eco_md5` lines.  common/queue.sh does not source env.sh (R110): a step's
 environment is the queue's plus its VAR=val words.  By hand, the chain is:
 ```
 qc18bacc/flow/common/deploy.sh <commit> <host>:<dir>    # git archive of qc18bacc/flow + flow/tsmc65 at <commit> + the host's untracked site files -> <dir>

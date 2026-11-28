@@ -6,7 +6,10 @@
 #   period: clock period, IO delays and max transition from the sign-off limits at that period (common/limits.tcl
 #   qb_io_delay / qb_max_tran, R103; were hard-coded 0.2 P and min(0.5, 0.1 P), a second source beside limits.txt).
 # Sourced at config level after P(TOP) / P(SYN) are set (globals _s _f _t _p _p0 as before).
-set _s [expr {[file isdirectory $P(SYN)] ? $P(SYN) : "$::QC_BUILD/syn/$P(SYN)"}]
+# <syn> = $QC_BUILD/syn/<P(SYN)>, the absolute DC dir of the tag that common/block.sh blk_input_list records (R121; round-20
+# finding: a P(SYN) that was a directory relative to the run dir, where ICC2 runs, was taken instead); P(SYN) is a tag
+if {![regexp {^[A-Za-z0-9_.-]+$} $P(SYN)]} { error "common/block_sdc.tcl: P(SYN) '$P(SYN)' is not a DC run tag (\$QC_BUILD/syn/<tag>)" }
+set _s $::env(QC_BUILD)/syn/$P(SYN)
 set P(NETLIST) $_s/$P(TOP).v
 if {[info exists ::env(QC_PNR_OUT)] && [file exists $_s/$P(TOP).sdc]} {
     set _f [open $_s/$P(TOP).sdc]; set _t [read $_f]; close $_f

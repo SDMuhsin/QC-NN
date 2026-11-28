@@ -72,6 +72,12 @@ blk_main() {
     pnr|eco|fill|calibre|post|views|signoff) ;;
     *) sed '/^#$/,$d' "${BASH_SOURCE[0]}"; echo "BLK_FAIL $BLK: unknown step '$step'"; return 1 ;;
     esac
+    # views makes the abstract of the label of out/ (blk_views); an inherited QB_ICC2_LABEL equal to that label changes
+    # nothing and is not recorded as a knob (R121; round-20 finding: views accepted it, then the verdict's flow_snapshot
+    # failed it as off its committed default); one naming another label fails in blk_views
+    if [ "$step" = views ] && [ -n "${QB_ICC2_LABEL:-}" ] && [ "$QB_ICC2_LABEL" = "$(cat "$d/out/label.txt" 2> /dev/null)" ]; then
+        echo "BLK_VIEWS QB_ICC2_LABEL=$QB_ICC2_LABEL = the label of out/: dropped (views uses that label)"; unset QB_ICC2_LABEL
+    fi
     echo "BLK_STEP $BLK $step $tag $(date +%T)"
     # (also in the run's summary.txt, R115: signoff/verdict.py flow_snapshot, every step of the run from one flow)
     mkdir -p "$d" && blk_knobs "$step" | tee -a "$d/summary.txt" || return 1
@@ -294,7 +300,8 @@ blk_done_order() {
 # of the files it wrote, as one summary.txt line "chain <step> <corner|-> label <label> <file>=<md5> ..." (files relative
 # to the run dir):  fill  out GDS -> dummy metal, filled GDS, dummy OD / PO, LVS / DRC GDS, fill DEF;  extract  netlist +
 # fill DEF -> SPEF of every corner;  pt <corner>  netlist + SPEF -> its report and log;  etm <corner>  netlist + SPEF ->
-# ETM .lib / .db / ref and its log (R119);  lvs  LVS / DRC GDS + LVS source -> lvs.rep;  drc, ant  the GDS -> summary report;  abstract
+# ETM .lib / .db / ref and its log (R119);  lvs  LVS / DRC GDS + LVS source -> lvs.rep, lvs.rep.ext, svdb/<top>.sp, ERC
+# summary (R121);  drc, ant  the GDS -> summary report;  abstract
 # (views, R114)  the DEF of the label of out/ -> abstract LEF.  The inputs'
 # md5 are taken before the step and must be the same after it.  blk_chain_check (views: the ETMs; signoff/verdict.py
 # md5_<step>) holds a record against the files as they are now.
@@ -597,12 +604,15 @@ blk_calibre() {
     # the filled GDS is the fill step's of the label of out/, from out/<top>.gds as it is now: the fill record (blk_chain_check
     # fill: out GDS + DEF -> the filled GDS ..., R115; before, file times: $g newer than out/<top>.gds)
     blk_chain_check fill - "$l" || { echo "BLK_FAIL the fill record of label $l does not hold (run.sh fill)"; return 1; }
+    # the LVS source is built from out/<top>_pg.v of the outputs of label $l (blk_out_check: its outputs record, R121;
+    # round-20 finding: the PG netlist was read unchecked)
+    blk_out_check "$l" || return 1
     bash "$C/lvs_src.sh" "$d/out/${BLK_TOP}_pg.v" "$o/${BLK}_src.spi" > "$o/src.log" 2>&1; r=$?; tail -n 3 "$o/src.log"; [ $r = 0 ] || return 1
     i=$(blk_md5 "calibre/odpo/${BLK_TOP}_fill.gds" "calibre/${BLK}_src.spi") || return 1
     # (R118; round-18 finding: a chain line was written over the reports of an earlier run when Calibre failed) the
     # reports of the earlier run go first (blk_cal_reports of the deck copies there), and a mode's chain line is written
     # only when its cal.sh passed
-    rm -f "$o/lvs/lvs.rep" $(blk_cal_reports lvs:lvs:ERC drcb:drc:DRC ant:ant:DRC) || return 1
+    rm -f "$o/lvs/lvs.rep" "$o/lvs/lvs.rep.ext" "$o/lvs/svdb/$BLK_TOP.sp" $(blk_cal_reports lvs:lvs:ERC drcb:drc:DRC ant:ant:DRC) || return 1
     for m in lvs:lvs drcb:drc ant:ant; do
         case ${m#*:} in
         lvs) QB36_LVS_SED=$BLK_LVS_SED bash "$C/cal.sh" lvs "$g" "$BLK_TOP" "$o/${BLK}_src.spi" "$o/lvs" ;;
@@ -611,9 +621,15 @@ blk_calibre() {
         esac > "$o/${m%:*}.log" 2>&1; q=$?
         cat "$o/${m%:*}.log"
         [ $q = 0 ] || { echo "BLK_FAIL calibre ${m#*:}: cal.sh exit status $q: no chain line"; r=1; continue; }
-        # the content chain (blk_chain): LVS from the GDS + source, DRC / antenna from the GDS (their summary report: the
-        # deck copy's DRC SUMMARY REPORT)
-        if [ "${m#*:}" = lvs ]; then blk_chain lvs - "$l" "$i" calibre/lvs/lvs.rep || r=1; continue; fi
+        # the content chain (blk_chain): LVS from the GDS + source (its report, extraction report, extracted layout
+        # netlist svdb/<top>.sp and ERC summary, R121; round-20 finding: cal.sh check reads all four, the chain had the
+        # report only), DRC / antenna from the GDS (their summary report: the deck copy's DRC SUMMARY REPORT)
+        if [ "${m#*:}" = lvs ]; then
+            q=$(blk_cal_reports lvs:lvs:ERC); q=${q#"$d/"}
+            [ -n "$q" ] && blk_chain lvs - "$l" "$i" calibre/lvs/lvs.rep calibre/lvs/lvs.rep.ext "calibre/lvs/svdb/$BLK_TOP.sp" "$q" \
+                || { echo "BLK_FAIL chain lvs: no ERC SUMMARY REPORT file in calibre/lvs/deck.lvs or a file missing"; r=1; }
+            continue
+        fi
         q=$(blk_cal_reports "$m:DRC"); q=${q#"$d/"}
         [ -n "$q" ] && blk_chain "${m#*:}" - "$l" "${i%% *}" "$q" \
             || { echo "BLK_FAIL chain ${m#*:}: no DRC SUMMARY REPORT file in the deck dir of calibre/${m%:*}/deck.${m#*:}"; r=1; }
@@ -633,6 +649,9 @@ blk_cal_reports() {
 # / min period violator, common/env.sh qb_pt), then the ETMs of every corner (R71; fails on MEXT-6 / MEXT-80 (R111) / MEXT-81 / MEXT-97)
 blk_post() {
     local l; l=$(blk_label) || return 1
+    # the SPEFs PrimeTime reads are the extract step's of label $l, from the netlist + fill DEF as they are now (its record,
+    # blk_chain_check extract; R121, round-20 finding: post read them unchecked)
+    blk_chain_check extract - "$l" || { echo "BLK_FAIL the extract record of label $l does not hold (run.sh fill)"; return 1; }
     ( blk_pt_env || exit 1
       cs=$(qb_corners) || exit 1; r=0
       for c in $cs; do   # every corner is reported before a failure stops the step (R67)

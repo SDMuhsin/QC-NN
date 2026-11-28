@@ -105,10 +105,13 @@ for c in corners:
     # act_noise count was over 0 analysed pins in 6 of 9 corners of r94 / r97)
     # (R119; round-19 finding [M] rgr: "min_period 0" of a design without a min_period check) a count n/a passes only with
     # the session's reason, its "QB_PT_NA <key> <reason>" line (signoff/pt/common.tcl qb_pt_na), which is the evidence
-    na = dict((l.split()[1], ' '.join(l.split()[2:])) for l in text(log).splitlines() if l.startswith('QB_PT_NA ') and len(l.split()) > 2)
+    # (R121; round-20 finding: any reason passed) a reason that the coverage has no check of the type: no row or Total 0
+    # (common/env.sh qb_pt_na_keys, the same pattern)
+    na = dict((m.group(1), m.group(0)[len('QB_PT_NA %s ' % m.group(1)):]) for m in
+              (re.match(r'^QB_PT_NA (\S+) report_analysis_coverage: (?:no \1 check|\1 total 0 )(?:.*)$', l) for l in text(log).splitlines()) if m)
     for k in PT + [k for k in PT_OPT if 'act_noise' in optin or 'act_noise' in v]:
         if v.get(k) == ['n/a']:
-            gate(k, c, k in na, 'n/a (not applicable): %s' % na[k] if k in na else 'n/a without a QB_PT_NA %s reason line in %s' % (k, log))
+            gate(k, c, k in na, 'n/a (not applicable): %s' % na[k] if k in na else 'n/a without a QB_PT_NA %s line of a type with no check (no coverage row / Total 0) in %s' % (k, log))
             continue
         gate(k, c, v[k] == ['0'] if k in v else None,
              'violators %s%s' % (' '.join(v[k]), '; ' + last(text(txt), k + ' ') if last(text(txt), k + ' ') else '') if k in v else 'no QB_PT_SIGNOFF %s count in %s' % (k, log))
@@ -218,7 +221,7 @@ for k in ('lef', 'obs', 'abutment', 'pg_pins'):
 # and extract of the label of out/ (their done marker names it), the abstract (its label: abstract_label below).
 # Gate icc2_log, "corner" = the step or ECO label.
 for c, st, done, sub in ([(x, x, 'QB_ICC2_DONE ' + x, '') for x in ('init', 'floorplan', 'place', 'cts', 'route')] +
-                         [(x, 'eco', 'QB_ICC2_DONE ' + x, 'out/eco/' + x) for x in chain or []] +
+                         [(x, 'eco', 'QB_ICC2_DONE eco label ' + x, 'out/eco/' + x) for x in chain or []] +
                          [(x, x, 'QB_ICC2_DONE %s label %s' % (x, label), '') for x in ('outputs', 'extract')] +
                          [('abstract', 'abstract', 'QB_ICC2_DONE abstract label %s' % label, '')]):
     gate('icc2_log', c, *icc2_log(st, done, sub))

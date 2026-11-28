@@ -57,12 +57,14 @@
 #                             finding [M] rgr: "This design has no constraints of the specified types" for -min_period,
 #                             and a "min_period 0" that checked nothing; rgr has no async pin, rst_n is synchronous and a
 #                             false path, so recovery / removal had none either).  Not applicable = report_analysis_coverage
-#                             has no met or violated check of that type and report_constraint lists no violator; the reason
-#                             (the coverage row, report_constraint's own words) is one "QB_PT_NA <key> <reason>" log line
-#                             and a "not_applicable" line to fh.  common/env.sh qb_pt passes n/a only for a key with such a
-#                             line, signoff/verdict.py prints the reason as the gate's evidence.  A coverage report that does
-#                             not parse gives -1 (fails).  [M] rgr rg1f95e13a ss: min_pulse_width 518 checks met,
-#                             min_period / recovery / removal no row
+#                             has no row of that type or its Total is 0 (R121; round-20 finding: a Total > 0 with no check
+#                             met or violated, i.e. all untested, was n/a too), and report_constraint lists no violator;
+#                             untested checks count unless signoff/pt/untested_except.txt declares them, and
+#                             report_constraint's violators must be the coverage's (R121; qb_pt_na_judge).  The reason is
+#                             one "QB_PT_NA <key> <reason>" log line; a "<key> <value>: <why>" line to fh.  common/env.sh qb_pt
+#                             passes n/a only for a key with such a line (and reason), signoff/verdict.py prints the reason
+#                             as the gate's evidence.  [M] rgr rg822a612a ss: min_pulse_width 518 checks met, min_period /
+#                             recovery / removal no row; col r91b ss: min_pulse_width 52264 met, the others no row
 #   qb_pt_check_count <check> violations of one check_timing check: 0 on "check_timing succeeded", else the sum of its
 #                             "There are N" counts, -1 if it reports neither (a gate never passes on an unread report)
 #   qb_pt_coverage <fh>       coverage gates (R92): what the checks above do NOT time must be explained by the design.
@@ -325,22 +327,89 @@ proc qb_etm_ref {file} {
     close $f
 }
 set ::QB_PT_NA_KEYS {min_pulse_width min_period recovery removal}
+# qb_pt_untested_except [<file>]: the declared exceptions of untested checks, signoff/pt/untested_except.txt (R121), a list
+# {<check type> <pin regexp> <PrimeTime untested reason> <why>} ...; an error on a line not of that form
+proc qb_pt_untested_except {{file ""}} {
+    if {$file eq ""} { set file $::QB_PT_DIR/untested_except.txt }
+    set f [open $file]; set t [read $f]; close $f
+    set out {}
+    foreach l [split $t "\n"] {
+        if {[regexp {^\s*(#|$)} $l]} continue
+        if {![regexp {^(\S+)\s+(\S+)\s+(\S+)\s+--\s+(\S.*)$} $l -> k p r w] || $k ni $::QB_PT_NA_KEYS} {
+            error "qb_pt_untested_except: $file line not '<[join $::QB_PT_NA_KEYS |]> <pin regexp> <untested reason> -- <why>': $l"
+        }
+        lappend out [list $k $p $r $w]
+    }
+    return $out
+}
+# qb_pt_na_judge <key> <count> <report_constraint -<key> text> <coverage text> <exceptions>: {value why} of one check
+# type of ::QB_PT_NA_KEYS (qb_pt_na; pure, on report texts, so seeded reports test it).  <coverage text> =
+# report_analysis_coverage -status_details {untested violated} -check_type <keys>: the summary rows, then the checks
+# "<pin> [<related pin>] [<clock>] <type> untested <reason>" / "... <type> <slack>".  value:
+#   -1     the coverage report does not parse, its untested / violated rows of the type are not its Untested / Violated
+#          count, or (R121; round-20 hardening) report_constraint's violators disagree with the coverage's violated checks:
+#          a violator outside the clock_tree_pulse_width section that is no violated check, or a violated check that is no
+#          violator ([M] a min pulse width seeded on qb_clk: rgr rg822a612a ss 2 ns, report_constraint 259
+#          sequential_clock_pulse_width + 13 clock_tree_pulse_width rows (clock buffers, the clk port), the coverage 259
+#          violated; col r91b ss 4 ns, 25905 + 1121 rows, the coverage 26132 = 25905 + the 227 clock-gate CP pins of the
+#          clock-tree section)
+#   n/a    the coverage has no row of the type or its Total is 0, and report_constraint has no violator
+#   else   <count> + the untested checks of the type no declared exception covers (R121; round-20 finding: a row with Total
+#          > 0 and every check untested was n/a, so nothing was checked); an exception (<exceptions>,
+#          qb_pt_untested_except) covers a check of its type whose whole pin name its regexp matches, of the same
+#          PrimeTime untested reason
+proc qb_pt_na_judge {k v rc cov exc} {
+    if {![regexp -line {^Type of Check\s+Total\s+Met\s+Violated\s+Untested\s*$} $cov]} { return [list -1 "unparsed report_analysis_coverage"] }
+    set p {\s*\([^)]*\)}
+    if {[regexp -line "^$k\\s+(\\d+)\\s+(\\d+)$p\\s+(\\d+)$p\\s+(\\d+)$p\\s*$" $cov -> tot met vio un]} {
+        set what "report_analysis_coverage: $k total $tot met $met violated $vio untested $un"
+    } else {
+        lassign {0 0 0 0} tot met vio un; set what "report_analysis_coverage: no $k check"
+    }
+    # report_constraint's violator rows "<pin> [(high|low)] ... (VIOLATED) ..." by section (a line of one word; [ \t],
+    # not \s: \s also matches the newline): S = outside clock_tree_pulse_width, T = in it, each as "<pin>[(<edge>)]"
+    set sec {}; set S {}; set T {}
+    foreach l [split $rc "\n"] {
+        if {[regexp {^[ \t]+([a-z_]+)[ \t]*$} $l -> sec]} continue
+        if {![string match {*(VIOLATED)*} $l]} continue
+        if {![regexp {^[ \t]*(\S+)(?:[ \t]+(\((?:high|low)\)))?} $l -> pin e]} { return [list -1 "$what; report_constraint -$k: unparsed row '$l'"] }
+        if {$sec eq "clock_tree_pulse_width"} { lappend T $pin$e } else { lappend S $pin$e }
+    }
+    # the coverage's violated checks "<pin>[(<edge>)] [<related pin>] [<clock>] <type> <slack>"
+    set V [lmap {- p} [regexp -all -inline -line "^(\\S+)\[ \t\]+(?:.*\[ \t\])?$k\[ \t\]+-?\[0-9.\]+\[ \t\]*$" $cov] { set p }]
+    if {[llength $V] != $vio} { return [list -1 "$what; [llength $V] violated $k rows listed"] }
+    # every violator outside the clock-tree section is a violated coverage check, and every violated check a violator of
+    # either section ([M] col r91b ss, 4 ns seeded: the 227 clock-gate CP pins are coverage checks listed under
+    # clock_tree_pulse_width)
+    set rcw [expr {[regexp {no constraints of the specified types} $rc] ? "no constraints of the specified types" : "[llength $S] violators + [llength $T] clock_tree_pulse_width"}]
+    foreach x {V S T} { array set in$x {}; foreach p [set $x] { set in${x}($p) 1 } }
+    set miss [concat [lmap p $S { if {[info exists inV($p)]} continue; set p }] [lmap p $V { if {[info exists inS($p)] || [info exists inT($p)]} continue; set p }]]
+    if {[llength $miss]} { return [list -1 "$what; report_constraint -$k: $rcw: [llength $miss] violators not the coverage's ([lrange $miss 0 4])"] }
+    if {$tot == 0} { return [list [expr {$v == 0 ? "n/a" : $v}] "$what; report_constraint -$k: $rcw"] }
+    set rows [regexp -all -inline -line "^(\\S+)\[ \t\]+(?:.*\[ \t\])?$k\[ \t\]+untested\[ \t\]+(\\S+)\[ \t\]*$" $cov]
+    if {[llength $rows] / 3 != $un} { return [list -1 "$what; [expr {[llength $rows] / 3}] untested $k rows listed"] }
+    set bad {}; set ok 0
+    foreach {- pin why} $rows {
+        set hit 0
+        foreach e $exc { lassign $e ek ep er; if {$ek eq $k && $er eq $why && [regexp "^(?:$ep)\$" $pin]} { set hit 1; break } }
+        if {$hit} { incr ok } else { lappend bad "$pin:$why" }
+    }
+    return [list [expr {$v + [llength $bad]}] "$what (untested: declared exceptions $ok, undeclared [llength $bad][expr {[llength $bad] ? " [lrange $bad 0 4]" : ""}]); report_constraint -$k: $rcw"]
+}
+# qb_pt_na <counts> <fh>: the sign-off counts "<key> N ..." with each key of ::QB_PT_NA_KEYS judged by qb_pt_na_judge on
+# this session's reports (its value replaces the count; one "<key> <value>: <why>" line to fh); n/a also gives the log line
+# "QB_PT_NA <key> <why>", which common/env.sh qb_pt and signoff/verdict.py require (why "report_analysis_coverage: no <key>
+# check; ..." or "...: <key> total 0 ...")
 proc qb_pt_na {counts fh} {
-    redirect -variable cov { report_analysis_coverage -check_type $::QB_PT_NA_KEYS }
-    set ok [regexp -line {^Type of Check\s+Total\s+Met\s+Violated\s+Untested\s*$} $cov]
+    redirect -variable cov { report_analysis_coverage -status_details {untested violated} -check_type $::QB_PT_NA_KEYS -nosplit }
+    set exc [qb_pt_untested_except]
     set out {}
     foreach {k v} $counts {
         if {$k in $::QB_PT_NA_KEYS} {
-            if {!$ok} {
-                set v -1; puts $fh "not_applicable $k: unparsed report_analysis_coverage, count -1"
-            } elseif {$v == 0} {
-                set row [regexp -inline -line "^$k\\s+(\\d+)\\s+(\\d+)\\s*\\(\[^)\]*\\)\\s+(\\d+)\\s*\\(\[^)\]*\\)\\s+(\\d+).*$" $cov]
-                if {![llength $row] || [lindex $row 2] + [lindex $row 3] == 0} {
-                    redirect -variable rc { report_constraint -$k -all_violators -nosplit }
-                    set why "report_analysis_coverage: [expr {[llength $row] ? "[lindex $row 1] $k checks, none met or violated" : "no $k check"}]; report_constraint -$k: [expr {[regexp {no constraints of the specified types} $rc] ? "no constraints of the specified types" : "no violator"}]"
-                    set v n/a; puts "QB_PT_NA $k $why"; puts $fh "not_applicable $k: $why"
-                }
-            }
+            redirect -variable rc { report_constraint -$k -all_violators -nosplit }
+            lassign [qb_pt_na_judge $k $v $rc $cov $exc] v why
+            puts $fh "$k $v: $why"
+            if {$v eq "n/a"} { puts "QB_PT_NA $k $why" }
         }
         lappend out $k $v
     }
