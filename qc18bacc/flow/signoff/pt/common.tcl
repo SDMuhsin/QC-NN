@@ -41,8 +41,9 @@
 #                             fix the clock network against it (before: the 0.5 ns design limit only; CTS builds to 0.15)
 #   qb_pt_drv <fh>            sign-off DRV line: max-transition violators split into data pins and clock-network pins
 #                             (get_clock_network_objects + the clock sources; the latter against QC_CLK_TRAN_MAX, with
-#                             the worst clock-network transition) and max-capacitance violators (R122: report_constraint's
-#                             and the pins over their limit by the pin attributes, qb_pt_drv_viol); returns "max_transition
+#                             the worst clock-network transition) and max-capacitance violators, each report_constraint's
+#                             and the pins over their limit by the pin attributes (qb_pt_drv_viol; max_capacitance R122,
+#                             max_transition R123); returns "max_transition
 #                             N max_capacitance N clock_max_transition N" (a QB_PT_SIGNOFF gate line, blk.tcl)
 #   qb_pt_async <fh>          recovery / removal violators (checks of asynchronous set / clear pins; report_constraint
 #                             -recovery / -removal -all_violators): constraint types of their own, outside the -max_delay /
@@ -184,18 +185,18 @@ qb_pt_clk_tran
 # lines, = get_message_info -error_count; [M] R104 tau14: two seeded failing reports under redirect, 0 '^Error' log
 # lines, "Diagnostics summary: 2 errors", evidence bad.
 proc qb_pt_drv {fh} {
-    redirect -variable t { report_constraint -max_transition -all_violators -nosplit }
+    lassign [qb_pt_drv_viol max_transition] t tr ta
     set cp [get_clock_network_objects -type pin -include_clock_gating_network]
     foreach p [concat [get_object_name $cp] [get_object_name [get_attribute [all_clocks] sources]]] { set ck($p) 1 }
     set nd 0; set nc 0
-    foreach p [qb_pt_viol_pins $t] { if {[info exists ck($p)]} { incr nc } else { incr nd } }
+    foreach p $t { if {[info exists ck($p)]} { incr nc } else { incr nd } }
     set w 0.0
     foreach a {actual_rise_transition_max actual_fall_transition_max} {
         foreach x [get_attribute -quiet $cp $a] { if {[string is double -strict $x] && $x > $w} { set w $x } }
     }
     lassign [qb_pt_drv_viol max_capacitance] mc mr ma
-    puts $fh [format "drv max_transition_violators %d max_capacitance_violators %d (report_constraint %d, over by the pin attributes %d; design max_transition %s) clock_max_transition_violators %d (clock network %d pins, worst %.4f ns, limit QC_CLK_TRAN_MAX %s)" \
-        $nd [llength $mc] $mr $ma [get_attribute [current_design] max_transition] $nc [sizeof_collection $cp] $w [qb_limit QC_CLK_TRAN_MAX]]
+    puts $fh [format "drv max_transition_violators %d (data + clock: report_constraint %d, over by the pin attributes %d; design max_transition %s) max_capacitance_violators %d (report_constraint %d, over by the pin attributes %d) clock_max_transition_violators %d (clock network %d pins, worst %.4f ns, limit QC_CLK_TRAN_MAX %s)" \
+        $nd $tr $ta [get_attribute [current_design] max_transition] [llength $mc] $mr $ma $nc [sizeof_collection $cp] $w [qb_limit QC_CLK_TRAN_MAX]]
     return "max_transition $nd max_capacitance [llength $mc] clock_max_transition $nc"
 }
 # qb_pt_viol_pins <report_constraint -all_violators -nosplit text>: the pin / port names of its VIOLATED rows ([ \t], not \s:
@@ -221,13 +222,18 @@ proc qb_pt_drv_scan {ty {m 0}} {
 }
 # qb_pt_drv_viol <max_transition|max_capacitance>: {violators n_report n_attributes}: the pins / ports over their limit =
 # report_constraint's violators and every pin whose value exceeds its constraining limit by the pin attributes (strict >),
-# sorted unique; the sign-off max_capacitance gate (qb_pt_drv) and the ECO's count (drv_eco.tcl qb_eco_timing_count).  Why
+# sorted unique; the sign-off max_transition / clock_max_transition / max_capacitance gates (qb_pt_drv) and the ECO's counts
+# (drv_eco.tcl qb_eco_timing_count).  Why
 # both (R122; round-21 finding [M] tau08 col/r103 round 1, ff_rcb, reproduced on a copy at the route label: report_constraint
 # 1 violator, the attribute scan 2): the second pin, u_core/g_fq_0__g_fc_0__g_fi_7__u_lf/g_fin2_u_fa/U15/Z (AN2XD1), has
 # 0.065864377 pF against the library max_capacitance 0.065850 of its lib pin (no design, net or pin limit; not a port), the
 # same attributes report_constraint prints for the first pin, and report_constraint does not list it even at 6 digits:
 # its verdict has a tolerance, [M] that pin under a stepped pin-level limit is listed at an excess of 2.4e-5 pF and not at
-# 1.9e-5 (-0.000014 at the library limit).  A port is in report_constraint's list only (get_pins has no ports).
+# 1.9e-5 (-0.000014 at the library limit).  max_transition has the same tolerance (R123 [M] d103 ff_rcb / ss / wcl, a
+# pin-level limit stepped under the nearest data pin and clock-network pin, limits 0.16 .. 0.50 ns: not listed at an
+# excess of 1.9e-5 ns, listed at 2.1e-5, at -significant_digits 6 and the default alike: an absolute ~2e-5 library
+# units), for the clock-path limit (constraining_max_transition = QC_CLK_TRAN_MAX there) too; that data had no pin in
+# the gap (report_constraint 0 / 10 / 5 = the scan's).  A port is in report_constraint's list only (get_pins has no ports).
 proc qb_pt_drv_viol {ty} {
     redirect -variable r { report_constraint -$ty -all_violators -nosplit }
     set v [qb_pt_viol_pins $r]; set a {}

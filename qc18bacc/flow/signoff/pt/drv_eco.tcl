@@ -178,7 +178,7 @@ proc qb_eco_sum {recs keys} {
 }
 # The procs below run in a scenario process and return a record for qb_eco_all.
 # qb_eco_timing_count: violators at the sign-off criterion (timing state, no guard active; max_cap as the sign-off counts it,
-# signoff/pt/common.tcl qb_pt_drv_viol, R122; recovery / removal judged as the
+# signoff/pt/common.tcl qb_pt_drv_viol, R122, and max_tran the same way, R123; recovery / removal judged as the
 # sign-off judges them, signoff/pt/common.tcl qb_pt_na_split of qb_pt_async_count, R122: recovery / removal = the
 # violators, recovery_untested / removal_untested = the undeclared untested checks, unfixable); setup_tns / hold_tns = the sum of the slacks of exactly
 # those setup / hold violators (ns, R108); hold_band / setup_band = endpoints with 0 <= slack < the pass's fix margin
@@ -186,8 +186,7 @@ proc qb_eco_sum {recs keys} {
 proc qb_eco_timing_count {} {
     redirect -variable s { report_constraint -max_delay -all_violators -nosplit -significant_digits 4 }
     redirect -variable h { report_constraint -min_delay -all_violators -nosplit -significant_digits 4 }
-    redirect -variable t { report_constraint -max_transition -all_violators -nosplit }
-    set t [qb_pt_viol_pins $t]; set k [lindex [qb_pt_drv_viol max_capacitance] 0]
+    set t [lindex [qb_pt_drv_viol max_transition] 0]; set k [lindex [qb_pt_drv_viol max_capacitance] 0]
     set r "setup [regexp -all -line {VIOLATED} $s] hold [regexp -all -line {VIOLATED} $h] [qb_pt_na_split [qb_pt_async_count]] max_tran [llength $t] max_cap [llength $k] clock_max_tran [qb_eco_clk_viol $t] clock_max_cap [qb_eco_clk_viol $k] cells [sizeof_collection [get_cells -hier -filter is_hierarchical==false]]"
     foreach {ty m} [list min $::env(QC_ECO_HOLD_MARGIN) max [qb_limit QC_ECO_SETUP_MARGIN]] {
         set b 0
