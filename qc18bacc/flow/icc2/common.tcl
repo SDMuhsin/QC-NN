@@ -805,7 +805,9 @@ proc qb_eco_noise_ndr {lst rec lab} {
 #   after its add_buffer_on_route line (whose other buffers cut the route intact), logged and counted as a fallback;
 #   the model takes those loads off the route as the buffer's input (qb_eco_route_rewire).  Error, not fallback, for an
 #   inconsistent record: a load pin in two new cells' records, PT's loads not all on one net of the line's route, or a
-#   record that drives a new buffer not inserted yet.
+#   record that drives a buffer of its own line not inserted yet (R128: one of a later line takes its loads from the
+#   fallback's output, below).  The fallback's objects are pins or ports (qb_eco_objects, R128: PT's records hold output
+#   ports, which get_pins alone dropped).
 # * the follow-on move (R108).  PT writes a set_cell_location after most add_buffer_on_route lines, which moves the new
 #   buffer off its route point (rgr rg039bd31a [M]: U_PTECO_SETUP_BUF4 2.6 um).  PT times the buffer as the original
 #   route split at the point; route_eco instead rerouted both new nets to the moved cell at 1.97x PT's estimated
@@ -814,13 +816,32 @@ proc qb_eco_noise_ndr {lst rec lab} {
 #   still nudge it to a legal site (eco.tcl reports the displacement, qb_eco_abor_report).  Replay [M] (copy of
 #   rg039bd31a, round-1 list): BUF4 legalised 0.4 um from its point, its 13 y2_reg paths -30 -> -25 ps against PT; the
 #   rest is PT's split estimate itself (output net 10.2 fF routed, PT 5.2; both new nets 33.8 um vs the 29.6-um route).
+# * PrimeTime's insert_buffer lines (R128).  The model followed the add_buffer_on_route buffers only, on the pre-ECO
+#   route, so a buffer whose PT record names an insert_buffer cell's pin could not be matched, and an insert_buffer listed
+#   before a line on the same net changed a net the model did not.  ICC2 [M] (copy of rgr rg521e20ea, route label):
+#   insert_buffer on a driver pin D moves D's route to the new buffer's output (D's net: no shape, the buffer's input
+#   its only load); add_buffer_on_route on D's net then fails (UIED-341), on the buffer output's net it cuts the route as
+#   modelled (4 of 4 loads).  insert_buffer on load pins leaves the route on the net (the loads off it, the new input pin
+#   unrouted); add_buffer_on_route on that net then fails (UIED-157 "not fully interconnected").  Rule: the insert_buffer
+#   lines are modelled in list order with the add_buffer_on_route ones: on a driver pin the route's source becomes the
+#   buffer output and the driver an unrouted net of the buffer input; on loads the loads leave the route (their items
+#   become the buffer input, qb_eco_route_rewire) and the buffer output is an unrouted net of them; an insert_buffer
+#   input / output pin is a new-buffer pin like an add_buffer_on_route one (qb_eco_route_want: PT's record of a buffer
+#   names it as it is at the end of the list).  An add_buffer_on_route line on an unrouted net, or on a routed net an
+#   insert_buffer (or a fallback) took loads off, has every buffer applied as the insert_buffer fallback (ICC2 cannot cut
+#   it); a fallback buffer's output is an unrouted net of its loads, which a later line may name.  A line naming a load
+#   pin of its net is resolved on the net's current driver (logged); a route tree is rooted at a driver only.
+# * the move limit (R128).  A buffer moved to the route edge with PT's loads moves ::QB_ECO_MOVE_MAX um at most (measured
+#   moves 1.3-2.0 um, r98 / r101); farther, the edge is not where PT timed the buffer: error.
 # qb_eco_route_resolve <chg> <out>: <out> = <chg> with those points and without those set_cell_location lines; every
 # other line byte-identical, <chg> untouched (but fallback buffers: off their line, as insert_buffer + set_cell_location
-# after it); one summary line per resolved layer-0 buffer, per moved buffer, per buffer on a net with another buffer of
-# the list, per fallback and per dropped move + a total.  ::QB_ECO_ABOR_POINTS = {full buffer name {x y} ...}, the route
-# point of every buffer applied on its route (um).  Error if a net has no routed wire, an add_buffer_on_route line does
-# not parse or names a new buffer's output before that buffer's line, a buffer has no single PT record, names no LEF
-# routing layer, or a record is inconsistent (above).  Returns <out>.
+# after it); one summary line per resolved layer-0 buffer, per moved buffer (its distance), per buffer on a net with
+# another buffer of the list, per fallback, per dropped move, per insert_buffer that changes a modelled net and per line
+# resolved to its net's driver + a total.  ::QB_ECO_ABOR_POINTS = {full buffer name {x y} ...}, the route point of every
+# buffer applied on its route (um).  Error if a net has no routed wire, an add_buffer_on_route line does not parse or
+# names a new buffer's output before that buffer's line, a buffer has no single PT record, names no LEF routing layer,
+# moves more than the limit, or a record is inconsistent (above).  Returns <out>.
+set ::QB_ECO_MOVE_MAX 5.0   ;# um: largest move of a buffer from PT's point to the route edge with PT's loads (R128)
 proc qb_eco_route_resolve {chg out} {
     current_instance
     set ly [dict keys [qb_lef_grid]]
@@ -831,17 +852,22 @@ proc qb_eco_route_resolve {chg out} {
         close $fh
     }
     set fh [open $chg]; set t [read $fh]; close $fh
-    # the add_buffer_on_route buffers of the list, wherever their set_cell_location stands: bp = full name -> {input
-    # output} full pin names; ins / outs = input / output pin -> buffer
+    # the new buffers of the list, wherever their set_cell_location stands: bp = add_buffer_on_route buffer (full name) ->
+    # {input output} full pin names; ins / outs = input / output pin -> new buffer (add_buffer_on_route and insert_buffer)
     set bp [dict create]; set ins [dict create]; set outs [dict create]; set locs [dict create]; set sc ""
     foreach l [qb_eco_lines $chg] {
         lassign [qb_eco_parse $l $sc] k f
-        if {$k eq "scope"} { set sc [lindex $f 0] } elseif {$k eq "abor"} {
-            foreach {c lc} [lrange $f 1 end] {
-                lassign [qb_eco_buf_pins $lc] pi po
-                dict set bp $c [list $c/$pi $c/$po]; dict set ins $c/$pi $c; dict set outs $c/$po $c
+        switch $k {
+            scope { set sc [lindex $f 0] }
+            abor {
+                foreach {c lc} [lrange $f 1 end] {
+                    lassign [qb_eco_buf_pins $lc] pi po
+                    dict set bp $c [list $c/$pi $c/$po]; dict set ins $c/$pi $c; dict set outs $c/$po $c
+                }
             }
-        } elseif {$k eq "loc"} { dict set locs [lindex $f 0] $l }
+            ins { lassign $f ty o lc nn c; lassign [qb_eco_buf_pins $lc] pi po; dict set ins $c/$pi $c; dict set outs $c/$po $c }
+            loc { dict set locs [lindex $f 0] $l }
+        }
     }
     # a load pin in the records of two new cells: inconsistent (a pin is on one net)
     set own [dict create]
@@ -852,10 +878,15 @@ proc qb_eco_route_resolve {chg out} {
         }
     }
     set ::QB_ECO_ABOR_POINTS [dict create]
-    # trees = one route tree model per net, keyed by the driver pin of its first line; home = source pin -> that key;
-    # done = the buffers inserted in the models; fb = the buffers applied as insert_buffer (fallback)
-    set sc ""; set r {}; set i 0; set nb 0; set nr 0; set nt 0; set nm 0; set nk 0; set ns 0; set nf 0
-    set trees [dict create]; set home [dict create]; set done {}; set fb {}
+    # the route model, array S (qb_eco_route_source / _insert / _take):
+    #   trees  live driver pin -> route tree of its pre-ECO net as the lines before changed it; home  source pin -> that key
+    #   bare   source pin -> loads of its unrouted net; dirty  routed source pin -> the change that took loads off its route
+    #   live   new source pin -> the live driver whose tree, not built yet, it drives; moved  the reverse
+    #   pend   live driver -> the changes to its tree not built yet, in list order: {rewire loads pin} | {move from to}
+    # done = the new cells inserted in the model; fb = the buffers applied as insert_buffer (fallback)
+    array set S {trees {} home {} bare {} dirty {} live {} moved {} pend {}}
+    set sc ""; set r {}; set i 0; set nb 0; set nr 0; set nt 0; set nm 0; set nk 0; set ns 0; set nf 0; set ni 0; set mx 0.0
+    set done {}; set fb {}
     foreach l [split $t "\n"] {
         incr i
         lassign [qb_eco_parse [string trim $l] $sc] k f
@@ -865,66 +896,87 @@ proc qb_eco_route_resolve {chg out} {
             qb_line "eco route [file tail $chg] line $i [lindex $f 0]: set_cell_location of an add_buffer_on_route buffer not applied (stays on its route point)"
             incr nk; continue
         }
+        if {$k eq "ins"} {
+            incr ni [qb_eco_route_insert $chg $i $f $ins $outs]
+            lappend done [lindex $f 4]; lappend r $l; continue
+        }
         if {$k ne "abor"} {
             if {[string match add_buffer_on_route* [string trim $l]]} { error "qb_eco_route_resolve: [file tail $chg] line $i does not parse: $l" }
             lappend r $l; continue
         }
         lassign [qb_eco_abor [string trim $l]] p b
-        set pin [lindex $f 0]
-        if {![dict exists $home $pin]} {
-            if {[dict exists $outs $pin]} { error "qb_eco_route_resolve: [file tail $chg] line $i names the output $pin of [dict get $outs $pin] before that buffer's add_buffer_on_route line" }
-            dict set trees $pin [qb_eco_route_tree $pin $ly]; dict set home $pin $pin
-        }
-        # the line's net (from its source pin) and the nets its earlier buffers split off: the route the line cuts
-        set key [dict get $home $pin]; set names [list $pin]
+        # the line's net: its source pin (the driver it names, or its net's current driver), routed (a tree) or not (bare)
+        set pin [qb_eco_route_source $chg $i [lindex $f 0] $outs $ly]
+        set bare [dict exists $S(bare) $pin]
+        set key [expr {$bare ? "" : [dict get $S(home) $pin]}]
+        set why0 ""
+        if {$bare} { set why0 "net of $pin unrouted" } elseif {[dict exists $S(dirty) $pin]} { set why0 "net of $pin changed by [dict get $S(dirty) $pin]" }
+        # the line's net and the nets its earlier buffers split off: the route the line cuts
+        set names [list $pin]
         set v {}; set m 0; set multi [expr {[llength $b] > 5}]; set post {}
+        set line [lmap {c lc x y lay} $b { qb_eco_full $sc $c }]
         foreach {c lc x y lay} $b {
             incr nb
-            set fc [qb_eco_full $sc $c]; set tr [dict get $trees $key]
-            set prior {}
-            foreach q [dict keys [dict get $tr src]] { if {[dict exists $outs $q]} { lappend prior [dict get $outs $q] } }
-            set tv [qb_eco_route_view $tr $names]
-            if {$lay eq "0"} {
-                lassign [qb_eco_route_point $tv $x $y $ly] lay qx qy d tie s
-                qb_line "eco layer [file tail $chg] line $i $c: ($x $y) 0 -> $lay ($qx $qy) distance $d tie $tie"
-                set x $qx; set y $qy; incr nr; incr m; if {$tie eq "yes"} { incr nt }
-            }
-            if {$lay ni $ly} { error "qb_eco_route_resolve: [file tail $chg] line $i buffer $c names no routing layer: '$lay'" }
+            set fc [qb_eco_full $sc $c]
             set want [qb_eco_route_want $chg $rec $ins $done $fc]
-            lassign [qb_eco_route_point $tv $x $y $ly $lay] lay qx qy d tie s
-            set pos [qb_eco_route_pos $tv $s $qx $qy]
-            set got [qb_eco_route_cut $tv $s $pos]
-            set how "at PT's point"
             lassign [dict get $bp $fc] bi bo
-            if {$got ne $want} {
-                set e [qb_eco_route_edge $tv $want $x $y $ly]
-                if {![llength $e]} {
-                    # fallback (R112, PI decision): insert_buffer on exactly PT's load pins, PT's location re-applied
-                    set sp [expr {[llength $prior] ? " as split by the buffers before it ([join $prior {, }])" : ""}]
-                    if {$want ne [lindex [dict get $rec $fc] 0]} {
-                        error "qb_eco_route_resolve: [file tail $chg] line $i buffer $fc: no route edge of net [dict get $tr net]$sp has PT's loads downstream, and its PT record drives a new buffer not inserted yet: no insert_buffer fallback"
-                    }
-                    set e [qb_eco_route_rewire $tr $names $want $bi]
-                    if {[llength $e] != 1} {
-                        error "qb_eco_route_resolve: [file tail $chg] line $i buffer $fc: PT's [llength $want] loads are not all on one net of [dict get $tr net]$sp (inconsistent record, no insert_buffer fallback): [lindex $e 1]"
-                    }
-                    set rel [string length [qb_eco_full $sc ""]]
-                    lappend post "insert_buffer \[get_pins {[lmap q $want { string range $q $rel end }]}\] $lc -new_cell_names {$c}"
-                    if {[dict exists $locs $fc]} { lappend post [dict get $locs $fc] }
-                    qb_line "eco route [file tail $chg] line $i $c: fallback: ICC2 gives it [llength $got] loads at ($x $y $lay), no route edge of net [dict get $tr net]$sp has PT's [llength $want] -> insert_buffer on PT's load pins, PT's set_cell_location [expr {[dict exists $locs $fc] ? "re-applied" : "none (placed by place_eco_cells)"}]"
-                    dict set trees $key [lindex $e 0]; lappend done $fc; lappend fb $fc; incr nf; incr m
-                    continue
+            set why $why0; set how "at PT's point"; set prior {}; set sp ""
+            if {$why eq ""} {
+                set tr [dict get $S(trees) $key]
+                foreach q [dict keys [dict get $tr src]] { if {[dict exists $outs $q] && [dict exists $bp [dict get $outs $q]]} { lappend prior [dict get $outs $q] } }
+                set sp [expr {[llength $prior] ? " as split by the buffers before it ([join $prior {, }])" : ""}]
+                set tv [qb_eco_route_view $tr $names]
+                if {$lay eq "0"} {
+                    lassign [qb_eco_route_point $tv $x $y $ly] lay qx qy d tie s
+                    qb_line "eco layer [file tail $chg] line $i $c: ($x $y) 0 -> $lay ($qx $qy) distance $d tie $tie"
+                    set x $qx; set y $qy; incr nr; incr m; if {$tie eq "yes"} { incr nt }
                 }
-                qb_line "eco route [file tail $chg] line $i $c: ($x $y $lay) loads [llength $got] of PT's [llength $want] -> ([lrange $e 1 2] [lindex $e 0]) loads = PT's, moved [lindex $e 3] um"
-                lassign $e lay x y d s; set pos [qb_eco_route_pos $tv $s $x $y]; incr nm; incr m
-                set how "moved $d um"
+                if {$lay ni $ly} { error "qb_eco_route_resolve: [file tail $chg] line $i buffer $c names no routing layer: '$lay'" }
+                lassign [qb_eco_route_point $tv $x $y $ly $lay] lay qx qy d tie s
+                set pos [qb_eco_route_pos $tv $s $qx $qy]
+                set got [qb_eco_route_cut $tv $s $pos]
+                if {$got ne $want} {
+                    set e [qb_eco_route_edge $tv $want $x $y $ly]
+                    if {![llength $e]} {
+                        set why "ICC2 gives it [llength $got] loads at ($x $y $lay), no route edge of net [dict get $tr net]$sp has PT's [llength $want]"
+                    } else {
+                        qb_line "eco route [file tail $chg] line $i $c: ($x $y $lay) loads [llength $got] of PT's [llength $want] -> ([lrange $e 1 2] [lindex $e 0]) loads = PT's, moved [lindex $e 3] um (limit $::QB_ECO_MOVE_MAX)"
+                        if {[lindex $e 3] > $::QB_ECO_MOVE_MAX} {
+                            error "qb_eco_route_resolve: [file tail $chg] line $i buffer $fc: the route edge with PT's loads is [lindex $e 3] um from PT's point ($x $y $lay), over the limit $::QB_ECO_MOVE_MAX um (not the point PT timed)"
+                        }
+                        lassign $e lay x y d s; set pos [qb_eco_route_pos $tv $s $x $y]; incr nm; incr m
+                        set how "moved $d um"; set mx [expr {max($mx, $d)}]
+                    }
+                }
+            }
+            if {$why ne ""} {
+                # fallback (R112, PI decision): insert_buffer on PT's load pins, PT's location re-applied; its output an
+                # unrouted net of them (R128), so a new buffer of a later line that PT's record drives takes its loads
+                # from it (want holds them); one of this line's buffers would be cut out of the route first: error
+                set early [lmap q [lindex [dict get $rec $fc] 0] { expr {[dict exists $ins $q] && [dict get $ins $q] ni $done && [dict get $ins $q] in $line ? $q : [continue]} }]
+                if {[llength $early]} {
+                    error "qb_eco_route_resolve: [file tail $chg] line $i buffer $fc: $why, and its PT record drives a buffer of its own line not inserted yet ([join $early {, }]): no insert_buffer fallback"
+                }
+                # (an empty record, r91b [M] U_PTECO_DRC_BUF20 before R92, would be an insert_buffer on nothing)
+                if {![llength $want]} { error "qb_eco_route_resolve: [file tail $chg] line $i buffer $fc: $why, and its PT record has no load: no insert_buffer fallback" }
+                set e [qb_eco_route_take $key $names $want $bi]
+                if {[llength $e] != 1} {
+                    error "qb_eco_route_resolve: [file tail $chg] line $i buffer $fc: PT's [llength $want] loads are not all on one net of $pin$sp (inconsistent record, no insert_buffer fallback): [lindex $e 1]"
+                }
+                set rel [string length [qb_eco_full $sc ""]]
+                lappend post "insert_buffer \[qb_eco_objects {[lmap q $want { string range $q $rel end }]}\] $lc -new_cell_names {$c}"
+                if {[dict exists $locs $fc]} { lappend post [dict get $locs $fc] }
+                qb_line "eco route [file tail $chg] line $i $c: fallback: $why -> insert_buffer on PT's load pins, PT's set_cell_location [expr {[dict exists $locs $fc] ? "re-applied" : "none (placed by place_eco_cells)"}]"
+                dict set S(bare) $bo $want; dict set S(dirty) [lindex $e 0] "line $i fallback $c"
+                lappend done $fc; lappend fb $fc; incr nf; incr m
+                continue
             }
             if {$multi || [llength $prior]} {
                 qb_line "eco route [file tail $chg] line $i $c: net of $pin after [llength $prior] buffers {$prior}: loads [llength $want] = PT's at ($x $y $lay), $how"
                 incr ns
             }
-            dict set trees $key [qb_eco_route_split $tr $s $pos $bi $bo]
-            dict set home $bo $key; lappend names $bo; lappend done $fc
+            dict set S(trees) $key [qb_eco_route_split $tr $s $pos $bi $bo]
+            dict set S(home) $bo $key; lappend names $bo; lappend done $fc
             lappend v $c $lc $x $y $lay
             dict set ::QB_ECO_ABOR_POINTS $fc [list $x $y]
         }
@@ -935,8 +987,158 @@ proc qb_eco_route_resolve {chg out} {
     }
     file mkdir [file dirname $out]
     set fh [open $out w]; puts -nonewline $fh [join $r "\n"]; close $fh
-    qb_line "eco route [file tail $chg]: add_buffer_on_route buffers $nb, layer 0 resolved $nr (ties $nt), load set checked $nb, moved $nm, on a shared net $ns, insert_buffer fallback $nf, set_cell_location not applied $nk -> $out"
+    qb_line "eco route [file tail $chg]: add_buffer_on_route buffers $nb, layer 0 resolved $nr (ties $nt), load set checked $nb, moved $nm (max $mx um, limit $::QB_ECO_MOVE_MAX), on a shared net $ns, insert_buffer fallback $nf, set_cell_location not applied $nk, insert_buffer lines on a modelled net $ni -> $out"
     return $out
+}
+# the objects <names> (full names under the current instance) of a fallback insert_buffer: each a pin or a port
+# (PrimeTime's load record holds output ports, R92); error if one is neither
+proc qb_eco_objects {names} {
+    set o {}
+    foreach q $names {
+        set x [get_pins -quiet $q]
+        if {![sizeof_collection $x]} { set x [get_ports -quiet $q] }
+        if {![sizeof_collection $x]} { error "qb_eco_objects: load $q of a fallback insert_buffer is no pin and no port" }
+        lappend o $x
+    }
+    return [add_to_collection {} $o]
+}
+# Route model of qb_eco_route_resolve (array S of the caller).  qb_eco_route_source <chg> <i> <p> <outs> <ly>: the source
+# pin of the net of the pin <p> an add_buffer_on_route line names (<p> itself if it drives a net of the model, else its net's
+# current driver), its tree built if it has none yet
+proc qb_eco_route_source {chg i p outs ly} {
+    upvar 1 S S
+    set p [qb_eco_canon $p]
+    if {[dict exists $S(home) $p] || [dict exists $S(bare) $p]} { return $p }
+    if {[dict exists $S(live) $p]} { qb_eco_route_build [dict get $S(live) $p] $ly; return $p }
+    if {[dict exists $outs $p]} { error "qb_eco_route_resolve: [file tail $chg] line $i names the output $p of [dict get $outs $p] before that buffer's line" }
+    if {![qb_eco_is_driver $p]} {
+        set s [qb_eco_route_owner $p]
+        qb_line "eco route [file tail $chg] line $i: $p is a load of its net, not its driver: resolved on the net of its driver $s"
+        return [qb_eco_route_source $chg $i $s $outs $ly]
+    }
+    qb_eco_route_build $p $ly
+    return $p
+}
+# the object name of the pin or port <p> names in the block (PT escapes the separators of flat names in some lines and not in
+# others, r91b [M]: u_core\/u_pbf\/p0_reg_106_/Q and u_core/u_pbf/p0_reg_106_/Q for one pin), <p> if there is none (a pin
+# of a new cell)
+proc qb_eco_canon {p} {
+    set q [get_pins -quiet $p]; if {![sizeof_collection $q]} { set q [get_ports -quiet $p] }
+    return [expr {[sizeof_collection $q] ? [get_object_name $q] : $p}]
+}
+# 1 if <p> drives its net: an output pin or an input port; error if it is neither a pin nor a port
+proc qb_eco_is_driver {p} {
+    set q [get_pins -quiet $p]
+    if {[sizeof_collection $q]} { return [expr {[get_attribute $q direction] eq "out"}] }
+    set q [get_ports -quiet $p]
+    if {![sizeof_collection $q]} { error "qb_eco_is_driver: $p is no pin and no port" }
+    return [expr {[get_attribute $q direction] eq "in"}]
+}
+# the tree of live driver <x>, with the changes of the lines before applied (pend)
+proc qb_eco_route_build {x ly} {
+    upvar 1 S S
+    set t [qb_eco_route_tree $x $ly]
+    if {[dict exists $S(pend) $x]} {
+        foreach op [dict get $S(pend) $x] {
+            lassign $op k a b
+            if {$k eq "move"} { dict set t src $b [dict get $t src $a]; dict unset t src $a; continue }
+            set e [qb_eco_route_rewire $t [dict keys [dict get $t src]] $a $b]
+            if {[llength $e] != 1} { error "qb_eco_route_build: $x: loads {$a} of $b not on one net of the route: [lindex $e 1]" }
+            set t [lindex $e 0 0]
+        }
+        dict unset S(pend) $x
+    }
+    dict set S(trees) $x $t
+    foreach s [dict keys [dict get $t src]] { dict set S(home) $s $x; dict unset S(live) $s }
+}
+# the source pin of the net that load <q> is on now: an unrouted net of the model, a net of a tree, or the net of its live
+# driver (followed through the insert_buffer lines on driver pins before)
+proc qb_eco_route_owner {q} {
+    upvar 1 S S
+    dict for {s ls} $S(bare) { if {$q in $ls} { return $s } }
+    set o [get_pins -quiet $q]; if {![sizeof_collection $o]} { set o [get_ports -quiet $q] }
+    set keys [dict keys $S(trees)]
+    if {[sizeof_collection $o]} {
+        set n [get_nets -quiet -of_objects $o]
+        set d [add_to_collection [get_pins -quiet -leaf -of_objects $n -filter "direction==out"] [get_ports -quiet -of_objects $n -filter "direction==in"]]
+        if {[sizeof_collection $d] != 1} { error "qb_eco_route_owner: $q: not one driver on its net" }
+        set x [get_object_name $d]
+        if {![dict exists $S(trees) $x]} {
+            while {[dict exists $S(moved) $x]} { set x [dict get $S(moved) $x] }
+            return $x
+        }
+        set keys [list $x]
+    }
+    foreach x $keys {
+        set t [dict get $S(trees) $x]
+        dict for {s from} [dict get $t src] {
+            foreach k [dict keys [qb_eco_route_reach [dict get $t adj] -1 {} {} $from]] {
+                if {[dict exists $t load $k] && [dict get $t load $k] eq $q} { return $s }
+            }
+        }
+    }
+    error "qb_eco_route_owner: $q is on no net of the route model"
+}
+# the model after the insert_buffer line of fields <f> (qb_eco_parse ins); returns 1 if it changed a net with a tree
+proc qb_eco_route_insert {chg i f ins outs} {
+    upvar 1 S S
+    lassign $f ty o lc nn c
+    set o [lmap q $o { qb_eco_canon $q }]
+    lassign [qb_eco_buf_pins $lc] pi po; set bi $c/$pi; set bo $c/$po
+    if {[llength $o] == 1 && ([dict exists $outs $o] || (![dict exists $ins $o] && [qb_eco_is_driver $o]))} {
+        # on a driver pin: the route goes to the buffer output, the driver keeps an unrouted net of the buffer input
+        if {[dict exists $S(bare) $o]} {
+            dict set S(bare) $bo [dict get $S(bare) $o]; set tr 0
+        } elseif {[dict exists $S(home) $o]} {
+            set x [dict get $S(home) $o]
+            dict set S(trees) $x src $bo [dict get $S(trees) $x src $o]; dict unset S(trees) $x src $o
+            dict set S(home) $bo $x; dict unset S(home) $o; set tr 1
+        } else {
+            if {[dict exists $outs $o] && ![dict exists $S(live) $o]} { error "qb_eco_route_resolve: [file tail $chg] line $i names the output $o of [dict get $outs $o] before that buffer's line" }
+            set x [expr {[dict exists $S(live) $o] ? [dict get $S(live) $o] : $o}]
+            dict lappend S(pend) $x [list move $o $bo]
+            dict set S(live) $bo $x; dict unset S(live) $o; dict set S(moved) $o $bo; set tr 0
+        }
+        if {[dict exists $S(dirty) $o]} { dict set S(dirty) $bo [dict get $S(dirty) $o]; dict unset S(dirty) $o }
+        dict set S(bare) $o [list $bi]
+        if {$tr} { qb_line "eco route [file tail $chg] line $i $c: insert_buffer on driver $o: its route now driven by $bo" }
+        return $tr
+    }
+    # on loads: they leave the route for the buffer output (an unrouted net), the buffer input joins the route
+    set s [lsort -unique [lmap q $o { qb_eco_route_owner $q }]]
+    if {[llength $s] != 1} { error "qb_eco_route_resolve: [file tail $chg] line $i insert_buffer $c: loads {$o} on the nets of several drivers {$s}" }
+    set tr 0
+    if {[dict exists $S(bare) $s]} {
+        dict set S(bare) $s [concat [lmap q [dict get $S(bare) $s] { expr {$q in $o ? [continue] : $q} }] $bi]
+    } elseif {[dict exists $S(home) $s]} {
+        set x [dict get $S(home) $s]
+        set e [qb_eco_route_rewire [dict get $S(trees) $x] [list $s] $o $bi]
+        if {[llength $e] != 1} { error "qb_eco_route_resolve: [file tail $chg] line $i insert_buffer $c: [lindex $e 1]" }
+        dict set S(trees) $x [lindex $e 0 0]; dict set S(dirty) $s "line $i insert_buffer $c"; set tr 1
+        qb_line "eco route [file tail $chg] line $i $c: insert_buffer on [llength $o] loads of the net of $s: off its route (no add_buffer_on_route on it after this line)"
+    } else {
+        dict lappend S(pend) [expr {[dict exists $S(live) $s] ? [dict get $S(live) $s] : $s}] [list rewire $o $bi]
+        dict set S(dirty) $s "line $i insert_buffer $c"
+    }
+    dict set S(bare) $bo $o
+    return $tr
+}
+# fallback buffer input <bi> takes PT's loads <want> off the net of one of the line's sources <names> (tree <key>, or
+# unrouted nets): {source} of that net; else {{} reason}
+proc qb_eco_route_take {key names want bi} {
+    upvar 1 S S
+    foreach n $names {
+        if {![dict exists $S(bare) $n]} continue
+        set ls [dict get $S(bare) $n]
+        if {[llength [lmap q $want { expr {$q in $ls ? [continue] : $q} }]]} continue
+        dict set S(bare) $n [concat [lmap q $ls { expr {$q in $want ? [continue] : $q} }] $bi]
+        return [list $n]
+    }
+    if {$key eq ""} { return [list {} "not on the unrouted net of [join $names {, }]: [lmap q $want { expr {$q in [dict get $S(bare) [lindex $names 0]] ? [continue] : $q} }]"] }
+    set e [qb_eco_route_rewire [dict get $S(trees) $key] $names $want $bi]
+    if {[llength $e] != 1} { return $e }
+    dict set S(trees) $key [lindex $e 0 0]
+    return [list [lindex $e 0 1]]
 }
 # input and output pin of the buffer lib cell <ref>: {in out}, one signal pin each, error otherwise
 proc qb_eco_buf_pins {ref} {
@@ -992,6 +1194,7 @@ proc qb_eco_abor_report {step w0} {
 proc qb_eco_route_tree {pin ly} {
     set u $::QB_DBU
     set dp [qb_eco_driver $pin]
+    if {![qb_eco_is_driver $pin]} { error "qb_eco_route_tree: $pin is not the driver of its net (a tree is rooted at the driver)" }
     set n [get_nets -quiet -of_objects $dp]
     if {![sizeof_collection $n]} { error "qb_eco_route_tree: $pin is on no net" }
     set it {}; set seg [dict create]; set lk {}; set drv {}; set load [dict create]
@@ -1131,11 +1334,13 @@ proc qb_eco_route_split {t s p in out} {
     dict set t load $bi $in; dict set t src $out $bo
     return $t
 }
-# the tree after buffer input <in> took the loads <want> off the route (insert_buffer fallback of qb_eco_route_resolve):
-# <want> all on the net of one source of <names>, their items renamed <in>: {tree}; else {{} reason}
+# the tree after buffer input <in> took the loads <want> off the route (an insert_buffer line or the insert_buffer fallback
+# of qb_eco_route_resolve): <want> all on the net of one source of <names> (names that are no source of the tree skipped),
+# their items renamed <in>: {{tree source}}; else {{} reason}
 proc qb_eco_route_rewire {t names want in} {
     set adj [dict get $t adj]; set all {}
     foreach n $names {
+        if {![dict exists $t src $n]} continue
         set hit [dict create]
         foreach k [dict keys [qb_eco_route_reach $adj -1 {} {} [dict get $t src $n]]] {
             if {![dict exists $t load $k]} continue
@@ -1144,7 +1349,7 @@ proc qb_eco_route_rewire {t names want in} {
         }
         if {[dict size $hit] != [llength $want]} continue
         dict for {q ks} $hit { foreach k $ks { dict set t load $k $in } }
-        return [list $t]
+        return [list [list $t $n]]
     }
     set miss [lmap q $want { expr {$q in $all ? [continue] : $q} }]
     return [list {} [expr {[llength $miss] ? "not on it: $miss" : "split over the nets of [join $names {, }]"}]]
