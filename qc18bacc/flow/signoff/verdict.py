@@ -231,12 +231,15 @@ for k in ('lef', 'obs', 'abutment', 'pg_pins'):
 # seen only in its QB_ICC2_MSG count, left a label that the next steps built on): init .. route in the run dir, the ICC2
 # eco step of each ECO label of the chain from its round record out/eco/<label>/ (common/block.sh blk_eco), the outputs
 # and extract of the label of out/ (their done marker names it), the abstract (its label: abstract_label below).
-# Gate icc2_log, "corner" = the step or ECO label.
-for c, st, done, sub in ([(x, x, 'QB_ICC2_DONE ' + x, '') for x in ('init', 'floorplan', 'place', 'cts', 'route')] +
-                         [(x, 'eco', 'QB_ICC2_DONE eco label ' + x, 'out/eco/' + x) for x in chain or []] +
-                         [(x, x, 'QB_ICC2_DONE %s label %s' % (x, label), '') for x in ('outputs', 'extract')] +
-                         [('abstract', 'abstract', 'QB_ICC2_DONE abstract label %s' % label, '')]):
-    gate('icc2_log', c, *icc2_log(st, done, sub))
+# Gate icc2_log, "corner" = the step or ECO label.  And (R126; before, the logs were in no record) the step's content
+# record (common/block.sh blk_icc2_chain: "chain icc2 <corner> label <label>", run script, log, exit record) of the label
+# its done marker names holds: blk_chain_check icc2 <corner> <label>; no record is MISSING
+for c, st, lab, done, sub in ([(x, x, x, 'QB_ICC2_DONE ' + x, '') for x in ('init', 'floorplan', 'place', 'cts', 'route')] +
+                              [(x, 'eco', x, 'QB_ICC2_DONE eco label ' + x, 'out/eco/' + x) for x in chain or []] +
+                              [(x, x, label, 'QB_ICC2_DONE %s label %s' % (x, label), '') for x in ('outputs', 'extract', 'abstract')]):
+    ok, ev = icc2_log(st, done, sub)
+    rc, out = blk_sh('blk_chain_check icc2 %s %s' % (c, lab or 'none'))
+    gate('icc2_log', c, None if ok is None or rc == 2 else ok and rc == 0, '%s; %s' % (ev, last(out, 'CHAIN ') or out.strip()[-160:]))
 # (R113; hunt round 14 on f9f2580: a partial re-run place .. cts, then a pnr range from outputs, signed off the route
 # label of the layout before, and nothing here saw the order) the steps of that chain completed in chain order: init <
 # floorplan < place < cts < route < each ECO round < outputs < extract of the label of out/, by the completion record

@@ -97,6 +97,7 @@
 #                             noise_undriven_ports (check_timing no_driving_cell in that state: port-driven nets
 #                             PrimeTime would hold with no driver model) joins the QB_PT_SIGNOFF counts.  The caller
 #                             must have written every timing result before: the session is in the noise state afterwards
+#   qb_pt_neg <slack string>  1 when a slack PrimeTime gives as text is negative by its sign ("-0.000000" too, R126)
 #   qb_pt_noise_viol <report> the violators of a report_noise -all_violators -nosplit report (every listed pin line counts;
 #                             qb_pt_si_checks, the ECO's noise counts signoff/pt/drv_eco.tcl)
 #   qb_pt_noise_pins <region pins ...>  after update_noise: {violators text unanalysed} of load pins, each in the noise
@@ -151,6 +152,12 @@ set_app_var timing_enable_max_transition_set_case_analysis true
 source [file normalize [file dirname [info script]]/../../common/derate.tcl]
 qb_derate
 source [file normalize [file dirname [info script]]/io_lat.tcl]
+# qb_pt_neg <slack string>: 1 when a slack PrimeTime gives as text (a pin attribute, a report field) is negative: a
+# number whose sign is "-", also "-0.000000".  Why not "$s < 0" (R126 [M] rgr ml_rcb, one pin's noise margin stepped
+# around its bump): si_noise_slack_* is a 6-decimal string, so a violator of slack -3e-7 .. -5e-8 V read "-0.000000" =
+# -0.0, not < 0, while report_noise -all_violators listed it; +5e-8 read "0.000000" and was not listed.  The sign is the
+# violation.  Users: qb_pt_noise_pins (noise slack attributes), qb_pt_pulse_viol (report_min_pulse_width / min_period rows)
+proc qb_pt_neg {s} { return [expr {[string is double -strict $s] && [string index [string trim $s] 0] eq "-"}] }
 proc qb_pt_lat {dir corner} {
     lassign [qb_clk_arrival late] L n mn mx p10 p90
     # a setup-only session (ECO scenario, diagnostic) must not replace the value a sign-off session recorded for the chip top
@@ -582,7 +589,7 @@ proc qb_pt_pulse_viol {ty} {
             if {[regexp {^[ \t]+([a-z_]+)[ \t]*$} $l -> sec]} continue
             if {![regexp {\((?:MET|VIOLATED)} $l]} continue
             if {![regexp $row $l -> pin e - - s st]} { error "qb_pt_pulse_viol $ty: unparsed check row '$l'" }
-            if {$x eq "f" ? $s < 0 : $st eq "VIOLATED"} { lappend V($x) $sec:$pin$e }
+            if {$x eq "f" ? [qb_pt_neg $s] : $st eq "VIOLATED"} { lappend V($x) $sec:$pin$e }
         }
     }
     foreach c $V(f) { set in($c) 1 }
@@ -687,7 +694,7 @@ proc qb_pt_noise_pins {rp} {
             if {![string is double -strict $h]} { if {$ag} { set un($nm) 1 }; continue }
             incr n; if {$h > $w} { set w $h; set wp $nm }
             set s [lindex [get_attribute -quiet $p si_noise_slack_$r] 0]
-            if {[string is double -strict $s] && $s < 0} { incr viol }
+            if {[qb_pt_neg $s]} { incr viol }
         }
         lappend txt [format "%s %d of %d analysed, worst bump %.3f V at %s" $r $n [sizeof_collection $pins] $w $wp]
     }

@@ -128,7 +128,7 @@ blk_pnr() {
         else
             blk_unlabel "$s" || return 1
             if [ "$s" = floorplan ]; then blk_pins || return 1; fi
-            qb_icc2 "$d" "$s" || return 1
+            qb_icc2 "$d" "$s" && blk_icc2_chain "$s" || return 1
             if [ "$s" = init ]; then blk_inputs "$l" || return 1; fi
         fi
         [ "$s" = "$to" ] && break
@@ -255,7 +255,7 @@ blk_label() {   # prints the label of out/; fails when there is none
 blk_out() {   # blk_out <label> [outputs|fill]: out/ for <label> from that stage on, then <label> is the label of out/
     local l=$1 s=${2:-outputs} n=$d/out/label.new
     mkdir -p "$d/out" && rm -f "$d/out/label.txt" || return 1
-    if [ "$s" = outputs ]; then { echo "$l outputs" > "$n" && QB_ICC2_LABEL=$l qb_icc2 "$d" outputs && blk_out_md5 "$l"; } || return 1; fi
+    if [ "$s" = outputs ]; then { echo "$l outputs" > "$n" && QB_ICC2_LABEL=$l qb_icc2 "$d" outputs && blk_icc2_chain outputs && blk_out_md5 "$l"; } || return 1; fi
     { echo "$l fill" > "$n" && blk_portcheck && blk_fill_label "$l"; } || return 1
     echo "$l" > "$n.tmp" && mv -f "$n.tmp" "$d/out/label.txt" && rm -f "$n" && echo "BLK_LABEL $l is the label of out/"
 }
@@ -298,11 +298,16 @@ blk_done_order() {
 # The content chain of the sign-off files (R113; hunt round 14 on f9f2580: the freshness gates compared file times only,
 # which a run dir copied without its times does not keep): each consumer step records the md5 of the files it read and
 # of the files it wrote, as one summary.txt line "chain <step> <corner|-> label <label> <file>=<md5> ..." (files relative
-# to the run dir):  fill  out GDS -> dummy metal, filled GDS, dummy OD / PO, LVS / DRC GDS, fill DEF;  extract  netlist +
-# fill DEF -> SPEF of every corner;  pt <corner>  netlist + SPEF -> its report and log;  etm <corner>  netlist + SPEF ->
-# ETM .lib / .db / ref and its log (R119);  lvs  LVS / DRC GDS + LVS source -> lvs.rep, lvs.rep.ext, svdb/<top>.sp, ERC
-# summary (R121);  drc, ant  the GDS -> summary report;  abstract
-# (views, R114)  the DEF of the label of out/ -> abstract LEF.  The inputs'
+# to the run dir):  fill  out GDS -> dummy metal, filled GDS, dummy OD / PO, LVS / DRC GDS, fill DEF, the fill / OD-PO
+# deck copies and their edit records;  extract  netlist + fill DEF -> SPEF of every corner;  pt <corner>  netlist + SPEF ->
+# its report, log, exit record, parasitics log and clock latency file;  etm <corner>  netlist + SPEF -> ETM .lib / .db /
+# ref, its log (R119), exit record and parasitics log;  lvs  LVS / DRC GDS + LVS source (+ its input record) -> lvs.rep,
+# lvs.rep.ext, svdb/<top>.sp, ERC summary (R121);  drc, ant  the GDS -> summary report;  lvs / drc / ant also the run's
+# Calibre exit record, deck copy and its edit record;  abstract (views, R114)  the DEF of the label of out/ -> abstract
+# LEF;  icc2 <step | ECO label>  the ICC2 step's run script -> its log and exit record (blk_icc2_chain).  Every file a
+# verdict gate parses is in its step's record (R126; before, the exit records, parasitics logs, deck
+# copies, edit records and the clock latency file that pt_log / etm_log / clk_lat / lvs / drc / antenna / deck_* /
+# lvs_source_netlist read were in none, so a later edit of them passed md5_*).  The inputs'
 # md5 are taken before the step and must be the same after it.  blk_chain_check (views: the ETMs; signoff/verdict.py
 # md5_<step>) holds a record against the files as they are now.
 blk_md5() {   # blk_md5 <file> ...: "<file>=<md5> ..." of those files of the run dir; fails on a missing one
@@ -330,6 +335,18 @@ blk_chain_check() {
     for w; do f=${w%=*}; m=$([ -f "$d/$f" ] && md5sum < "$d/$f" | cut -c1-32); [ "${m:-none}" = "${w##*=}" ] || bad="$bad $f"; done
     [ -z "$bad" ] && [ $# -gt 0 ] && { echo "CHAIN $s $c PASS label $l: $# files = the md5 the step recorded"; return 0; }
     echo "CHAIN $s $c FAIL label / md5 changed since the step:${bad:- no file}"; return 1
+}
+# blk_icc2_chain <step> [<corner> <dir>]: the content record of an ICC2 step that passed (R126; before, the step logs the
+# verdict's icc2_log gate reads were in no record): "chain icc2 <corner> label <label> <dir>/<step>.run.tcl=<md5>
+# <dir>/<step>.log=<md5> <dir>/<step>.log.time=<md5>", <label> = the step's completion record (its last "icc2_done <step>
+# <label>" line, common/env.sh qb_icc2), input = the script the tool ran (qb_icc2 writes it before the tool).  <corner>
+# = the step (init .. route, outputs, extract, abstract in the run dir) or, for an ECO round, its label with <dir> its
+# round record out/eco/<label> (blk_eco copies the run script and log there)
+blk_icc2_chain() {
+    local s=$1 c=${2:-$1} w=${3:+$3/} l i
+    l=$(awk -v s="$s" '$1 == "icc2_done" && $2 == s { l = $3 } END { print l }' "$d/summary.txt" 2> /dev/null)
+    [ -n "$l" ] || { echo "BLK_FAIL chain icc2 $c: no 'icc2_done $s' line in summary.txt"; return 1; }
+    i=$(blk_md5 "$w$s.run.tcl") && blk_chain icc2 "$c" "$l" "$i" "$w$s.log" "$w$s.log.time"
 }
 blk_pending() {   # finishes the unfinished label of out/ (out/label.new), if there is one (an ECO label: its round applied)
     local l s
@@ -389,10 +406,12 @@ blk_fill_label() {
         || { cat "$o/odpo.log"; return 1; }
     cat "$o/odpo.log"
     ( . "$C/kl.sh"; kl_run "$C/fill_def.py" -rd gds="$o/fill/DM.gds" -rd design="$BLK_TOP" -rd out="$d/out/${BLK_TOP}_fill.def" ) || return 1
-    # (+ the chip window both decks read, R118; round-18 finding: die_window.sed was in no record)
-    blk_chain fill - "$l" "$i" calibre/die_window.sed calibre/fill/DM.gds "calibre/fill/${BLK_TOP}_fill.gds" calibre/odpo/DODPO.gds "calibre/odpo/${BLK_TOP}_fill.gds" "${t}_fill.def" || return 1
+    # (+ the chip window both decks read, R118; round-18 finding: die_window.sed was in no record; + R126 both deck copies
+    # and their edit records, which the verdict's deck_fill / deck_odpo gates read)
+    blk_chain fill - "$l" "$i" calibre/die_window.sed calibre/fill/DM.gds "calibre/fill/${BLK_TOP}_fill.gds" calibre/odpo/DODPO.gds "calibre/odpo/${BLK_TOP}_fill.gds" "${t}_fill.def" \
+        calibre/fill/deck.fill calibre/fill/deck_edits.txt calibre/odpo/deck.odpo calibre/odpo/deck_edits.txt || return 1
     i=$(blk_md5 "$t.v" "${t}_fill.def") || return 1
-    QB_ICC2_LABEL=$l qb_icc2 "$d" extract || return 1
+    QB_ICC2_LABEL=$l qb_icc2 "$d" extract && blk_icc2_chain extract || return 1
     for c in $cs; do s="$s ${t}_${c}_pt.spef.gz"; done
     blk_chain extract - "$l" "$i" $s || return 1
     grep '^extract' "$d/summary.txt" | tail -n 4
@@ -590,8 +609,8 @@ blk_eco() {
         # label $to (blk_out: outputs, portcheck, fill, extract; only then is $to the label of out/ and the round applied)
         # (the log with its .time: signoff/verdict.py icc2_log checks the ICC2 eco step of every ECO label of out/'s
         # chain from the round record, qb_icc2 -check, R111)
-        QB_ECO_FROM=$from QB_ECO_TO=$to qb_icc2 "$d" eco; r=$?; cp "$d/eco.log" "$d/eco.log.time" "$a/"
-        [ $r = 0 ] && blk_out "$to" && blk_eco_applied "$to" \
+        QB_ECO_FROM=$from QB_ECO_TO=$to qb_icc2 "$d" eco; r=$?; cp "$d/eco.run.tcl" "$d/eco.log" "$d/eco.log.time" "$a/"
+        [ $r = 0 ] && blk_icc2_chain eco "$to" "out/eco/$to" && blk_out "$to" && blk_eco_applied "$to" \
             || { echo "ECO round $k $(date +%F_%T) label $from: failed after the change list (label of out/: $(cat "$d/out/label.txt" 2> /dev/null || echo none), unfinished: $(cat "$d/out/label.new" 2> /dev/null || echo none))" | tee -a "$h"; return 1; }
     done
 }
@@ -599,7 +618,7 @@ blk_eco() {
 # antenna -> <run>/calibre.  All three run; the step fails on any cal.sh exit status (LVS not CORRECT, an LVS ERC result
 # or a NOT EXECUTED ERC check signoff/calibre/erc_allow.txt does not allow, any DRC / antenna result: signoff/calibre/cal.sh).
 blk_calibre() {
-    local o=$d/calibre C=$QBF/signoff/calibre g r=0 l i m q; g=$o/odpo/${BLK_TOP}_fill.gds
+    local o=$d/calibre C=$QBF/signoff/calibre g r=0 l i m q x; g=$o/odpo/${BLK_TOP}_fill.gds
     l=$(blk_label) || return 1
     # the filled GDS is the fill step's of the label of out/, from out/<top>.gds as it is now: the fill record (blk_chain_check
     # fill: out GDS + DEF -> the filled GDS ..., R115; before, file times: $g newer than out/<top>.gds)
@@ -608,7 +627,7 @@ blk_calibre() {
     # round-20 finding: the PG netlist was read unchecked)
     blk_out_check "$l" || return 1
     bash "$C/lvs_src.sh" "$d/out/${BLK_TOP}_pg.v" "$o/${BLK}_src.spi" > "$o/src.log" 2>&1; r=$?; tail -n 3 "$o/src.log"; [ $r = 0 ] || return 1
-    i=$(blk_md5 "calibre/odpo/${BLK_TOP}_fill.gds" "calibre/${BLK}_src.spi") || return 1
+    i=$(blk_md5 "calibre/odpo/${BLK_TOP}_fill.gds" "calibre/${BLK}_src.spi" "calibre/${BLK}_src.inputs.txt") || return 1
     # (R118; round-18 finding: a chain line was written over the reports of an earlier run when Calibre failed) the
     # reports of the earlier run go first (blk_cal_reports of the deck copies there), and a mode's chain line is written
     # only when its cal.sh passed
@@ -623,15 +642,17 @@ blk_calibre() {
         [ $q = 0 ] || { echo "BLK_FAIL calibre ${m#*:}: cal.sh exit status $q: no chain line"; r=1; continue; }
         # the content chain (blk_chain): LVS from the GDS + source (its report, extraction report, extracted layout
         # netlist svdb/<top>.sp and ERC summary, R121; round-20 finding: cal.sh check reads all four, the chain had the
-        # report only), DRC / antenna from the GDS (their summary report: the deck copy's DRC SUMMARY REPORT)
+        # report only), DRC / antenna from the GDS (their summary report: the deck copy's DRC SUMMARY REPORT); each with
+        # the run's exit record, deck copy and its edit record (R126: the lvs / drc / antenna and deck_* gates read them)
+        x="calibre/${m%:*}/cal_${m#*:}.time calibre/${m%:*}/deck.${m#*:} calibre/${m%:*}/deck_edits.txt"
         if [ "${m#*:}" = lvs ]; then
             q=$(blk_cal_reports lvs:lvs:ERC); q=${q#"$d/"}
-            [ -n "$q" ] && blk_chain lvs - "$l" "$i" calibre/lvs/lvs.rep calibre/lvs/lvs.rep.ext "calibre/lvs/svdb/$BLK_TOP.sp" "$q" \
+            [ -n "$q" ] && blk_chain lvs - "$l" "$i" calibre/lvs/lvs.rep calibre/lvs/lvs.rep.ext "calibre/lvs/svdb/$BLK_TOP.sp" "$q" $x \
                 || { echo "BLK_FAIL chain lvs: no ERC SUMMARY REPORT file in calibre/lvs/deck.lvs or a file missing"; r=1; }
             continue
         fi
         q=$(blk_cal_reports "$m:DRC"); q=${q#"$d/"}
-        [ -n "$q" ] && blk_chain "${m#*:}" - "$l" "${i%% *}" "$q" \
+        [ -n "$q" ] && blk_chain "${m#*:}" - "$l" "${i%% *}" "$q" $x \
             || { echo "BLK_FAIL chain ${m#*:}: no DRC SUMMARY REPORT file in the deck dir of calibre/${m%:*}/deck.${m#*:}"; r=1; }
     done
     return $r
@@ -655,13 +676,14 @@ blk_post() {
     ( blk_pt_env || exit 1
       cs=$(qb_corners) || exit 1; r=0
       for c in $cs; do   # every corner is reported before a failure stops the step (R67)
-          # (the content chain, blk_chain: netlist + SPEF of the corner -> its report and log, recorded only when the
+          # (the content chain, blk_chain: netlist + SPEF of the corner -> its report, log, exit record, parasitics log
+          # and clock latency file (R126: pt_log / clk_lat read them), recorded only when the
           # session passed; R115, round-16 hunt: a failed session got its chain line, over a report of an earlier
           # session it had not removed)
           rm -f "pt_blk_$c.txt" "pt_blk_$c.log" "pt_blk_$c.log.time"
           i=$(blk_md5 "out/$BLK_TOP.v" "out/${BLK_TOP}_${c}_pt.spef.gz") || { r=1; continue; }
           if QC_CORNER=$c qb_pt "pt_blk_$c.log" pt_shell -f "$BLK_PT"; then
-              cat "pt_blk_$c.txt"; blk_chain pt "$c" "$l" "$i" "pt_blk_$c.txt" "pt_blk_$c.log" || r=1
+              cat "pt_blk_$c.txt"; blk_chain pt "$c" "$l" "$i" "pt_blk_$c.txt" "pt_blk_$c.log" "pt_blk_$c.log.time" "pt_blk_${c}_parasitics.log" "out/clk_lat_$c.txt" || r=1
           else cat "pt_blk_$c.txt" 2> /dev/null; r=1; fi
       done
       [ $r = 0 ] || exit 1
@@ -670,14 +692,15 @@ blk_post() {
           # out/etm, so an older one passed): removed first, then each there and none older than the one before; their
           # content chain: netlist + SPEF of the corner -> .lib / .db / ref (blk_chain; views checks it), recorded only
           # when the session and these checks passed (R115); and (R119; round-19 finding: the extraction log, which the
-          # verdict's etm_log gate judges, was in no record) its log etm_<corner>.log
+          # verdict's etm_log gate judges, was in no record) its log etm_<corner>.log, and (R126) the exit record and
+          # parasitics log the same gate reads
           e=out/etm/${BLK_TOP}_$c; rm -f "$e.lib" "${e}_lib.db" "${e}_ref.txt"
           i=$(blk_md5 "out/$BLK_TOP.v" "out/${BLK_TOP}_${c}_pt.spef.gz") || { r=1; continue; }
           q=0; QC_CORNER=$c qb_pt -nosignoff "etm_$c.log" pt_shell -f "$QBF/signoff/etm/etm.tcl" || q=1
           ! blk_etm_warnings "etm_$c.log" | head -n 3 | grep . || { echo "ETM $c: table limit / port aggressor filter / driving cell / feedthrough warnings"; q=1; }
           [ -s "$e.lib" ] && [ -s "${e}_lib.db" ] && [ -s "${e}_ref.txt" ] && ! [ "${e}_lib.db" -ot "$e.lib" ] && ! [ "${e}_ref.txt" -ot "${e}_lib.db" ] \
               || { echo "ETM $c: $e.lib / _lib.db / _ref.txt missing, empty or out of order"; q=1; }
-          [ $q = 0 ] && blk_chain etm "$c" "$l" "$i" "$e.lib" "${e}_lib.db" "${e}_ref.txt" "etm_$c.log" || r=1
+          [ $q = 0 ] && blk_chain etm "$c" "$l" "$i" "$e.lib" "${e}_lib.db" "${e}_ref.txt" "etm_$c.log" "etm_$c.log.time" "etm_${c}_parasitics.log" || r=1
           echo "ETM $c $(grep -c 'RC-011' "etm_$c.log") RC-011 lines"
       done; exit $r )
 }
@@ -702,7 +725,7 @@ blk_views() {
     # the content chain of the abstract (blk_chain): out/ is the outputs of the label (blk_out_check), its DEF -> the LEF
     blk_out_check "$own" || return 1
     i=$(blk_md5 "out/$BLK_TOP.def.gz") || return 1
-    QB_ICC2_LABEL=$own QB_PY=$PY qb_icc2 "$d" abstract || return 1
+    QB_ICC2_LABEL=$own QB_PY=$PY qb_icc2 "$d" abstract && blk_icc2_chain abstract || return 1
     blk_chain abstract - "$own" "$i" "out/$BLK_TOP.lef" || return 1
     grep '^abstract' "$d/summary.txt" | tail -n 3
     # (R113; hunt round 14 on f9f2580: the ETMs of out/etm were scanned whatever layout they were of) each corner's ETMs
