@@ -55,7 +55,7 @@ not recorded as a knob) and abstract.tcl records it, which the
 verdict's abstract_label gate compares with out/label.txt.  The floorplan pin DEF is the run's own `<run>/pins.def`
 (QB_PIN_DEF, written by the block's blk_pre_pnr before each floorplan step; R99, was one file per host).
 Sign-off limits (R99): `common/limits.txt` is the one committed value of QC_UNC_SETUP / QC_UNC_HOLD / QC_IO_PCT /
-QC_MAX_TRAN / QC_MAX_TRAN_PCT / QC_CLK_TRAN_MAX / QB5_SOUTH_IN and the act chain's QC_ACT_HOLD_HUB / QB_ACT_LAUNCH (R107, both ends: `common/act_chain.tcl`) (`common/limits.tcl` qb_limit: DC / PT SDC, P&R SDC
+QC_MAX_TRAN / QC_MAX_TRAN_PCT / QC_CLK_TRAN_MAX / QB5_SOUTH_IN, rst_n's QB_RST_IN (R132: a clocked input of every block budget, no false path) and the act chain's QC_ACT_HOLD_HUB / QB_ACT_LAUNCH (R107, both ends: `common/act_chain.tcl`) (`common/limits.tcl` qb_limit: DC / PT SDC, P&R SDC
 (R103, common/block_sdc.tcl), IO budget, PT clock limit, ICC2 CTS, ICC2 setup uncertainty (R103, icc2/init.tcl qb_sdc)); an
 environment value overrides it for an experiment, PrimeTime logs the values in force (QB_PT_LIMITS) and the verdict's
 limits gate fails every corner where they differ from limits.txt.  DC's run.env is not read by the block PrimeTime

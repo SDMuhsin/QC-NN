@@ -47,6 +47,9 @@ set L [qb_pt_lat $dir $corner]
 set Le [lindex [qb_clk_arrival early] 0]
 set Tq [qb_lib_tcq $corner]
 source $::QB_BLK_IO_BUDGET
+# rst_n is a clocked input (R132; blocks/col/io_budget.tcl qb5_rst_exceptions): no timing exception of the SDC names it
+set _f [open $::env(QC_SDC)]; set _rx [qb5_rst_exceptions [read $_f]]; close $_f
+if {[llength $_rx]} { error "blk.tcl: [llength $_rx] timing exception(s) on rst_n in $::env(QC_SDC): [lindex $_rx 0]" }
 qb5_io_apply $per $L $Le $Tq
 proc qb_blk_has {} { expr {[llength [info procs qb_blk_hook]] > 0} }
 if {[qb_blk_has]} { qb_blk_hook setup } else { update_timing }

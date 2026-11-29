@@ -29,6 +29,9 @@ proc qb_sdc {} {
     if {[info exists P(IO_BUDGET)]} { uplevel #0 [list source $P(IO_BUDGET)] }
     if {![llength [info procs qb5_unc_hold]]} { error "qb_sdc: no qb5_unc_hold (block IO budget P(IO_BUDGET)) to check the SDC hold uncertainty $uh against" }
     if {$uh != [qb5_unc_hold]} { error "qb_sdc: SDC hold uncertainty $uh != io budget U_hold [qb5_unc_hold]" }
+    # rst_n is a clocked input (R132; blocks/col/io_budget.tcl qb5_rst_exceptions): no timing exception names it
+    set rx [qb5_rst_exceptions $t]
+    if {[llength $rx]} { error "qb_sdc: [llength $rx] timing exception(s) on rst_n in the DC SDC: [lindex $rx 0]" }
     # setup uncertainty of this SDC = the sign-off limit QC_UNC_SETUP (R103; before, ICC2 timed with whatever the frozen
     # DC SDC had and qb_preroute built on it, so a limit change after synthesis never reached P&R)
     set us [expr {[regexp -line {^set_clock_uncertainty -setup ([0-9.]+)} $t -> us] ? $us : "none"}]

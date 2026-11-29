@@ -60,8 +60,8 @@
 #   qb_pt_na <counts> <fh>    the sign-off counts "<key> N ..." with each check of ::QB_PT_NA_KEYS (min_pulse_width,
 #                             min_period, recovery, removal) that PrimeTime times nowhere as n/a, not 0 (R119; round-19
 #                             finding [M] rgr: "This design has no constraints of the specified types" for -min_period,
-#                             and a "min_period 0" that checked nothing; rgr has no async pin, rst_n is synchronous and a
-#                             false path, so recovery / removal had none either).  Not applicable = report_analysis_coverage
+#                             and a "min_period 0" that checked nothing; rgr has no async pin, so recovery / removal had
+#                             none either; rst_n was then a false path, a clocked input since R132).  Not applicable = report_analysis_coverage
 #                             has no row of that type or its Total is 0 (R121; round-20 finding: a Total > 0 with no check
 #                             met or violated, i.e. all untested, was n/a too), and report_constraint lists no violator;
 #                             untested checks count unless signoff/pt/untested_except.txt declares them, and
@@ -76,7 +76,7 @@
 #   qb_pt_coverage <fh>       coverage gates (R92): what the checks above do NOT time must be explained by the design.
 #                             "coverage ..." lines to fh and QB_PT_SIGNOFF counts (common/env.sh qb_pt fails on non-zero):
 #                             unconstrained_endpoints (check_timing), unclocked_inputs (qb_pt_unclocked_inputs: input
-#                             ports without a clock-relative input delay but the declared untimed ones, R109),
+#                             ports without a clock-relative input delay but the clock sources, R109; R132: rst_n too),
 #                             unclocked_register_pins (register clock pins no
 #                             clock reaches), loops (check_timing + loop-breaking disabled arcs), unexpected_disabled_arcs
 #                             (every disabled arc of report_disable_timing must be flag p / C on a cell with an input
@@ -321,9 +321,9 @@ proc qb_pt_check_count {check} {
     return [expr {$n ? $n : -1}]
 }
 # qb_pt_unclocked_inputs: {N text}, N = the input ports without a clock-relative input delay on every edge (min / max x
-# rise / fall: report_port -input_delay, a "--" field or no related clock) but the clock sources and the deliberate
-# untimed inputs ::QB_UNTIMED_INPUTS (common/constraints.sdc: rst_n, a false path), + every declared name that is no
-# input port; -1 when the report does not list every input port once (unparsed).  R109; hunt round 12: the coverage
+# rise / fall: report_port -input_delay, a "--" field or no related clock) but the clock sources (R132: no declared
+# untimed input; rst_n, before a false path ::QB_UNTIMED_INPUTS, is a clocked input of every block budget,
+# blocks/col/io_budget.tcl qb5_rst_check); -1 when the report does not list every input port once (unparsed).  R109; hunt round 12: the coverage
 # counted unconstrained endpoints only, so an input the IO budget missed started no timed path.  check_timing
 # no_input_delay is no such check: [M] tau14 PrimeTime on rgr rgf51c41ba ss, remove_input_delay x[0] -> "check_timing
 # succeeded" while report_port listed x[0] "--" and get_timing_paths -from x[0] found no path.
@@ -342,10 +342,8 @@ proc qb_pt_unclocked_inputs {} {
     set want [lsort [get_object_name $ins]]
     if {[lsort $seen] ne $want} { return [list -1 "unparsed: report_port -input_delay listed [llength $seen] of [llength $want] input ports"] }
     set ck [qb_pt_names [get_attribute -quiet [get_clocks -quiet *] sources]]
-    set dl [expr {[info exists ::QB_UNTIMED_INPUTS] ? $::QB_UNTIMED_INPUTS : {}}]
-    set u [lmap w $nd { if {$w in $ck || $w in $dl} continue; set w }]
-    lappend u {*}[lmap w $dl { if {$w in $want} continue; string cat "declared_not_an_input:" $w }]
-    return [list [llength $u] "without input delay [llength $nd] ([lrange $nd 0 4]), clock sources ($ck), declared untimed ($dl), unexplained ([lrange $u 0 4])"]
+    set u [lmap w $nd { if {$w in $ck} continue; set w }]
+    return [list [llength $u] "without input delay [llength $nd] ([lrange $nd 0 4]), clock sources ($ck), unexplained ([lrange $u 0 4])"]
 }
 proc qb_pt_coverage {{fh ""}} {
     set leaf [get_pins -quiet -hierarchical * -filter "is_hierarchical==false"]

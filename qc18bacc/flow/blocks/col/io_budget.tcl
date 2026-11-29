@@ -25,14 +25,17 @@
 #                passes that capture latency Lc and gets Lc - (Le + H - U_hold) (qb5_act_o_min_icc2).  (R78 [M]:
 #                -network_latency_included instead removed the capture latency from the act_o -max checks too: cts
 #                act -> act_o setup -0.64 ns on all 4608 bits.)
-#   act (west, 16 x 288)   max 0.55 P: the act source's launch + wire QB_ACT_LAUNCH (0.06 P; common/act_chain.tcl
+#   act (west, 16 x 288)   max 0.61 P: the act source's launch + wire QB_ACT_LAUNCH (0.12 P, R132; common/act_chain.tcl
 #                          qb_act_launch, = the act source's own output budget) + 7 upstream feedthroughs (7 x QB5_ACT_FT
 #                          0.07 P) = column 7
-#   act_o (east)           output 0.38 P - U = P - 0.55 P - 0.07 P - U: feedthrough act -> act_o <= QB5_ACT_FT 0.07 P per column
+#   act_o (east)           output 0.32 P - U = P - 0.61 P - 0.07 P - U: feedthrough act -> act_o <= QB5_ACT_FT 0.07 P per column
 #                          (U = setup uncertainty QC_UNC_SETUP 0.25 ns, counted once on the top-level flop -> flop path)
 #   north inputs           cd / ctl / t2 (codes, item controls, T2): 0.30 P
 #   south inputs           pf / pw / p_ld / w_ld (parameter loads), s_rd / w_r (stream reads), f_vld / f_src / f_sh /
 #                          w_vld / w_sh (PPU controls): QB5_SOUTH_IN (default 0.20 P, as the column / slice runs)
+#   rst_n                  QB_RST_IN (0.50 P; R132, PI decision): a clocked data input of every block budget (this one, the
+#                          regression block's, the act source's), released synchronously by one chip-level reset
+#                          synchroniser; -min the data inputs' Le + Tq (below); qb5_rst_check
 #   south outputs          f_y / f_b / w_y / w_b / *_vld_o (lane results), b2 / b2_vld: 0.25 P
 #   min (hold) input delay Tq on every input (R77; was 0.05 P, which grew with the period: 0.325 ns at the 6.5 ns sign-off
 #                          vs 0.25 in P&R): the earliest an input can change after its launching clock edge is the
@@ -67,10 +70,10 @@
 #                          set_driving_cell replace each other per edge (R71 [M] PrimeTime: set_input_transition -rise
 #                          -max on act[8] left only the fall / min BUFFD4 entries), and the upstream cell's delay into
 #                          this act net is part of the upstream column's act -> act_o path (port to port, timed with this
-#                          net as its load), which the 0.55 P act input delay already counts, so the driving cell counted
+#                          net as its load), which the act input -max (qb_act_in_max) already counts, so the driving cell counted
 #                          it twice.  R71 [M] r68 ss: act_o[8] 0.218 / 0.141 ns rise / fall vs 0.034 / 0.024 from the
 #                          bare BUFFD4 at act[8].
-# (QC_UNC_SETUP / QC_UNC_HOLD / QB5_SOUTH_IN: common/limits.txt through qb_limit, R99; the act chain's QC_ACT_HOLD_HUB /
+# (QC_UNC_SETUP / QC_UNC_HOLD / QB5_SOUTH_IN / QB_RST_IN: common/limits.txt through qb_limit, R99; the act chain's QC_ACT_HOLD_HUB /
 # QB_ACT_LAUNCH through common/act_chain.tcl, R107)
 source [file join [file dirname [file normalize [info script]]] .. .. common act_chain.tcl]
 set ::QB5_FT {BUFFD4 Z}
@@ -84,12 +87,14 @@ proc qb5_budget {} {
     # opt-in: a block that reuses these procs sets its own class table ::QB5_BUDGET before sourcing (blocks/rgr/io_budget.tcl)
     if {[info exists ::QB5_BUDGET]} { return $::QB5_BUDGET }
     set si [qb_limit QB5_SOUTH_IN]
+    set ri [qb_limit QB_RST_IN]
     set ai [expr {[qb_act_launch] + $::QB5_ACT_UPSTREAM * $::QB5_ACT_FT}]
     set ao [expr {1.0 - $ai - $::QB5_ACT_FT}]
     return [subst -nocommands {
         in  {act[*]}                                   $ai
         in  {cd[*] ctl[*] t2[*]}                       0.30
         in  {pf[*] pw[*] p_ld w_ld s_rd[*] w_r[*] f_vld f_src f_sh w_vld w_sh} $si
+        in  {rst_n}                                    $ri
         out {act_o[*]}                                 $ao
         out {f_y[*] f_b[*] w_y[*] w_b[*] f_vld_o w_vld_o b2[*] b2_vld} 0.25
     }]
@@ -116,6 +121,29 @@ proc qb5_act_o_min {Le {Lc 0.0}} { expr {$Lc + [qb_act_out_min $Le]} }
 # (pats: the act driver's output class, act_o[*] of a column, act[*] of the act source blocks/act/io_budget.tcl)
 proc qb5_act_o_min_line {Le {Lc 0.0} {pats {act_o[*]}}} {
     format "set_output_delay -min %.4f -clock qb_clk \[get_ports {%s}\]" [qb5_act_o_min $Le $Lc] $pats
+}
+# rst_n (R132, PI decision; header): every block budget has the input class {rst_n}, -max QB_RST_IN x P + the input -max
+# shift, -min the data inputs' one (qb5_hold_min; the act DC's own lines: 0.05 P + L, blocks/act/io_budget.tcl).
+#   qb5_rst_exceptions <sdc text>   the lines of a timing exception (set_false_path, set_multicycle_path, set_max_delay,
+#                  set_min_delay, set_disable_timing) that name rst_n; ICC2 (icc2/init.tcl qb_sdc: the DC SDC) and PrimeTime
+#                  (signoff/pt/blk.tcl: its QC_SDC) fail on any (before R132 constraints.sdc false-pathed rst_n)
+#   qb5_rst_check <lines> <max> <min>   error unless the SDC <lines> of a budget have no such exception and exactly one
+#                  -max and one -min set_input_delay on rst_n, of these values (to the lines' 0.1 ps); returns a record
+proc qb5_rst_exceptions {text} {
+    regexp -all -inline -line {^\s*set_(?:false_path|multicycle_path|max_delay|min_delay|disable_timing)\M.*\mrst_n\M.*$} $text
+}
+proc qb5_rst_check {lines mx mn} {
+    set x [qb5_rst_exceptions $lines]
+    if {[llength $x]} { error "qb5_rst_check: [llength $x] timing exception(s) on rst_n: [lindex $x 0]" }
+    set got {}
+    foreach m {max min} w [list $mx $mn] {
+        set v [regexp -all -inline -line [format {^set_input_delay -%s (\S+) -clock qb_clk \[get_ports \{rst_n\}\]$} $m] $lines]
+        if {[llength $v] != 2} { error "qb5_rst_check: [expr {[llength $v] / 2}] 'set_input_delay -$m ... rst_n' lines (want 1)" }
+        set v [lindex $v 1]
+        if {![string is double -strict $v] || abs($v - $w) > 5.1e-5} { error "qb5_rst_check: rst_n set_input_delay -$m $v != [format %.4f $w] (QB_RST_IN [qb_limit QB_RST_IN] P)" }
+        lappend got $v
+    }
+    return "rst_n -max [lindex $got 0] -min [lindex $got 1] (QB_RST_IN [qb_limit QB_RST_IN] P)"
 }
 # qb5_has <d> <pats>: 1 when the budget has the class <d> (in / out) <pats>
 proc qb5_has {d pats} {
@@ -152,6 +180,8 @@ proc qb5_io_lines {per Ll Le Tq} {
     # the act source (act[*] an output class, blocks/act/io_budget.tcl): its end of the contract, -max shifted by -Le as
     # every output here, its clock edge E = Le
     if {[qb5_has out {act[*]}]} { qb_act_chain_check src [join $out "\n"] $per [expr {-$Le}] $Le }
+    # rst_n, every block (R132)
+    qb5_rst_check [join $out "\n"] [expr {[qb_limit QB_RST_IN] * $per + $Ll}] $inmin
     return [join $out "\n"]
 }
 proc qb5_io_apply {per Ll Le Tq} { foreach l [split [qb5_io_lines $per $Ll $Le $Tq] "\n"] { uplevel #0 $l } }

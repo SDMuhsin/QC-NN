@@ -11,8 +11,9 @@
 # PT wcl hold difference of r84 item 3).
 #   qb_io_reg_clock_pins   clock pins of the IO-path registers: non-clock-gating registers with a TIMED path from a
 #                          non-clock input port or to an output port (timing paths, not structural fanout: R92 [M] the
-#                          all_fanout / all_fanin set also held the 80 registers reached from rst_n only, a false path,
-#                          9,369 against ICC2's 9,289 io pair regs; the same commands in ICC2 without rst_n give 9,289)
+#                          all_fanout / all_fanin set also held the 80 registers reached from rst_n only, then a false path,
+#                          9,369 against ICC2's 9,289 io pair regs; the same commands in ICC2 without rst_n give 9,289;
+#                          since R132 rst_n is a clocked input, its registers are IO-path registers in both tools)
 #   qb_clk_arrival late|early  "<p50> <n> <min> <max> <p10> <p90>" of max_rise_arrival / min_rise_arrival over
 #                          qb_io_reg_clock_pins of the current PrimeTime corner; error if no pin has a value
 proc qb_io_reg_clock_pins {} {

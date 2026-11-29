@@ -22,7 +22,8 @@ max_transition, each port's netlist capacitance).  Exit 1 on any of:
   arcs       (R111; hunt round 13 on 1940fd4: an input that lost its setup / hold arc, or an output without a clock -> out
              arc, passed) every input that is not a clock pin (clock : true) has a setup_* and a hold_* arc related to a
              clock pin, every output a rising_edge / falling_edge arc related to a clock pin, a max and a min one
-             (min_delay_flag), unless signoff/etm/arc_except.txt declares it, with its reason: untimed inputs (rst_n),
+             (min_delay_flag), unless signoff/etm/arc_except.txt declares it, with its reason: untimed inputs (none since R132:
+             rst_n, before a false path, is a clocked input),
              feedthrough outputs (the column's act_o[b], whose required arcs are then the max and min combinational arcs
              from its declared input act[b]).  [M] rgr rg5cf6581a ss:
              100 data inputs setup + hold, 18 outputs clock -> out (max + min), rst_n untimed; column r100 ss: 6957 data inputs, 787
