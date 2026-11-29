@@ -9,8 +9,8 @@ ICC2 step logs = common/env.sh qb_icc2 -check, Calibre results = signoff/calibre
 signoff/etm/etmcheck.py.
 The block's committed flow knob defaults (-k: its BLK_KNOBS line of run.sh knobs in an empty environment, common/env.sh
 qb_committed_knobs) are what the Calibre deck edits / add-ons must be; -b names the block (its LVS source calibre/<blk>_src.spi).
-Opt-in gates (OPT_IN: the column's act feedthrough gates) are checked when the block declares them (-g, its run.sh
-BLK_GATES) and also whenever the run has their evidence, so a block that has them cannot pass without them.
+Opt-in gates (OPT_IN: the column's act feedthrough gates, the act source's act_contract) are checked when the block
+declares them (-g, its run.sh BLK_GATES) and also whenever the run has their evidence, so a block that has them cannot pass without them.
 usage: verdict.py <run dir> <top> <flow dir> -b <blk> -k <committed BLK_KNOBS line> [-g <gate,...>] <corner> ..."""
 import hashlib, os, re, subprocess, sys
 run, top, flow = sys.argv[1:4]; corners = sys.argv[4:]; opt = {}
@@ -18,7 +18,7 @@ while corners[:1] in (['-b'], ['-k'], ['-g']) and len(corners) > 1: opt[corners[
 if '-b' not in opt or not opt.get('-k', '').startswith('BLK_KNOBS %s knobs ' % opt['-b']):
     sys.exit('usage: verdict.py <run dir> <top> <flow dir> -b <blk> -k <BLK_KNOBS <blk> knobs ... line> [-g <gate,...>] <corner> ...')
 blk = opt['-b']; KNOBS = dict(w.split('=', 1) for w in opt['-k'].split()[6:])
-OPT_IN = ('act_noise', 'abstract_abutment')
+OPT_IN = ('act_noise', 'abstract_abutment', 'act_contract')
 optin = set(opt.get('-g', '').split(',')) - {''}
 if optin - set(OPT_IN): sys.exit('verdict.py: unknown opt-in gate(s) %s (known: %s)' % (sorted(optin - set(OPT_IN)), ' '.join(OPT_IN)))
 gates = []
@@ -72,11 +72,13 @@ def fresh(name, corner, chain):   # every file exists and none is older than the
 # (noise is judged on the block's noise state: noise_undriven_ports / noise_undriven_pins = port-driven nets / driver pins
 # without a holding model in it; tie_noise / tie_noise_unanalysed = the tie cells' load pins in their constant's region,
 # detailed analysis (R125, signoff/pt/common.tcl qb_pt_tie_noise); opt-in act_noise = the column's act load pins on the
-# QB5_FT driver, signoff/pt/col_blk.tcl; their summary line as evidence)
+# QB5_FT driver, signoff/pt/col_blk.tcl; opt-in act_contract = the act source's act[b] against column 0's act-input record,
+# driver and transitions, signoff/pt/act_blk.tcl; their summary line as evidence)
 PT = ('setup hold recovery removal max_transition max_capacitance clock_max_transition min_pulse_width min_period '
       'unannotated_pin_to_pin unconstrained_endpoints unclocked_inputs unclocked_register_pins loops unexpected_disabled_arcs floating_nets '
       'noise noise_undriven_ports noise_undriven_pins tie_noise tie_noise_unanalysed').split()
-PT_OPT = ('act_noise', 'act_noise_unanalysed')   # (opt-in act_noise: gated when declared or logged)
+PT_OPT = {'act_noise': ('act_noise', 'act_noise_unanalysed'), 'act_contract': ('act_driver', 'act_transition')}   # opt-in gate:
+# its counts, gated when the gate is declared or any of them is logged
 # sign-off limits (R99): the committed values, common/limits.txt (of the flow under test), against the session's
 # QB_PT_LIMITS line (signoff/pt/blk.tcl: the values in force); an environment override of any of them fails
 def num(x):   # a number, or the text itself (which then differs from any committed value)
@@ -110,7 +112,7 @@ for c in corners:
     # (common/env.sh qb_pt_na_keys, the same pattern)
     na = dict((m.group(1), m.group(0)[len('QB_PT_NA %s ' % m.group(1)):]) for m in
               (re.match(r'^QB_PT_NA (\S+) report_analysis_coverage: (?:no \1 check|\1 total 0 )(?:.*)$', l) for l in text(log).splitlines()) if m)
-    for k in PT + [k for k in PT_OPT if 'act_noise' in optin or 'act_noise' in v]:
+    for k in PT + [k for g, ks in PT_OPT.items() if g in optin or set(ks) & set(v) for k in ks]:
         if v.get(k) == ['n/a']:
             gate(k, c, k in na, 'n/a (not applicable): %s' % na[k] if k in na else 'n/a without a QB_PT_NA %s line of a type with no check (no coverage row / Total 0) in %s' % (k, log))
             continue
@@ -118,7 +120,7 @@ for c in corners:
              'violators %s%s' % (' '.join(v[k]), '; ' + last(text(txt), k + ' ') if last(text(txt), k + ' ') else '') if k in v else 'no QB_PT_SIGNOFF %s count in %s' % (k, log))
     # (R107; hunt round 11 on d1978e1: a QB_PT_SIGNOFF count of a new key, e.g. from a block hook, was never gated) every
     # key the session logged is a known one, until a new one is added to PT / PT_OPT deliberately
-    unk = sorted(set(v) - set(PT) - set(PT_OPT))
+    unk = sorted(set(v) - set(PT) - {k for ks in PT_OPT.values() for k in ks})
     gate('pt_signoff_keys', c, not unk if v else None, ('QB_PT_SIGNOFF keys not gated here: ' + ', '.join('%s %s' % (k, ' '.join(v[k])) for k in unk))
          if unk else '%d keys, all gated' % len(v) if v else 'no QB_PT_SIGNOFF line in ' + log)
     # the chip top's clock latency (signoff/pt/common.tcl qb_pt_lat): out/clk_lat_<c>.txt holds the "p50 min max" this

@@ -105,11 +105,12 @@ read_verilog -top $P(TOP) $P(NETLIST)
 link_block
 qb_flatten
 qb_timer
-# feedthrough buffers (P(FEEDTHRU): output ports each driven by one netlist buffer from an input port, e.g. the column's
-# act -> act_o, which the abutted chip relies on to re-buffer act).  R68 (PI decision): every one sized to the one lib cell
+# fixed port drivers (P(FEEDTHRU): output ports each driven by one netlist buffer, the column's act -> act_o feedthroughs,
+# which the abutted chip relies on to re-buffer act, and the act source's act[b] port buffers, synth/act_dc_hook.tcl R128).
+# R68 (PI decision): every one sized to the one lib cell
 # P(FEEDTHRU_CELL) and dont_touch, and its net to the port dont_touch (no re-buffering), so the port's driver is exactly
-# that cell in every abutted copy, i.e. the driving cell the block's own SDC gives the matching input port (column:
-# blocks/col/io_budget.tcl QB5_FT), and optimisation can neither remove (R59: place_opt removed all 4608 free buffers,
+# that cell in every abutted copy, i.e. the act driving cell the column's SDC gives its act input port (blocks/col/
+# io_budget.tcl QB5_FT; the act source: column 0's act-input contract, common/act_chain.tcl), and optimisation can neither remove (R59: place_opt removed all 4608 free buffers,
 # netlist assign act_o = act, LVS merged the ports) nor resize it (R67: ICC2 resized size_only drivers after the
 # driving-cell model read them; PrimeTime then needed 4 setup ECO rounds).
 if {[info exists P(FEEDTHRU)]} {

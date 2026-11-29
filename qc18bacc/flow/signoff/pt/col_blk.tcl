@@ -2,7 +2,8 @@
 # signoff/pt/blk.tcl with the column's hooks.  IO budget blocks/col/io_budget.tcl.  Column classes: act -> reg, act ->
 # act_o (feedthrough), north in -> reg, south in -> reg, reg -> south out, hold act -> act_o, the feedthrough delay; act
 # feedthrough setup (dont_touch QB5_FT cells, act_o load, act input transition fixed point); noise on the act noise state
-# (qb5_act_noise_driver) with the act load pins as their own line and gate (act_noise).
+# (qb5_act_noise_driver) with the act load pins as their own line and gate (act_noise); the act-input record
+# out/act_in_<corner>.txt (head; common/act_chain.tcl), column 0's act[b] assumptions the act source is held to.
 set ::QB_BLK_IO_BUDGET [file normalize $::env(QC_FLOW)/../../qc18bacc/flow/blocks/col/io_budget.tcl]
 # the block's noise-only analysis state (R92, PI decision): "<command>" enters it, "<command> off" returns to the timing
 # state set up by the setup hook; the sign-off enters it last (blk.tcl), the ECO around its noise passes (signoff/pt/drv_eco.tcl)
@@ -27,14 +28,31 @@ proc qb_blk_hook {stage args} {
             # ICC2 init (the DMSA ECO neither resizes nor re-buffers them)
             set_dont_touch [qb5_ft_cells] true
             set_dont_touch [get_nets -of_objects [get_ports {act_o[*]}]] true
-            # act_o load = this block's own act[b] net (next column's act pin), per bit, on the routed SPEF
-            qb5_io_load act_o [qb5_io_caps act {apply {p {get_attribute [get_nets -of_objects $p] total_capacitance_max}}}]
+            # act_o load = this block's own act[b] net (next column's act pin), per bit, on the routed SPEF (kept for the
+            # act-input record, head)
+            set ::QB5_ACT_CAPS [qb5_io_caps act {apply {p {get_attribute [get_nets -of_objects $p] total_capacitance_max}}}]
+            qb5_io_load act_o $::QB5_ACT_CAPS
             update_timing
             # act[b] input transition = own act_o[b] transition, iterated to a fixed point (io_budget.tcl qb5_io_tran_fix, R71)
             set ::QB5_TRAN_RES [qb5_io_tran_fix act act_o]
         }
         tcq { return [format " act_min_input_delay_ns %.4f (Le + QC_ACT_HOLD_HUB)" [qb_act_earliest $::Le]] }
-        head { puts [lindex $args 0] [format "act_input_transition own act_o transition per bit, fixed-point residual %.5f ns" $::QB5_TRAN_RES] }
+        head {
+            puts [lindex $args 0] [format "act_input_transition own act_o transition per bit, fixed-point residual %.5f ns" $::QB5_TRAN_RES]
+            # the act-input record of this corner (common/act_chain.tcl; the act source's load and gates): the act[b] load
+            # and input transitions of the final timing state, the act driver model QB5_FT; common/block.sh BLK_PT_OUT
+            # puts it in the post step's content chain
+            set f $::dir/out/act_in_$::corner.txt
+            set st [dict create run [file normalize $::dir] commit [qb_act_in_commit] step post corner $::corner \
+                label [string trim [read [set lf [open $::dir/out/label.txt]]]][close $lf]]
+            set bits {}
+            foreach {b c} $::QB5_ACT_CAPS {
+                lappend bits $b [concat $c [lmap k {input_transition_rise_max input_transition_fall_max input_transition_rise_min input_transition_fall_min} {
+                    get_attribute [get_ports "act\[$b\]"] $k }]]
+            }
+            set o [open $f w]; puts $o [qb_act_in_text $st $::QB5_FT $bits]; close $o
+            puts [lindex $args 0] "act_input_record $f [dict get $st commit] label [dict get $st label] bits [expr {[llength $bits] / 2}] driver [join $::QB5_FT /]"
+        }
         max {
             set regs [lindex $args 0]
             return [list \

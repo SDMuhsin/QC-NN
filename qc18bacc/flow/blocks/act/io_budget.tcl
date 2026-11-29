@@ -1,7 +1,7 @@
 # IO budget of the act-supply hard block qb_act2_blk (results/r7c.md), fractions of the period P, relative to the
 # clock at the top-level flops; after CTS shifted by the block insertion delay L (inputs + L, outputs - L), as
-# blocks/col/io_budget.tcl for the column block.  Used by the act DC (synth/act_dc_hook.tcl; the OpenROAD-era act P&R that
-# read it too was removed, flow/README.md).  Knobs QB7_DIN / QB7_CIN (environment; declared below, so DC records them in
+# blocks/col/io_budget.tcl for the column block.  Used by the act DC (synth/act_dc_hook.tcl, qb7_io_apply) and by the act
+# P&R / sign-off (blocks/act: qb5_io_apply on the same fractions, below).  Knobs QB7_DIN / QB7_CIN (environment; declared below, so DC records them in
 # run.env: flow/tsmc65/common/knobs.tcl).
 #   data in   s_q (S read, 2 048 b) / m_q (map read, 512 b): S / map macro clk->Q + top rotator / mux + wire; the block
 #             only registers them (sdq / rdq): max QB7_DIN (default 0.70 P), min 0.05 P
@@ -42,3 +42,54 @@ proc qb7_io_lines {per {L 0.0}} {
     return [join $out "\n"]
 }
 proc qb7_io_apply {per {L 0.0}} { foreach l [split [qb7_io_lines $per $L] "\n"] { uplevel #0 $l } }
+# P&R and sign-off (ICC2 / PrimeTime of blocks/act, the shared block driver): the column's budget procs (blocks/col/
+# io_budget.tcl qb5_io_apply, as the regression block) on this block's class table, the -max fractions of qb7_budget.
+# Their frame: inputs -max + Ll, outputs -max - Le; act out = the act chain driver (qb5_act_drv: -max - U, -min
+# qb_act_out_min Le, contract-checked as the source end, qb_act_chain_check src); every other output -min -Ll, every other
+# input -min Le + Tq x early derate (qb5_hold_min, the column's period-independent bound, R77; the DC lines above keep
+# their 0.05 P).
+set ::QB5_BUDGET [concat {*}[lmap {d pats mx mn subu} [qb7_budget] { list $d $pats $mx }]]
+source [file join [file dirname [file normalize [info script]]] .. col io_budget.tcl]
+# Column 0's act-input record (common/act_chain.tcl qb_act_in_*): act[b] drives column 0's act[b], so its load in P&R
+# (icc2.cfg P(IO_LOAD)) and sign-off (signoff/pt/act_blk.tcl) is column 0's own act[b] net, and the sign-off holds act[b]
+# to the driver and transitions column 0 assumed.  One producer: the column run ACT_COLRUN (blocks/act/act.env; run.sh
+# exports it), its post step's out/act_in_<corner>.txt.  qb7_col_in <corner> returns the record (qb_act_in_parse) once it
+# is fresh, error otherwise:
+#   chain   the column's post record of the corner holds for its label of out/ (common/block.sh blk_chain_check pt: the
+#           file is what that session wrote, unchanged since, with every other file of the session)
+#   stamp   run = ACT_COLRUN, step post, corner, label = the column's label of out/, commit = a commit and the one of the
+#           flow the column's post step ran (its summary.txt BLK_KNOBS <blk> post line names the flow; common/deploy.sh
+#           VERSION of that snapshot)
+# and logs one QB7_COL_IN line (file md5 + stamp).
+set ::QB7_FLOW [file normalize [file join [file dirname [file normalize [info script]]] .. ..]]
+proc qb7_col_in {c} {
+    if {![info exists ::env(ACT_COLRUN)]} { error "qb7_col_in: ACT_COLRUN (the column run, blocks/act/act.env) not set" }
+    set r [file normalize $::env(ACT_COLRUN)]; set f $r/out/act_in_$c.txt
+    foreach {v p} [list t $f l $r/out/label.txt s $r/summary.txt] {
+        if {[catch {open $p} h]} { error "qb7_col_in: no $p (the column run's post step writes it)" }
+        set $v [read $h]; close $h
+    }
+    set l [string trim $l]
+    if {[catch {exec bash -c {. "$0/common/block.sh" && d=$1 && blk_chain_check pt "$2" "$3"} $::QB7_FLOW $r $c $l} e]} {
+        error "qb7_col_in $c: the column's post record does not hold: $e"
+    }
+    set rec [qb_act_in_parse $t]
+    set ks [lmap x [regexp -all -inline -line {^BLK_KNOBS \S+ post \S+ flow (\S+)} $s] { set x }]
+    set vc [expr {[llength $ks] ? [qb_act_in_commit [file join [lindex $ks end] .. ..]] : "none"}]
+    set want [dict create run $r commit $vc step post label $l corner $c]
+    dict for {k w} $want {
+        set g [dict get $rec stamp $k]
+        if {$g ne $w || ($k eq "commit" && ![regexp {^[0-9a-f]{40}$} $g])} {
+            error "qb7_col_in $c: $f stamp $k '$g', want '$w' (the column run's [expr {$k eq "commit" ? "flow snapshot commit of its post step" : $k}])"
+        }
+    }
+    puts "QB7_COL_IN $c $f md5 [lindex [exec md5sum $f] 0] run $r commit $vc label $l bits [expr {[llength [dict get $rec bits]] / 2}] driver [join [dict get $rec driver] /]"
+    return $rec
+}
+# qb7_caps <record>: {<b> <cap> ...} (qb5_io_load act); qb7_col_caps_icc2: those of the current scenario func_<c>
+# (flow/icc2/init.tcl), ICC2's P(IO_LOAD) measure (called with a capacitance prefix it does not need)
+proc qb7_caps {rec} { concat {*}[lmap {b v} [dict get $rec bits] { list $b [lindex $v 0] }] }
+proc qb7_col_caps_icc2 {capof} {
+    if {![regexp {^func_(.+)$} [get_object_name [current_scenario]] -> c]} { error "qb7_col_caps_icc2: scenario [get_object_name [current_scenario]] is not func_<corner>" }
+    qb7_caps [qb7_col_in $c]
+}

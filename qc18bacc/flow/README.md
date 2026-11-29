@@ -1,8 +1,9 @@
 # qc18bacc implementation flow
 
 Stage-organized implementation flow of the qc18bacc chip on TSMC 65 nm: DC synthesis, IC Compiler II P&R through the
-shared hard-block driver `common/block.sh`, PrimeTime, Calibre.  Blocks on the driver: the column `blocks/col` and the
-regression block `blocks/rgr`; the act / hub / top blocks are to be ported onto it (see "Removed OpenROAD-era flow").
+shared hard-block driver `common/block.sh`, PrimeTime, Calibre.  Blocks on the driver: the column `blocks/col`, the
+act-supply block `blocks/act` and the regression block `blocks/rgr`; the hub / top blocks are to be ported onto it (see
+"Removed OpenROAD-era flow").
 
 ## Layout
 
@@ -13,7 +14,7 @@ regression block `blocks/rgr`; the act / hub / top blocks are to be ported onto 
 | `floorplan/` | `pg_grid.tcl` (chip PG strap grid), `abstract_pins.py` / `edge_pins.py` (floorplan pin DEF / pin-only abstract) |
 | `icc2/` | IC Compiler II steps (R54): `common.tcl` (kit + block config, `qb_open` / `qb_done` / `qb_qor`), `libs.tcl` (std-cell NDM, icc2_lm_shell), `init.tcl` (design library, TLU+, netlist, MCMM, SDC), `floorplan.tcl`, `place.tcl`, `cts.tcl`, `route.tcl` (`qb_route_setup` / `qb_fillers` / `qb_route_close` in common.tcl), `eco.tcl` (R56: sources the PrimeTime change list, legalise, route_eco, refill), `outputs.tcl` (label `QB_ICC2_LABEL`), `extract.tcl` (R68: Calibre fill read back as DEF FILLS, fill-aware SPEF per sign-off corner), `abstract.tcl` (abstract LEF + port antenna data + abutment check for the top); block facts in `blocks/<b>/icc2.cfg` |
 | `signoff/` | `pt/` PrimeTime (block sign-off `blk.tcl`, DMSA ECO `drv_eco.tcl`); `etm/` ETMs (`etm.tcl`, `etmcheck.py`; `warn_allow.txt`: the extract_model warning IDs an ETM log may have, each with its reason, R127; `arc_except.txt`: the pins that need not have the setup / hold or clock -> out arcs of their direction, each with its reason, R111); `calibre/` fill, LVS source (`v2lvs_allow.txt`: the v2lvs warnings that may pass, R109), Calibre DRC / LVS (+ its ERC; `erc_allow.txt`: the ERC checks that may be NOT EXECUTED) / antenna (`drc_allow.txt`: the DRC / antenna rule checks that must be the NOT EXECUTED ones; `rulechecks.txt`: the executed rule checks of each DRC / antenna deck configuration, R127; every deck sed file states its results as `#@expect` / `#@absent` lines, cal.sh cal_deck, R109; R111: deck edits are `-f <sed file>` pairs only, an LVS add-on QB36_LVS_EXTRA has its own `#@expect` lines); `portcheck.py`; `verdict.sh` the machine verdict of a block run |
-| `blocks/<b>/` | per block on the driver: `<b>.env` (parameters), `icc2.cfg` (ICC2 block config), `io_budget.tcl`, `run.sh` (steps); `blocks/act/io_budget.tcl` is the act DC's IO budget (synth/run.sh act) |
+| `blocks/<b>/` | per block on the driver: `<b>.env` (parameters), `icc2.cfg` (ICC2 block config), `io_budget.tcl`, `run.sh` (steps); `blocks/act/io_budget.tcl` is also the act DC's IO budget (synth/run.sh act) |
 
 Every block is run from a host-local copy of the repository on the build server
 (`QC_BUILD` default `/tmp/$USER/qc18bacc/build`, tools in `QC_TOOLS` default `/tmp/$USER/tools`, kit paths in the
@@ -128,6 +129,45 @@ are the port gate (signoff/portcheck.py; R122: re-run by the verdict, gate portc
 synthesis tag), the ECO change-list gates (icc2/common.tcl qb_eco_names) and LVS against the
 P&R netlist.  Also out of scope (paper-only): fabrication, IR drop / EM sign-off (no licence; a labelled PG estimate only).
 
+## Act-supply block qb_act2_blk (`blocks/act`)
+
+The column's chain (`run.sh pnr eco calibre post views signoff <tag>`, run dir `$QC_BUILD/icc2/act/<tag>`) on the act
+DC netlist `$B/syn/r128_act` (`synth/run.sh act`; its act[b] port buffers: below), period 6.5 ns (P&R = sign-off, as the column), die 1300 x 1970 um
+(`act.env`: every number with its source).  IO budget `blocks/act/io_budget.tcl`: the act DC's class table (qb7_*),
+applied in P&R / PrimeTime through the column's budget procs (`::QB5_BUDGET`); act[*] is an output class there, the
+source end of the act chain (`blocks/col/io_budget.tcl` qb5_act_drv / qb5_has: -max - U, -min qb_act_out_min Le,
+`common/act_chain.tcl` qb_act_chain_check src).  Pins (`floorplan/edge_pins.py` opt-in abutment `<ref.lef> act <dy>`):
+act[b] on the east edge facing column 0's act[b] of the column's reference abstract (COL_REFLEF), die tops aligned (y -
+1140), every other port on the west edge.  PrimeTime `signoff/pt/act_blk.tcl`; opt-in verdict gate act_contract.
+
+Column 0's act-input contract.  act[b] drives column 0's act[b], and the column's sign-off assumed (per corner, per bit):
+act[b] driven by its act driver model QB5_FT (BUFFD4/Z: its noise state, qb5_act_noise_driver), act[b] input transitions =
+its own act_o[b] fixed point (qb5_io_tran_fix), act_o[b] load = its own act[b] net.  One producer: the column's post
+step writes these per corner as its act-input record `out/act_in_<corner>.txt` (`signoff/pt/col_blk.tcl` head; format
+and stamp run / commit / step / label / corner: `common/act_chain.tcl` qb_act_in_*), in its PrimeTime content chain
+(`BLK_PT_OUT`, `common/block.sh` blk_post).  The act block names that column run (`act.env` ACT_COLRUN), records the
+files at init (BLK_INPUTS colin_<corner>) and reads them only through `blocks/act/io_budget.tcl` qb7_col_in, which fails
+unless the column's post record still holds (blk_chain_check pt for the column's label of out/) and the stamp is that
+run's (run, step post, corner, label, commit of the flow its post step ran).  Consumers: ICC2 act[b] load per scenario
+(`icc2.cfg` P(IO_LOAD), from CTS on as the column's act_o load) and PrimeTime act[b] load (act_blk.tcl setup); then the
+sign-off judges, on the final timing state, `common/act_chain.tcl` qb_act_in_judge: `act_driver` (act[b] not driven by
+exactly one leaf pin of the record's driver cell / pin) and `act_transition` (act[b] rise / fall max transition above
+the record's, or min transition below it), QB_PT_SIGNOFF counts gated by signoff/verdict.py (opt-in act_contract).
+Why this mechanism and why it suffices for column 0: column 0 timed and noise-analysed its act[b] with exactly three
+external facts, its driver model, its input transition and (on the driver's side) its own net as load.  The act sign-off
+loads act[b] with that net (the same per-bit value) and checks the other two against what column 0 applied, in the same
+corner and frame (port transition into a lumped column-0 load, as column c's act_o[b] into column c+1).  Driver: the
+identical lib cell / pin (not a drive-strength comparison), because column 0's noise result rests on that cell's CCS
+noise model and its timing on that cell's arcs: an identical cell has identical drive and holding, a weaker or other
+cell fails.  Transition two-sided: a slower max slew delays column 0's act paths (setup, max_transition), a sharper min
+slew speeds them up (hold); arrival times are the act chain contract already (common/act_chain.tcl).  What stays as
+between two columns: the act wire's resistance and coupling seen by column 0's receivers (the column pair model H27-1;
+a top-level act-interface noise gate).  The act[b] drivers are QB5_FT cells in the layout (R128): the act DC inserts one
+QB5_FT buffer between each act[b] port and its u_dist flop and dont_touches it and its port net (`synth/act_dc_hook.tcl`
+qb7_act_port_bufs, insert_buffer before compile, checked one new cell per port); ICC2 init sizes it to QB5_FT and keeps
+cell and net dont_touch (`icc2.cfg` P(FEEDTHRU) = the column's fixed-port-driver mechanism, `icc2/init.tcl`); PrimeTime
+dont_touches them (act_blk.tcl setup) and act_contract judges them.
+
 ## Regression block qb_lane_n (`blocks/rgr`) and flow snapshots (`common/deploy.sh`)
 
 Every flow change passes the regression block before it may run on the column, through its one entry point
@@ -192,15 +232,17 @@ Every step of the driver runs on it (step 2): `eco`, `calibre`, `post`, `views`,
 `signoff/pt/blk.tcl` is the one block sign-off (setup, report, gates, noise); a block's BLK_PT sets its IO budget and
 hooks (`qb_blk_hook`: design setup, path classes, extra lines / reports / noise gates) and sources it:
 `signoff/pt/col_blk.tcl` (the act feedthrough: QB5_FT dont_touch, act_o load, act input transition, act noise state,
-act_noise gate), `signoff/pt/rgr_blk.tcl` (input -> reg, reg -> output; noise on the SDC's input driving cells).
-Column-only gates are opt-in: icc2/abstract.tcl abutment with `P(ABUT_PAIR)` (blocks/col/icc2.cfg), signoff/verdict.sh
-`-g` from the block's `BLK_GATES` (the column: act_noise, abstract_abutment; checked also whenever a run has their evidence).
+act_noise gate, the act-input record), `signoff/pt/act_blk.tcl` (column 0's act[b] load, act_contract counts),
+`signoff/pt/rgr_blk.tcl` (input -> reg, reg -> output; noise on the SDC's input driving cells).
+Block-only gates are opt-in: icc2/abstract.tcl abutment with `P(ABUT_PAIR)` (blocks/col/icc2.cfg), signoff/verdict.sh
+`-g` from the block's `BLK_GATES` (the column: act_noise, abstract_abutment; the act block: act_contract; checked also
+whenever a run has their evidence).
 
 ## Inputs: netlists, top netlist (`synth/`)
 
 ```
 qc18bacc/flow/synth/run.sh col              # column DC -> syn/qb_col_blk_r5d_s20_tt_p1.65_topo
-qc18bacc/flow/synth/run.sh act [r35_act]    # act DC (S1T) -> syn/r35_act
+qc18bacc/flow/synth/run.sh act [r128_act]   # act DC (S1T, R128 act[b] port buffers) -> syn/r128_act
 qc18bacc/flow/synth/run.sh chip <tag>       # chip DC -> syn/r26_ptr (hub partition source), syn/r35_ptr (top)
 qc18bacc/flow/synth/run.sh topnl r35_w      # top netlist -> $B/r35/top_r35.v (+ bpins / equiv / actmap) from the frozen partition $B/r35_w
 qc18bacc/flow/synth/run.sh actpins          # $B/r35/col_act_pins.txt (act pins aligned to the column abstract)
@@ -220,6 +262,6 @@ The OpenROAD P&R flow of the act / hub / top blocks (`blocks/{act,hub,top}` but 
 Calibre scripts, the one-corner DRV ECO mode of `signoff/pt/drv_eco.tcl`, the hub partition step `synth/run.sh part` =
 `synth/partition.sh` + `part_*`, which read the netlist with OpenROAD), the R47 equivalence proof and the old
 `impl/` -> `flow/` file map were removed (OpenROAD is not run again; P&R is ICC2).  The last commit that has them is
-1ea4f5e: `git show 1ea4f5e:qc18bacc/flow/<path>`, e.g. `blocks/hub/run.sh` or this README.  The act / hub / top blocks
-are to be ported anew onto `common/block.sh`, as `blocks/col` and `blocks/rgr` are; the hub partitioning is to be
+1ea4f5e: `git show 1ea4f5e:qc18bacc/flow/<path>`, e.g. `blocks/hub/run.sh` or this README.  The hub / top blocks
+are to be ported anew onto `common/block.sh`, as `blocks/col`, `blocks/act` and `blocks/rgr` are; the hub partitioning is to be
 re-implemented with ICC2 / DC / PrimeTime netlist reading in the chip-level port.

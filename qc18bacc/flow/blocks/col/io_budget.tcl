@@ -113,15 +113,24 @@ proc qb5_unc_hold {} { qb_limit QC_UNC_HOLD }
 # property of the act SOURCE, not of each column: every column sees the source's minimum arrival plus its upstream
 # feedthroughs, which only add delay.
 proc qb5_act_o_min {Le {Lc 0.0}} { expr {$Lc + [qb_act_out_min $Le]} }
-proc qb5_act_o_min_line {Le {Lc 0.0}} {
-    format "set_output_delay -min %.4f -clock qb_clk \[get_ports {act_o\[*\]}\]" [qb5_act_o_min $Le $Lc]
+# (pats: the act driver's output class, act_o[*] of a column, act[*] of the act source blocks/act/io_budget.tcl)
+proc qb5_act_o_min_line {Le {Lc 0.0} {pats {act_o[*]}}} {
+    format "set_output_delay -min %.4f -clock qb_clk \[get_ports {%s}\]" [qb5_act_o_min $Le $Lc] $pats
 }
+# qb5_has <d> <pats>: 1 when the budget has the class <d> (in / out) <pats>
+proc qb5_has {d pats} {
+    foreach {cd cp mx} [qb5_budget] { if {$cd eq $d && $cp eq $pats} { return 1 } }
+    return 0
+}
+# an act chain driver class (common/act_chain.tcl): a column's act_o[*] or the act source's act[*] output (opt-in by the
+# budget, blocks/act/io_budget.tcl): U counted on its -max, the chain's guarantee qb_act_out_min Le as its -min
+proc qb5_act_drv {d pats} { expr {$d eq "out" && $pats in {{act_o[*]} {act[*]}}} }
 proc qb5_io_lines {per Ll Le Tq} {
     set out {}
     set U [qb_limit QC_UNC_SETUP]
     set inmin [qb5_hold_min $Le $Tq]
     foreach {d pats mx} [qb5_budget] {
-        set su [expr {[string match act_o* $pats] ? $U : 0.0}]
+        set su [expr {[qb5_act_drv $d $pats] ? $U : 0.0}]
         if {$d eq "in"} {
             lappend out [format "set_input_delay -max %.4f -clock qb_clk \[get_ports {%s}\]" [expr {$mx * $per + $Ll}] $pats]
             # (R81 / R108: act gets the chain's hold guarantee, qb_act_earliest; every other input the generic bound)
@@ -129,17 +138,20 @@ proc qb5_io_lines {per Ll Le Tq} {
             lappend out [format "set_input_delay -min %.4f -clock qb_clk \[get_ports {%s}\]" $mn $pats]
         } else {
             lappend out [format "set_output_delay -max %.4f -clock qb_clk \[get_ports {%s}\]" [expr {$mx * $per - $Le - $su}] $pats]
-            lappend out [expr {[string match act_o* $pats] ? [qb5_act_o_min_line $Le] :
+            lappend out [expr {[qb5_act_drv $d $pats] ? [qb5_act_o_min_line $Le 0.0 $pats] :
                 [format "set_output_delay -min %.4f -clock qb_clk \[get_ports {%s}\]" [expr {-$Ll}] $pats]}]
         }
     }
-    # (the act driving cell only where the budget has the act class: every column; not a ::QB5_BUDGET block without act)
+    # (the act driving cell only where the budget has the act input class: every column; not a ::QB5_BUDGET block without it)
     # (and the act chain contract check, R107: act -max = the source's launch + the upstream feedthroughs, -min = the
     # chain's hold guarantee at this block's clock edge Le, R108)
-    if {[lsearch -exact [qb5_budget] {act[*]}] >= 0} {
+    if {[qb5_has in {act[*]}]} {
         lappend out "set_driving_cell -lib_cell [lindex $::QB5_FT 0] -pin [lindex $::QB5_FT 1] \[get_ports {act\[*\]}\]"
         qb_act_chain_check col [join $out "\n"] $per [qb5_act_smax $per $Ll] $Le
     }
+    # the act source (act[*] an output class, blocks/act/io_budget.tcl): its end of the contract, -max shifted by -Le as
+    # every output here, its clock edge E = Le
+    if {[qb5_has out {act[*]}]} { qb_act_chain_check src [join $out "\n"] $per [expr {-$Le}] $Le }
     return [join $out "\n"]
 }
 proc qb5_io_apply {per Ll Le Tq} { foreach l [split [qb5_io_lines $per $Ll $Le $Tq] "\n"] { uplevel #0 $l } }

@@ -7,6 +7,11 @@
 #     (e.g. act pipe0 -> pipe1, 1.8 ns) for the P&R repair
 #   * topographical die = the P&R die: utilisation QB_UTIL_T (default 0.46) and aspect QB_ASPECT (default 2.7), act pins
 #     east, S / map read data + read ports south, controls / tokens / descriptors / flags north (QB9_CTL_SIDE T)
+#   * (R128) one port buffer per act[b] (qb7_act_port_bufs, below): column 0's act-input contract (common/act_chain.tcl
+#     qb_act_in_judge) wants act[b] driven by exactly the column's act driver model QB5_FT (blocks/col/io_budget.tcl), so
+#     DC inserts one QB5_FT cell between each act[b] port and its internal driver (the u_dist flop) and dont_touches it
+#     and its port net; ICC2 init sizes it to QB5_FT and keeps it dont_touch (blocks/act/icc2.cfg P(FEEDTHRU)),
+#     PrimeTime dont_touches it (signoff/pt/act_blk.tcl)
 source [file dirname [info script]]/../blocks/act/io_budget.tcl
 # knobs (flow/tsmc65/common/knobs.tcl: declared once, recorded by DC in run.env)
 qc_knobs_declare {QB9_MAXTRAN 0.30 QB9_MAXFO 32 QB_UTIL_T 0.46 QB_ASPECT 2.7 QB9_CTL_SIDE T}
@@ -36,3 +41,29 @@ if {[sizeof_collection $_rpl] > 0} { set_register_merging $_rpl false }
 set _r20 [get_cells -hierarchical -filter "is_sequential==true" {*s1t_c_reg* *selt_reg* *sel2t_reg* *shqt_reg*}]
 puts "QB20_RPL replica flops [sizeof_collection $_r20]"
 if {[sizeof_collection $_r20] > 0} { set_register_merging $_r20 false }
+# qb7_act_port_bufs <lib> <cell>: DC insert_buffer of <lib>/<cell> on every act[b] port (before compile); then each
+# act[b] net (top level) must connect exactly one cell, a new one of <cell>, and there are as many new cells as ports
+# (error otherwise); the new cells and the port nets dont_touch (compile neither removes, resizes nor re-buffers them).
+# Returns the record line.
+proc qb7_act_port_bufs {lib cell} {
+    set lc [get_lib_cells $lib/$cell]
+    if {[sizeof_collection $lc] != 1} { error "qb7_act_port_bufs: [sizeof_collection $lc] lib cells $lib/$cell" }
+    set ap [get_ports {act[*]}]
+    set c0 [get_cells *]
+    insert_buffer $ap $lc
+    set nw [remove_from_collection [get_cells *] $c0]
+    set bad {}
+    foreach_in_collection p $ap {
+        set c [get_cells -of_objects [get_nets -of_objects $p]]
+        if {[sizeof_collection $c] != 1 || [sizeof_collection [remove_from_collection $c $nw]] || [get_attribute $c ref_name] ne $cell} {
+            lappend bad [get_object_name $p]
+        }
+    }
+    if {[llength $bad] || [sizeof_collection $nw] != [sizeof_collection $ap] || ![sizeof_collection $ap]} {
+        error "qb7_act_port_bufs: [sizeof_collection $nw] new cells for [sizeof_collection $ap] act ports, [llength $bad] ports not on exactly one new $cell: [join [lrange $bad 0 2] { }]"
+    }
+    set_dont_touch $nw
+    set_dont_touch [get_nets -of_objects $ap]
+    return "QB128_ACT_BUF act ports [sizeof_collection $ap] buffers [sizeof_collection $nw] $cell (QB5_FT), dont_touch cells + port nets"
+}
+puts [qb7_act_port_bufs $::QC_LIB($corner) [lindex $::QB5_FT 0]]

@@ -20,8 +20,9 @@
 #   qb_done <step> [as] dont_use gate (common/lib_cells.tcl qb_dont_use_gate, R77: no QC_DONT_USE lib cell usable, no
 #                       instance of one), save (as 1: save the current block as label <step>, the init step), log the
 #                       step end in <run>/summary.txt, QB_ICC2_DONE marker for the wrapper
-#   qb_io_load          IO loads that depend on the block's own layout: P(IO_LOAD) = {measure apply} procs of P(IO_BUDGET)
-#                       (command prefixes; column: blocks/col/io_budget.tcl qb5_io_caps act / qb5_io_load act_o, act_o[b] = own act[b] net),
+#   qb_io_load          per-bit IO loads: P(IO_LOAD) = {measure apply} procs of P(IO_BUDGET)
+#                       (command prefixes; column: blocks/col/io_budget.tcl qb5_io_caps act / qb5_io_load act_o, act_o[b] = own act[b] net;
+#                       act source: blocks/act/io_budget.tcl qb7_col_caps_icc2, act[b] = column 0's act[b] net from its record),
 #                       called per scenario on the current timing (placement estimate or routed); cts.tcl, route.tcl;
 #                       then P(IO_TRAN) = {measure apply diff} input transitions from the block's own outputs (column:
 #                       act[b] = own act_o[b] transition, R71), two measure / apply rounds, residual logged
@@ -33,7 +34,7 @@
 #   qb_route_setup      routing options of route.tcl / eco.tcl: kit antenna rules, antenna-aware detail routing with
 #                       ANTENNA diodes, port nets checked with a minimum outside gate (no ZRT-311), timing-driven
 #                       global / track / detail routing, redundant via insertion after every detail route (R71)
-#   qb_feedthru_ndr     feedthrough port nets P(FEEDTHRU) on a spacing NDR P(FEEDTHRU_NDR) (R74, route.tcl)
+#   qb_feedthru_ndr     fixed-driver port nets P(FEEDTHRU) on a spacing NDR P(FEEDTHRU_NDR) (R74, route.tcl; the column's act_o)
 #   qb_fillers          decap (DCAP*, removed where they violate) then metal-free FILL* cells in every empty site
 #   qb_route_close <step> [passes]  route closure (check_routes, route_detail on the stored DRCs, at most <passes> passes)
 #                       + hard gate (check_routes / check_lvs -check_child_cells true all 0) -> rpt/<step>_check_{routes,

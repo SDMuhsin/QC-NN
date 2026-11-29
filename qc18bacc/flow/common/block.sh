@@ -13,7 +13,10 @@
 #   BLK_GATES optional: the block's opt-in verdict gates, comma-separated (signoff/verdict.sh -g; the column's act gates)
 #   BLK_INPUTS optional: the block's further inputs from outside the snapshot, "<key>=<file> ..." (blk_inputs records
 #   their md5 after the DC inputs; the column's reference abstract, the regression block's DC database)
-#   (BLK_GATES / BLK_INPUTS, like BLK_*_SED, are unset when this file is sourced: only the block's run.sh sets them)
+#   BLK_PT_OUT optional: further files the block's PrimeTime sign-off BLK_PT writes per corner, run-dir paths with %c for
+#   the corner (blk_post removes them before the session and puts them in its content chain; the column's act-input
+#   record out/act_in_%c.txt, read by the act block)
+#   (BLK_GATES / BLK_INPUTS / BLK_PT_OUT, like BLK_*_SED, are unset when this file is sourced: only the block's run.sh sets them)
 # Steps:  pnr      ICC2 libs init floorplan place cts route outputs, then portcheck + fill; QC_PNR_FROM / QC_PNR_TO select
 #                  a range, an unknown step name fails; a step init .. route drops the label of out/ and moves the
 #                  ECO history out/eco aside (blk_unlabel), and so does a range that starts at outputs, once the route
@@ -92,7 +95,7 @@ blk_main() {
 BLK_DECK_EDITS="BLK_FILL_SED BLK_ODPO_SED BLK_LVS_SED BLK_DRC_SED BLK_ANT_SED"
 # (the optional BLK_GATES / BLK_INPUTS too, R109; hunt round 12: an inherited value reached the verdict's opt-in gates /
 # the recorded inputs of a block that sets neither)
-unset $BLK_DECK_EDITS BLK_GATES BLK_INPUTS
+unset $BLK_DECK_EDITS BLK_GATES BLK_INPUTS BLK_PT_OUT
 blk_knobs() { echo "BLK_KNOBS $BLK $1 $tag flow $QBF$(qb_knobs $BLK_DECK_EDITS)"; }
 # PrimeTime environment of $BLK_PT, set in the subshell of the caller.  Nothing of DC's run.env (R100; [M] hunt on a06c97:
 # it was sourced with set -a, and its QC_IO_PCT=20, written by flow/tsmc65 run_dc.sh, became an "environment override"
@@ -698,10 +701,12 @@ blk_post() {
           # and clock latency file (R126: pt_log / clk_lat read them), recorded only when the
           # session passed; R115, round-16 hunt: a failed session got its chain line, over a report of an earlier
           # session it had not removed)
-          rm -f "pt_blk_$c.txt" "pt_blk_$c.log" "pt_blk_$c.log.time"
+          # (and the block's BLK_PT_OUT files of the corner)
+          o=${BLK_PT_OUT:-}; o=${o//%c/$c}
+          rm -f "pt_blk_$c.txt" "pt_blk_$c.log" "pt_blk_$c.log.time" $o
           i=$(blk_md5 "out/$BLK_TOP.v" "out/${BLK_TOP}_${c}_pt.spef.gz") || { r=1; continue; }
           if QC_CORNER=$c qb_pt "pt_blk_$c.log" pt_shell -f "$BLK_PT"; then
-              cat "pt_blk_$c.txt"; blk_chain pt "$c" "$l" "$i" "pt_blk_$c.txt" "pt_blk_$c.log" "pt_blk_$c.log.time" "pt_blk_${c}_parasitics.log" "out/clk_lat_$c.txt" || r=1
+              cat "pt_blk_$c.txt"; blk_chain pt "$c" "$l" "$i" "pt_blk_$c.txt" "pt_blk_$c.log" "pt_blk_$c.log.time" "pt_blk_${c}_parasitics.log" "out/clk_lat_$c.txt" $o || r=1
           else cat "pt_blk_$c.txt" 2> /dev/null; r=1; fi
       done
       [ $r = 0 ] || exit 1

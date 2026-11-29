@@ -3,7 +3,7 @@
 #   qc18bacc/flow/signoff/verdict.sh [-g <gate,...>] -b <blk> <run dir> <top>   top: the block top cell (common/block.sh
 #   BLK_TOP; R113: required, before it defaulted to the first out/*_pg.v of the run dir, whichever block that was)
 #   -g: the block's opt-in gates (common/block.sh BLK_GATES; signoff/verdict.py OPT_IN: the column's act_noise,
-#   abstract_abutment), checked also whenever the run has their evidence
+#   abstract_abutment; the act source's act_contract), checked also whenever the run has their evidence
 #   -b: the block (blocks/<blk>; R106): its committed flow knob defaults (common/env.sh qb_committed_knobs) are what the
 #   run's Calibre deck edits / add-ons must be, its LVS source is calibre/<blk>_src.spi
 # Output: one "GATE <name> <corner|-> PASS|FAIL|MISSING <evidence>" line per gate, a VERDICT line naming the gates that
@@ -12,7 +12,8 @@
 # (= common/limits.txt, R99), every QB_PT_SIGNOFF count (setup,
 # hold, recovery, removal, max transition, max capacitance, clock max transition, min pulse width, min period, coverage
 # with the unclocked inputs, R109;
-# noise on the block's noise state with its driver-model counts; opt-in: the column's act load pins; a key outside these fails,
+# noise on the block's noise state with its driver-model counts; opt-in: the column's act load pins, the act source's
+# act[b] driver and transitions against column 0's act-input record (act_contract); a key outside these fails,
 # R107), the chip top's clock latency
 # file (= the session's QB_PT_LAT line), the annotation split, the dont_use gate, the ETM (log, files, etmcheck) and the
 # freshness chain netlist -> fill DEF -> SPEF -> PT -> ETM (file times, fresh_*; and by content, md5_pt / md5_etm: the md5

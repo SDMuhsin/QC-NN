@@ -59,3 +59,74 @@ proc qb_act_chain_check {end lines per smax E} {
     }
     return "act chain $end: -max [lindex $got 0] -min [lindex $got 1] = contract (launch $a P, hold $H ns, U_hold $Uh ns)"
 }
+# The act-input record (column 0's assumptions on its act[b] inputs, which the act source must meet): written by the
+# column's PrimeTime sign-off (signoff/pt/col_blk.tcl, one file out/act_in_<corner>.txt per corner, in the post step's
+# content chain: common/block.sh BLK_PT_OUT), read by the act source (blocks/act/io_budget.tcl qb7_col_in: P&R load,
+# sign-off load and gates).  One producer, these procs the one format:
+#   QB_ACT_IN run <column run dir> commit <commit> step post label <label> corner <corner> driver <cell>/<pin> bits <n>
+#   <b> <cap> <rise_max> <fall_max> <rise_min> <fall_min>        one line per act[b]
+# cap = the column's own act[b] net capacitance (pF; its act_o[b] load, blocks/col/io_budget.tcl qb5_io_caps), the four
+# transitions (ns) = the act[b] input transitions the column applied (its own act_o[b] fixed point, qb5_io_tran_fix),
+# driver = the act driver the column models (QB5_FT: its noise state, qb5_act_noise_driver).
+# qb_act_in_commit: the commit of the flow snapshot these procs run from (common/deploy.sh VERSION "commit <c> tree
+# <t>", at the snapshot root), "none" outside a snapshot
+set ::QB_ACT_CHAIN_ROOT [file normalize [file join [file dirname [file normalize [info script]]] .. .. ..]]
+proc qb_act_in_commit {{root ""}} {
+    if {$root eq ""} { set root $::QB_ACT_CHAIN_ROOT }
+    if {[catch {open [file join $root VERSION]} f]} { return none }
+    gets $f l; close $f
+    return [expr {[regexp {^commit ([0-9a-f]{40}) } $l -> c] ? $c : "none"}]
+}
+# qb_act_in_text <stamp> <driver> <bits>: the record; <stamp> = {run <dir> commit <c> step <s> label <l> corner <c>},
+# <driver> = {<cell> <pin>}, <bits> = {<b> {<cap> <rise_max> <fall_max> <rise_min> <fall_min>} ...}
+proc qb_act_in_text {stamp driver bits} {
+    set h "QB_ACT_IN"
+    foreach k {run commit step label corner} { append h " $k [dict get $stamp $k]" }
+    set out [list [format "%s driver %s/%s bits %d" $h {*}$driver [expr {[llength $bits] / 2}]]]
+    foreach {b v} $bits { lappend out [format "%d %.6f %.6f %.6f %.6f %.6f" $b {*}$v] }
+    return [join $out "\n"]
+}
+# qb_act_in_parse <text>: {stamp <dict> driver {<cell> <pin>} bits {<b> {5 values} ...}}; error on any line not of the
+# format, a non-positive value, a repeated bit or a bit count other than the header's
+proc qb_act_in_parse {text} {
+    set ls [split [string trimright $text "\n"] "\n"]
+    if {![regexp {^QB_ACT_IN run (\S+) commit (\S+) step (\S+) label (\S+) corner (\S+) driver ([^/\s]+)/(\S+) bits (\d+)$} [lindex $ls 0] -> r c s l k dc dp n]} {
+        error "qb_act_in_parse: header '[string range [lindex $ls 0] 0 160]' is not 'QB_ACT_IN run .. commit .. step .. label .. corner .. driver <cell>/<pin> bits <n>'"
+    }
+    set bits {}; set seen {}
+    foreach x [lrange $ls 1 end] {
+        if {![regexp {^(\d+)((?: \S+){5})$} $x -> b v] || [dict exists $seen $b]} { error "qb_act_in_parse: line '$x' is not '<new bit> <5 values>'" }
+        foreach y $v { if {![string is double -strict $y] || $y <= 0} { error "qb_act_in_parse: bit $b value '$y' is not a positive number" } }
+        dict set seen $b 1; lappend bits $b [string trim $v]
+    }
+    if {[llength $bits] / 2 != $n || $n == 0} { error "qb_act_in_parse: [expr {[llength $bits] / 2}] bit lines, header bits $n" }
+    return [dict create stamp [dict create run $r commit $c step $s label $l corner $k] driver [list $dc $dp] bits $bits]
+}
+# qb_act_in_judge <record> <drivers> <trans>: column 0's act-input assumptions held against the act source's measured
+# act[b] (blocks/act sign-off, signoff/pt/act_blk.tcl).  <drivers> = {<b> {<cell>/<pin> ...}} the leaf drivers of the
+# act[b] net, <trans> = {<b> {<rise_max> <fall_max> <rise_min> <fall_min>}} its port transitions (blocks/col/io_budget.tcl
+# qb5_io_tran).  Returns {<driver violators> <transition violators> <worst lines>}:
+#   driver      act[b] is not driven by exactly one leaf pin of the record's driver cell / pin (the column's model:
+#               identical lib cell = identical drive and CCS noise model)
+#   transition  act[b] rise / fall max transition above the column's (setup and slew: a later arrival than column 0
+#               timed), or rise / fall min transition below it (hold: an earlier one); strict, at the record's 6 decimals
+# Error unless the three bit sets are equal.
+proc qb_act_in_judge {rec drivers trans} {
+    set want [join [dict get $rec driver] /]
+    set cb [lsort -integer [dict keys [dict get $rec bits]]]
+    foreach {k x} [list drivers $drivers transitions $trans] {
+        if {[lsort -integer [dict keys $x]] ne $cb} { error "qb_act_in_judge: act\[*\] bits of the $k ([dict size $x]) != the record's ([llength $cb])" }
+    }
+    set nd 0; set nt 0; set wd {}; set wt {}
+    foreach {b v} [dict get $rec bits] {
+        set d [dict get $drivers $b]
+        if {$d ne [list $want]} { incr nd; if {![llength $wd]} { set wd "act\[$b\] drivers {$d} (want $want)" } }
+        set t [dict get $trans $b]; set bad {}
+        foreach e {rise_max fall_max rise_min fall_min} a $t c [lrange $v 1 4] {
+            set a [format %.6f $a]
+            if {[string match *max $e] ? $a > $c : $a < $c} { lappend bad "$e $a vs $c" }
+        }
+        if {[llength $bad]} { incr nt; if {![llength $wt]} { set wt "act\[$b\] [join $bad {, }]" } }
+    }
+    return [list $nd $nt "driver $want: [expr {$nd ? "first $wd" : "all [llength $cb] bits"}]; transition: [expr {$nt ? "first $wt" : "all [llength $cb] bits within the column's"}]"]
+}
