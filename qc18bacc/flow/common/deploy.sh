@@ -2,8 +2,8 @@
 # Immutable flow snapshot of ONE git commit on a build host (the regression runs from such snapshots, blocks/rgr):
 #   qc18bacc/flow/common/deploy.sh <commit | tree-ish> <host>:<dir>
 #   qc18bacc/flow/common/deploy.sh --paths      prints the repository paths a snapshot archives (common/regress.sh)
-# Content: git archive of the tracked files of qc18bacc/flow and flow/tsmc65 (the shared kit / DC / PT layer every step
-# runs: common/lib.tcl, common/tool.sh qc_tool, ...) at that commit, never the working tree, so uncommitted code cannot
+# Content: git archive of the tracked files of PATHS (below: qc18bacc/flow, flow/tsmc65 = the shared kit / DC / PT layer every
+# step runs: common/lib.tcl, common/tool.sh qc_tool, ...; the RTL the synth DC file lists read) at that commit, never the working tree, so uncommitted code cannot
 # reach a run; + the host's untracked site files (flow/tsmc65/site: the kit-derived site.tcl, site.csh, pnr.tcl, ...,
 # .gitignore; every file there the commit does not track) from QC_SITE_SRC = the host's flow/ (default
 # /tmp/<remote user>/qc18bacc/f6/flow).  R100 [M] hunt on a06c97: the whole host flow/ was copied, tracked files included,
@@ -18,7 +18,16 @@
 # to <dir>.  A tree id (e.g. git write-tree) is accepted as well and recorded as "tree" with no commit.
 #   ssh command QC_SSH (default ssh); run from any directory of the repository checkout.
 set -euo pipefail
-PATHS="qc18bacc/flow flow/tsmc65"
+# PATHS: the archived repository paths, why each is there:
+#   qc18bacc/flow   every flow script / hook / SDC / file list of the qc18bacc steps
+#   flow/tsmc65     the shared kit / DC / PT / site layer they call (syn/run_dc.sh, common/flist.tcl, sta/run_pt.sh, ...)
+#   qc18bacc/hw/rtl/<x>  exactly the RTL the DC file lists of synth/run.sh col | rgr | act read (synth/col_blk.f,
+#                   rgr.f, act_blk.f, nested -f included; flow/tsmc65/common/flist.tcl expansion; no +incdir+ / `include):
+#                   col_blk.f -f qb_blk.f -> qb.f (its 12 .sv) + qb_col_blk.sv; act_blk.f the 4 act .sv (a subset of qb.f);
+#                   rgr.f qb_lane.sv (in qb.f).  A file a list adds must be added here (DC fails on a missing file).
+R=qc18bacc/hw/rtl
+PATHS="qc18bacc/flow flow/tsmc65 $R/qb_blk.f $R/qb.f $R/qb_col_blk.sv $R/qb_pe.sv $R/qb_pe_cfg.sv $R/qb_lane.sv $R/qb_lane_s.sv
+ $R/qb_lane_f.sv $R/qb_dec.sv $R/qb_core.sv $R/qb_col.sv $R/qb_act_net.sv $R/qb_act.sv $R/qb_act2_net.sv $R/qb_act2.sv"
 die() { echo "DEPLOY_FAIL $*" >&2; exit 1; }
 [ "${1:-}" != --paths ] || { echo "$PATHS"; exit 0; }
 [ $# = 2 ] || die "usage: deploy.sh <commit | tree-ish> <host>:<dir> | --paths"

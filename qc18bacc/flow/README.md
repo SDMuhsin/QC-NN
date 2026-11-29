@@ -187,7 +187,7 @@ qc18bacc/flow/common/regress.sh ref <host> <run> [<commit>]    # (re)writes bloc
 `run` names the run rg<7 hex digits of the commit><first free letter> and launches pnr eco calibre post views signoff from
 the snapshot (queue log dir <run dir>q); the block's configuration alone decides the run, no VAR=val on the queue line.
 `check` first ties the run to the flow under test (R99): the tree in the snapshot's VERSION must have the
-qc18bacc/flow and flow/tsmc65 of `<commit>` (or tree; default HEAD) apart from reference.txt, and (R104) the snapshot's
+archived paths (`deploy.sh --paths`) of `<commit>` (or tree; default HEAD) apart from reference.txt, and (R104) the snapshot's
 files must still match its MANIFEST.md5 on the host (md5sum -c, no unlisted file; common/env.sh qb_snapshot_check, R130:
 shared with the verdict's snapshot_integrity gate); the reference compared with is
 `<commit>`'s own blocks/rgr/reference.txt (git show), not the checkout's; then it reads the run's queue.state (exactly that chain, every step ok, rc 0),
@@ -217,8 +217,8 @@ qc18bacc/flow/synth/run.sh rgr                          # once per build root: D
 <dir>/qc18bacc/flow/blocks/rgr/run.sh pnr <tag>         # the column's pnr (libs .. outputs, portcheck, fill) -> $B/icc2/rgr/<tag>
 <dir>/qc18bacc/flow/blocks/rgr/run.sh <eco|calibre|post|views|signoff> <tag>   # the rest of the chain, in this order
 ```
-deploy.sh archives a commit (or tree) id, never the working tree: every tracked file of qc18bacc/flow and flow/tsmc65
-(`deploy.sh --paths`); from the host only the untracked kit-derived site files of flow/tsmc65/site (R100: before, the
+deploy.sh archives a commit (or tree) id, never the working tree: every tracked file of qc18bacc/flow, flow/tsmc65
+and the qc18bacc/hw/rtl files the synth DC file lists read (`deploy.sh --paths`); from the host only the untracked kit-derived site files of flow/tsmc65/site (R100: before, the
 host's whole flow/ including tracked lib.tcl / tool.sh).  It writes VERSION (commit, tree, site source, the site manifest
 = one `site_md5 <md5> <path>` line per site file, deploy time) and MANIFEST.md5 (every other file), verifies both on the
 host, makes the snapshot read-only and refuses an existing <dir>.  The site manifest also has (R115) one `kit_md5 <role>

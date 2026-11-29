@@ -137,7 +137,7 @@ EOF
 gates() { awk '$1 == "GATE" { if (!($2 in c)) o[n++] = $2; c[$2] = c[$2] " " $3 } END { for (i = 0; i < n; i++) print "gate " o[i] c[o[i]] }'; }
 
 # the run is of the flow under test (R99; before, check compared ANY run with the checkout's reference): the tree of the
-# snapshot's VERSION line "commit <c> tree <t>" has the paths deploy.sh archives (R100: qc18bacc/flow and flow/tsmc65) of
+# snapshot's VERSION line "commit <c> tree <t>" has the paths deploy.sh archives (deploy.sh --paths) of
 # <rev>, apart from the reference the run is compared with (ref writes it from the run, so it differs in the reviewed commit)
 version() {   # version <VERSION line> <rev>
     local t want p f=() x=":(top,exclude)$REFP"
