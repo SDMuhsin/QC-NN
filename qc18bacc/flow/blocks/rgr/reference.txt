@@ -5,7 +5,7 @@
 # written by regress.sh ref, a change is a deliberate reference update.  Repeatability: ICC2 on several cores is
 # not run-to-run repeatable (R109 [M]); on 1 core it is (QB_ICC2_CORES=1, the block default, R110), and then the
 # route label's netlist / DEF md5 (route_md5) and every ECO label's (eco_md5) are compared too; only the lines below are compared
-# run rgb229e1ca host engr-tau-14.usask.ca snapshot commit b229e1c5de1b68d632c4c326c209aa948f00cfac tree a85f8ba1796c1ca6b8cb3f634b241d0f63e39c84
+# run rg9895a9ea host engr-tau-14.usask.ca snapshot commit 9895a9eb2bb9d0c3bc8571e5896ebe041bdda4a3 tree 86c44696feb1cee502547717923db8edc3585122
 site_md5 50b51bb3d985181eb1ca5dd9aaabe024 flow/tsmc65/site/pnr.tcl
 site_md5 427a2e0002c1bc97682e2f4be2030d87 flow/tsmc65/site/site.csh
 site_md5 a992ad0a90ae60eae61911156b0a57b3 flow/tsmc65/site/site.sh
@@ -50,10 +50,10 @@ kit_md5 tlup_ss_rcw 14cae3efcea60b9168adca221ff9d470
 kit_md5 tlup_tt 862b24957a7a4c056f9823412e1ffb22
 kit_md5 tlup_wcl 04b2943c9a03c873f357d27ce87f4c5c
 kit_md5 tlup_wcl_rcw 14cae3efcea60b9168adca221ff9d470
-inputs syn rgr_lane_tt_p2.0_topo netlist 38196a34ec38a091c4d798319dae32f0 sdc 60a5165e14bb5077ae7dd899d6e4137c run_env cf3d99fa9278a87a5618bd2d3064442a ddc 88378dc1e07cb5fbacab548b5a18724a
-knobs QC_PNR_GUARD_HOLD=0.010 QC_PNR_GUARD_TRAN=0.05 QC_PNR_FROM=<unset> QC_PNR_TO=<unset> QC_ECO_ROUNDS=4 QC_ECO_HOLD_MARGIN=0.005 QC_ECO_DRV_MARGIN=0.02 QC_ECO_NOISE_MARGIN=0.02 QC_ECO_OVERRIDE_STOP=<unset> QC_ECO_PT_ONLY=<unset> QB_ICC2_CORES=1 QB_ECO_CORES=4 QB_ICC2_BIN=<unset> QB_ICC2_LABEL=<unset> QB36_LVS_EXTRA=<unset> QB36_HCELL=<unset> BLK_FILL_SED=-f,<flow>/signoff/calibre/fill_blk.sed BLK_ODPO_SED=-f,<flow>/signoff/calibre/odpo_blk.sed BLK_LVS_SED=-f,<flow>/signoff/calibre/lvs_case.sed BLK_DRC_SED=-f,<flow>/signoff/calibre/drc_blk.sed BLK_ANT_SED=<unset> QC_UNC_SETUP=<unset> QC_UNC_HOLD=<unset> QC_IO_PCT=<unset> QC_MAX_TRAN=<unset> QC_MAX_TRAN_PCT=<unset> QC_CLK_TRAN_MAX=<unset> QB5_SOUTH_IN=<unset> QC_ACT_HOLD_HUB=<unset> QB_ACT_LAUNCH=<unset> QC_ECO_SETUP_MARGIN=<unset> QC_TOOLS=/tmp/ckp908/tools QB_TOOLS_PYTHON=3.10.13 QB_TOOLS_KLAYOUT=0.30.13
-route_md5 netlist fd6e69c33460f5b33ebe45f301ea94ed def fd69c2962d8fdd4f0e6303caf6bd3f1b pg 1ff94e0e3af3b909c2af6c57e4f0a252 gds ebf369325637f6587d764c6bdcf2ef8b
-eco_md5 eco netlist a87d014c0073bf72701b69c60ccc2889 def fa473f2ccde9c16229087139529e3db4 pg 76120cef8e1d2e5d428c39f61ecf4d67 gds 1da584aaa260771595b03d453ba33c05
+inputs syn r133_rgr netlist 35c29fbeef5b29d85abc63f5bca059ab sdc f670aeea13a08f898310f042d6978979 run_env 3e5612d8644b399192334be5b828f844 ddc f23cceb628e46cbb730b00c076b74c79
+knobs QC_PNR_GUARD_HOLD=0.010 QC_PNR_GUARD_TRAN=0.05 QC_PNR_FROM=<unset> QC_PNR_TO=<unset> QC_ECO_ROUNDS=4 QC_ECO_HOLD_MARGIN=0.005 QC_ECO_DRV_MARGIN=0.02 QC_ECO_NOISE_MARGIN=0.02 QC_ECO_OVERRIDE_STOP=<unset> QC_ECO_PT_ONLY=<unset> QB_ICC2_CORES=1 QB_ECO_CORES=4 QB_ICC2_BIN=<unset> QB_ICC2_LABEL=<unset> QB36_LVS_EXTRA=<unset> QB36_HCELL=<unset> BLK_FILL_SED=-f,<flow>/signoff/calibre/fill_blk.sed BLK_ODPO_SED=-f,<flow>/signoff/calibre/odpo_blk.sed BLK_LVS_SED=-f,<flow>/signoff/calibre/lvs_case.sed BLK_DRC_SED=-f,<flow>/signoff/calibre/drc_blk.sed BLK_ANT_SED=<unset> QC_UNC_SETUP=<unset> QC_UNC_HOLD=<unset> QC_IO_PCT=<unset> QC_MAX_TRAN=<unset> QC_MAX_TRAN_PCT=<unset> QC_CLK_TRAN_MAX=<unset> QB5_SOUTH_IN=<unset> QC_ACT_HOLD_HUB=<unset> QB_ACT_LAUNCH=<unset> QB_RST_IN=<unset> QC_ECO_SETUP_MARGIN=<unset> QC_TOOLS=/tmp/ckp908/tools QB_TOOLS_PYTHON=3.10.13 QB_TOOLS_KLAYOUT=0.30.13
+route_md5 netlist cca82c3f19fae6ac963d24dfb8c16eba def 5767f063b1009cce7430b930daa20a30 pg 56e67f5e79a033216f3229aeecc2cf98 gds 809d0d57ca4765dc6b312dada070e6e8
+eco_md5 eco netlist 314d17fcd8e7ac32463fe817b1aa5f0a def e839dbbdb43d06679928c64b0609365c pg 68b67c43243d29390818c2f258ec1e61 gds 377155cae9430dbafe1bea4cc1bc55a1
 VERDICT qb_lane_n gates 362 pass 362 fail 0 missing 0; FAIL: none; MISSING: none; opt-in declared: none
 gate pt_log ss ss_rcw wcl wcl_rcw tt ff ff_rcb ml ml_rcb
 gate limits ss ss_rcw wcl wcl_rcw tt ff ff_rcb ml ml_rcb
