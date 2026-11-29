@@ -30,7 +30,8 @@
 # R115: Calibre's own exit status of the LVS /
 # DRC / antenna runs (cal_<mode>.time) in their gates, abstract_lef one signal PIN per signal port, and flow_snapshot:
 # the BLK_KNOBS line of summary.txt of every step that produced a current artefact (R118; README "Sign-off scope") names
-# this verdict's flow root and (R117) the block's committed knob values, no recovery knob.  A gate whose evidence a run never produced
+# this verdict's flow root and (R117) the block's committed knob values, no recovery knob; snapshot_integrity (R130): that
+# flow's snapshot as deployed, its MANIFEST.md5 and site / kit manifest now (common/env.sh qb_snapshot_check).  A gate whose evidence a run never produced
 # is MISSING (it fails too).
 # The step driver calls it last; the result table of the paper is made from its GATE lines.
 set -u

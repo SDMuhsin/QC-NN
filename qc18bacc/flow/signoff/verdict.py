@@ -324,6 +324,13 @@ gate('flow_snapshot', '-', roots == [os.path.realpath(flow)] and set(need) <= st
          ' '.join('%s@%d' % (w[2] if len(w) > 2 else '?', o + 1) for o, w in sorted(kn.items())), len(recs), ' | '.join(roots), os.path.realpath(flow), ' '.join(need),
          'not the committed defaults: ' + ' | '.join(off) if off else '= the committed defaults (%d) on all %d step lines' % (len(KNOBS), len(kn))))
      if recs else 'no record of a current artefact (icc2_done / chain line of out/\'s label chain) in summary.txt')
+# The flow snapshot as deployed (R130; before, only common/regress.sh check re-verified a snapshot, so a column or act
+# run whose snapshot or kit file changed after its deploy signed off): common/env.sh qb_snapshot_check of this verdict's
+# flow (the one flow_snapshot requires of every step), its MANIFEST.md5 and its site / kit manifest now
+rc, out = sh('. %s/common/env.sh; qb_snapshot_check' % flow, False)
+sl_snap = [l for l in out.splitlines() if l.startswith('SNAPSHOT ')]
+gate('snapshot_integrity', '-', rc == 0 and [l.split()[1:3] for l in sl_snap] == [['manifest', 'PASS'], ['site_now', 'PASS']],
+     ' | '.join(sl_snap) or 'no qb_snapshot_check result: %s' % out.strip()[-160:])
 # the content chain (R113, md5 above) of the fill and extract of the label of out/, and (R114) its abstract
 md5('fill', '-'); md5('extract', '-'); md5('abstract', '-')
 # the label the abstract was made from (icc2/abstract.tcl, its last summary line; R127: of its latest attempt) = the label of out/ (R99)

@@ -98,7 +98,10 @@ reason, signoff/pt/common.tcl qb_pt_na, never a checked 0; R121: n/a only withou
 untested check of those types counts unless `signoff/pt/untested_except.txt` declares it with its reason, and
 report_constraint's violators must be the coverage report's; R122: a coverage table row that does not parse fails, and the
 DMSA ECO judges these checks with the same function, signoff/pt/common.tcl qb_pt_na_split, an undeclared untested check
-being unfixable), the ICC2 step logs and P&R gates, Calibre LVS (+ ERC), DRC and antenna, ETMs and the abstract.  Provenance
+being unfixable; R130: a noise load pin's slack is judged by its kind, signoff/pt/common.tcl qb_pt_noise_kind: a number
+violates when negative, POSITIVE and an empty slack with total bump 0 [all aggressors screened] pass, any other value or an
+empty slack with a nonzero bump makes the pin unanalysed, so act_noise_unanalysed / tie_noise_unanalysed fail; the
+per-kind counts are in the noise record), the ICC2 step logs and P&R gates, Calibre LVS (+ ERC), DRC and antenna, ETMs and the abstract.  Provenance
 (R113): every ICC2 step that passes appends `icc2_done <step> <label> <epoch>` to summary.txt (common/env.sh qb_icc2), and
 the verdict's step_order gate requires the label chain of out/ to have completed in order (init < floorplan < place < cts
 < route < ECO rounds < outputs < extract, and outputs < abstract (R114); summary.txt line order, not file times), as does a pnr range from outputs for
@@ -111,7 +114,11 @@ netlist (R114) and the GDS (R115, common/gds_md5.py: without its time stamps; th
 first); the verdict's lvs_source_netlist holds out/ against it.  R115: a chain line is written only when its step
 passed (post: PT / ETM), calibre reads the filled GDS of the fill record (no file times), every step appends its
 BLK_KNOBS line to summary.txt and the verdict's flow_snapshot gate requires one flow root (its own) for the steps it
-judges (R117: and the block's committed knob values, QB_ICC2_BIN and QC_TOOLS included; which steps: below),
+judges (R117: and the block's committed knob values, QB_ICC2_BIN and QC_TOOLS included; which steps: below), and
+(R130) its snapshot_integrity gate re-verifies that flow's snapshot as deployed, every block (column, rgr, act): its
+MANIFEST.md5 (no file changed, missing or unlisted; FAIL without a manifest, i.e. a flow that is no common/deploy.sh
+snapshot) and its site / kit manifest (VERSION site_md5 lines, kit_md5 lines by role: each kit file's md5 now), through
+common/env.sh qb_snapshot_check, the one check regress.sh check runs too (manifest, site_now),
 and the Calibre gates require Calibre's exit status 0 (R118: and no signal termination, common/env.sh qb_time_rc, as the
 ICC2 / PrimeTime log checks).  Sign-off record policy (R118, PI decision): flow_snapshot judges the BLK_KNOBS lines of the
 steps that produced the current artefacts only, i.e. the step instance of the latest record of each artefact of out/'s
@@ -181,7 +188,8 @@ qc18bacc/flow/common/regress.sh ref <host> <run> [<commit>]    # (re)writes bloc
 the snapshot (queue log dir <run dir>q); the block's configuration alone decides the run, no VAR=val on the queue line.
 `check` first ties the run to the flow under test (R99): the tree in the snapshot's VERSION must have the
 qc18bacc/flow and flow/tsmc65 of `<commit>` (or tree; default HEAD) apart from reference.txt, and (R104) the snapshot's
-files must still match its MANIFEST.md5 on the host (md5sum -c, no unlisted file); the reference compared with is
+files must still match its MANIFEST.md5 on the host (md5sum -c, no unlisted file; common/env.sh qb_snapshot_check, R130:
+shared with the verdict's snapshot_integrity gate); the reference compared with is
 `<commit>`'s own blocks/rgr/reference.txt (git show), not the checkout's; then it reads the run's queue.state (exactly that chain, every step ok, rc 0),
 the settings (R103): every step's `BLK_KNOBS` line (common/block.sh blk_knobs: the flow root the step ran from and
 every flow knob in force, common/env.sh qb_knobs: P&R guard-bands, ECO margins / rounds / modes, pnr range, cores, ICC2

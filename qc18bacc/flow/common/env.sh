@@ -5,6 +5,7 @@
 #   qb_kit  sources flow/tsmc65 common/tool.sh (FLOW, qc_tool) and exports QC_KIT;  QC_PY = PY (exported)
 #   qb_pt   PrimeTime run + error check;  qb_wait  wait for background jobs, non-zero if one failed;  qb_icc2  ICC2 step (flow/icc2) in a run dir
 #   qb_corners  the sign-off corner names of the one corner table, flow/tsmc65/site/site.tcl (R68)
+#   qb_kit_files  the kit files by role;  qb_snapshot_check  this flow snapshot (deploy.sh) and its kit as deployed, now (R130)
 #   qb_knobs    the flow knobs in force (QB_KNOBS, R103; below) and the Python tools' identity (qb_tools_id, R109)
 QBF=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd); ROOT=$(cd "$QBF/../.." && pwd)
 # (absolute, R117; round-17 finding: a relative QC_BUILD broke every path after qb_icc2's cd into the run dir)
@@ -186,6 +187,34 @@ qb_kit_files() {
     done
     t="$t"$'\n'"cell_spice $(bash "$QBF/signoff/calibre/lvs_src.sh" kit)" || { echo "QB_FAIL qb_kit_files: lvs_src.sh kit" >&2; return 1; }
     LC_ALL=C sort -u <<< "$t"
+}
+# qb_snapshot_check: the flow snapshot this file belongs to (ROOT, common/deploy.sh) re-verified now, the one check of
+# common/regress.sh check (manifest, site_now; R104, R115) and the verdict's snapshot_integrity gate (R130; before, only
+# the regression re-checked a snapshot, so a column run signed off on a snapshot or kit file changed after its deploy):
+#   "SNAPSHOT manifest PASS|FAIL files N md5_mismatch N unlisted_or_missing N"  md5sum -c of MANIFEST.md5 (every file but
+#       itself, VERSION and the site files included) and no file it does not name; FAIL without a MANIFEST.md5
+#   "SNAPSHOT site_now PASS|FAIL site_files N not_ok N kit_roles N not_ok <roles | none>"  md5sum -c of VERSION's site_md5
+#       lines, and the kit roles resolved again from the snapshot (qb_kit && qb_kit_files), each file's md5 now = its
+#       kit_md5 line; the roles that differ (or are missing on either side) are listed, never their paths
+# Exit status 0 only if both PASS.
+qb_snapshot_check() {
+    local o r=0 b x m a k v
+    if [ -s "$ROOT/MANIFEST.md5" ]; then
+        o=$(cd "$ROOT" && md5sum --quiet -c MANIFEST.md5 2>&1); x=$?   # (files that differ or are gone: their ': FAILED'
+        b=$(grep -c ': FAILED' <<< "$o"); [ $x = 0 ] || [ "$b" != 0 ] || b=NA   # lines; NA when md5sum fails without one, e.g. a bad line)
+        x=$(cd "$ROOT" && LC_ALL=C comm -3 <(find . -type f ! -path ./MANIFEST.md5 -printf '%P\n' | LC_ALL=C sort) <(sed 's/^[0-9a-f]*  //' MANIFEST.md5 | LC_ALL=C sort) | grep -c .)
+        m="files $(wc -l < "$ROOT/MANIFEST.md5") md5_mismatch $b unlisted_or_missing $x"
+    else m="no MANIFEST.md5 in $ROOT"; fi
+    [[ $m == "files "[1-9]*" md5_mismatch 0 unlisted_or_missing 0" ]] && echo "SNAPSHOT manifest PASS $m" || { echo "SNAPSHOT manifest FAIL $m"; r=1; }
+    v=$(cat "$ROOT/VERSION" 2> /dev/null)
+    a=$(sed -n 's/^site_md5 \([0-9a-f]*\) \(.*\)$/\1  \2/p' <<< "$v" | (cd "$ROOT" && md5sum -c 2>&1) | grep -vc ': OK$')
+    k=$( (set +u; qb_kit && qb_kit_files) 2> /dev/null) || k=
+    b=$(while read -r x o; do [ -n "$x" ] || continue; echo "kit_md5 $x $({ [ -f "$o" ] && md5sum < "$o" || echo unreadable; } | cut -c1-32)"; done <<< "$k" \
+        | LC_ALL=C sort | LC_ALL=C comm -3 - <(grep '^kit_md5 ' <<< "$v" | LC_ALL=C sort) | awk '{ print $2 }' | LC_ALL=C sort -u | tr '\n' ' ')
+    m="site_files $(grep -c '^site_md5 ' <<< "$v") not_ok $a kit_roles $(grep -c '^kit_md5 ' <<< "$v") not_ok ${b:-none}"
+    [[ $m =~ ^site_files\ [1-9][0-9]*\ not_ok\ 0\ kit_roles\ [1-9][0-9]*\ not_ok\ none\ ?$ ]] && echo "SNAPSHOT site_now PASS $m" \
+        || { echo "SNAPSHOT site_now FAIL $m"; r=1; }
+    return $r
 }
 # qb_time_rc <file>: the exit status a GNU "/usr/bin/time -v" record <file> holds (qc_tool's <log>.time, signoff/calibre/
 # cal.sh cal_<mode>.time): its one "Exit status" value; "signal<N>" when it has "Command terminated by signal <N>" (R118;

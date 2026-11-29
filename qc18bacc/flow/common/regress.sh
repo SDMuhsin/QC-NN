@@ -104,23 +104,11 @@ snap=$1 tag=$2
 d=$("$snap/qc18bacc/flow/blocks/rgr/run.sh" rundir "$tag") && q=$(cat "$d/queue.dir" 2> /dev/null) \
     || { echo "REGRESS_FAIL no queue of run dir $d"; exit 1; }
 echo "V $(head -n 1 "$snap/VERSION")"
-# the snapshot's files now (R104; before, only deploy.sh verified them, once): md5sum -c of MANIFEST.md5 (every file but
-# itself, VERSION and the site files included) and no file it does not name
-( cd "$snap" && [ -s MANIFEST.md5 ] || exit 0
-  o=$(md5sum --quiet -c MANIFEST.md5 2>&1); r=$?   # (files that differ or are gone: their ': FAILED' lines; NA when
-  b=$(grep -c ': FAILED' <<< "$o"); [ $r = 0 ] || [ "$b" != 0 ] || b=NA   # md5sum fails without one, e.g. a bad line)
-  x=$(LC_ALL=C comm -3 <(find . -type f ! -path ./MANIFEST.md5 -printf '%P\n' | LC_ALL=C sort) <(sed 's/^[0-9a-f]*  //' MANIFEST.md5 | LC_ALL=C sort) | grep -c .)
-  echo "M files $(wc -l < MANIFEST.md5) md5_mismatch $b unlisted_or_missing $x" )
 sed -n 's/^site_md5 /S /p; s/^kit_md5 /T /p' "$snap/VERSION"
-# the site manifest's files now (R115): md5sum -c of the site_md5 lines, and the kit roles resolved again from the
-# snapshot (common/env.sh qb_kit_files), each file's md5 now = its kit_md5 line; the roles that differ (or are missing
-# on either side) are listed, never their paths
-( cd "$snap" || exit 0
-  a=$(sed -n 's/^site_md5 \([0-9a-f]*\) \(.*\)$/\1  \2/p' VERSION | md5sum -c 2>&1 | grep -vc ': OK$')
-  k=$(bash -c '. "$1/qc18bacc/flow/common/env.sh" && qb_kit && qb_kit_files' _ "$snap" 2> /dev/null) || k=
-  b=$(while read -r r p; do [ -n "$r" ] || continue; echo "kit_md5 $r $({ [ -f "$p" ] && md5sum < "$p" || echo unreadable; } | cut -c1-32)"; done <<< "$k" \
-      | LC_ALL=C sort | LC_ALL=C comm -3 - <(grep '^kit_md5 ' VERSION | LC_ALL=C sort) | awk '{ print $2 }' | LC_ALL=C sort -u | tr '\n' ' ')
-  echo "N site_files $(grep -c '^site_md5 ' VERSION) not_ok $a kit_roles $(grep -c '^kit_md5 ' VERSION) not_ok ${b:-none}" )
+# the snapshot's files and its site / kit manifest now (R104, R115; before, only deploy.sh verified them, once): the
+# snapshot's common/env.sh qb_snapshot_check (R130: shared with the verdict's snapshot_integrity gate), "M manifest
+# PASS|FAIL ..." and "M site_now PASS|FAIL ..." lines
+( . "$snap/qc18bacc/flow/common/env.sh" && qb_snapshot_check ) | sed 's/^SNAPSHOT /M /'
 grep '^init inputs ' "$d/summary.txt" 2> /dev/null | tail -n 1 | sed 's/^init inputs /I /'
 # the route label's layout identity (R110, common/block.sh blk_out_md5): md5 of its netlist and DEF
 grep '^outputs_md5 route ' "$d/summary.txt" 2> /dev/null | tail -n 1 | sed 's/^outputs_md5 route /L /'
@@ -217,13 +205,12 @@ check() {
     f=$(grep -v '^GATE \|^VERDICT \|^SIGNOFF \|^R ' <<< "$f"; echo "$r")
     echo "REGRESS $2 on $1: $(sed -n 's/^V //p' <<< "$f")"
     version "$(sed -n 's/^V //p' <<< "$f")" "$3" || bad=1
-    m=$(sed -n 's/^M //p' <<< "$f")
-    [[ $m == "files "[1-9]*" md5_mismatch 0 unlisted_or_missing 0" ]] && echo "CHECK manifest PASS snapshot $m (md5sum -c MANIFEST.md5 on $1)" \
-        || { echo "CHECK manifest FAIL snapshot ${m:-no MANIFEST.md5 result}"; bad=1; }
-    m=$(sed -n 's/^N //p' <<< "$f")
-    [[ $m =~ ^site_files\ [1-9][0-9]*\ not_ok\ 0\ kit_roles\ [1-9][0-9]*\ not_ok\ none\ ?$ ]] \
-        && echo "CHECK site_now PASS $m (the VERSION site_md5 / kit_md5 lines = the files on $1 now)" \
-        || { echo "CHECK site_now FAIL ${m:-no site manifest result} (site: files not as deployed; kit: the roles listed changed since the deploy)"; bad=1; }
+    m=$(sed -n 's/^M manifest //p' <<< "$f")
+    [[ $m == "PASS "* ]] && echo "CHECK manifest $m (md5sum -c MANIFEST.md5 on $1)" \
+        || { echo "CHECK manifest ${m:-FAIL no MANIFEST.md5 result}"; bad=1; }
+    m=$(sed -n 's/^M site_now //p' <<< "$f")
+    [[ $m == "PASS "* ]] && echo "CHECK site_now $m (the VERSION site_md5 / kit_md5 lines = the files on $1 now)" \
+        || { echo "CHECK site_now ${m:-FAIL no site manifest result} (site: files not as deployed; kit: the roles listed changed since the deploy)"; bad=1; }
     st=$(awk '$1 == "Q" { printf "%s:%s:%s ", $4, $6, $9 }' <<< "$f")
     [ "$st" = "$(for s in $CHAIN; do printf '%s:ok:0 ' "$s"; done)" ] \
         && echo "CHECK chain PASS $CHAIN all ok" || { echo "CHECK chain FAIL steps (step:status:rc) $st"; bad=1; }

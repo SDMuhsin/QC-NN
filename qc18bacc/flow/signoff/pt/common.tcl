@@ -104,7 +104,8 @@
 #   qb_pt_noise_pins <region pins ...>  after update_noise: {violators text unanalysed} of load pins, each in the noise
 #                             region(s) (above_low / below_high) it is listed under, from their si_noise_* pin attributes
 #                             (pins PrimeTime gave a bump, worst total bump, negative slacks; unanalysed: pins on a net
-#                             with an aggressor and no bump in a region of theirs, see the proc)
+#                             with an aggressor and no bump in a region of theirs, or with an unexpected slack, see the proc)
+#   qb_pt_noise_kind <slack> <bump>  the kind of a pin's noise slack: number, POSITIVE, screened, unexpected (R130)
 #   qb_pt_noise_detail <region pins ...>  qb_pt_noise_pins after a detailed noise analysis of every net (the act pins of
 #                             the column, signoff/pt/col_blk.tcl; the tie-net pins, qb_pt_tie_noise); the session stays in it
 #   qb_pt_tie_noise <region pins ...>  {"tie_noise N tie_noise_unanalysed N" text}: qb_pt_noise_detail of the constant
@@ -685,12 +686,14 @@ proc qb_pt_const_hold {corner} {
 # (R125 [M] col d103 ml_rcb / ff_rcb, analysis type all: the 227 tie-low load pins have an above_low bump and none
 # below_high, the tie-high one the reverse; with the tie constants not propagated, disable_case_analysis_ti_hi_lo, all
 # 228 have both), so the pins listed under both regions counted all 218 tie pins with aggressors unanalysed; under its
-# own region: 20 tie-low pins in the default type, 0 in type all.  Violators: negative slack per pin and region (a
-# non-violating pin's slack is POSITIVE, no number: signoff/pt/drv_eco.tcl qb_eco_noise_guard)
+# own region: 20 tie-low pins in the default type, 0 in type all.  Violators: negative slack per pin and region.  The
+# slack of an analysed pin is judged by its kind (qb_pt_noise_kind, R130): a number violates when negative (qb_pt_neg), POSITIVE
+# and screened pass, an unexpected slack makes the pin unanalysed (counted as such, so the *_unanalysed gates fail on it);
+# the per-kind counts are in the text
 proc qb_pt_noise_pins {rp} {
     set viol 0; set txt {}; array set all {}; array set cp {}; array set un {}
     foreach {r pins} $rp {
-        set w 0.0; set wp -; set n 0
+        set w 0.0; set wp -; set n 0; set nk {number 0 POSITIVE 0 screened 0 unexpected 0}
         foreach_in_collection p $pins {
             set nm [get_object_name $p]; set all($nm) 1
             set a [get_attribute -quiet [get_nets -of_objects $p] number_of_aggressors]
@@ -698,13 +701,26 @@ proc qb_pt_noise_pins {rp} {
             if {$ag} { set cp($nm) 1 }
             set h [lindex [get_attribute -quiet $p si_noise_total_bump_$r] 0]   ;# {height width}
             if {![string is double -strict $h]} { if {$ag} { set un($nm) 1 }; continue }
-            incr n; if {$h > $w} { set w $h; set wp $nm }
             set s [lindex [get_attribute -quiet $p si_noise_slack_$r] 0]
-            if {[qb_pt_neg $s]} { incr viol }
+            set k [qb_pt_noise_kind $s $h]; dict incr nk $k
+            if {$k eq "unexpected"} { set un($nm) 1; continue }
+            incr n; if {$h > $w} { set w $h; set wp $nm }
+            if {$k eq "number" && [qb_pt_neg $s]} { incr viol }
         }
-        lappend txt [format "%s %d of %d analysed, worst bump %.3f V at %s" $r $n [sizeof_collection $pins] $w $wp]
+        lappend txt [format "%s %d of %d analysed (slack %s), worst bump %.3f V at %s" $r $n [sizeof_collection $pins] $nk $w $wp]
     }
-    return [list $viol "[array size all] load pins: [join $txt {; }]; on nets with aggressors [array size cp], of them unanalysed [array size un]; violators $viol" [array size un]]
+    return [list $viol "[array size all] load pins: [join $txt {; }]; on nets with aggressors [array size cp]; unanalysed [array size un] (no bump on a net with aggressors, or an unexpected slack); violators $viol" [array size un]]
+}
+# qb_pt_noise_kind <slack> <bump>: the kind of the si_noise_slack_<region> PrimeTime gives a pin with a numeric total bump
+# (R130; the kinds measured on a real run: a number, POSITIVE for a non-violating pin [R96, signoff/pt/drv_eco.tcl
+# qb_eco_noise_guard], empty when every aggressor was screened out, bump 0): number, POSITIVE, screened (empty, bump
+# exactly 0) or unexpected (any other value, or empty with a nonzero bump: no evidence of the pin's slack).  A number is
+# a decimal one: Tcl's string is double also takes NaN, Inf and hex (0x1F), which are no slack
+proc qb_pt_noise_kind {s h} {
+    if {[regexp {^[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?$} $s]} { return number }
+    if {$s eq "POSITIVE"} { return POSITIVE }
+    if {$s eq "" && $h == 0.0} { return screened }
+    return unexpected
 }
 # qb_pt_noise_detail <region pins ...>: qb_pt_noise_pins after a detailed noise analysis of every net (set_noise_parameters
 # -analysis_type all), so each listed pin on a net with an aggressor has its bump (R100 the act pins, R125 the tie-net
