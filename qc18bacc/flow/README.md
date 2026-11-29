@@ -85,7 +85,7 @@ redundant vias after every detail route (R71), route setup also before CTS (R77)
 clock-tree cells by exact family minus QC_DONT_USE, a dont_use gate in every ICC2 step / DMSA scenario / PT corner, and the
 library's fastest clock -> Q (common/lib_tcq.py) as the period-independent min input delay (io_budget.tcl); IO latency
 late / early per check (PT signoff/pt/io_lat.tcl, ICC2 compute_clock_latency).  Database unit = tech file 1000 / um (R77).
-Inputs: netlist + SDC `$B/syn/qb_col_blk_r5d_s20_tt_p1.65_topo` (P&R SDC: common/block_sdc.tcl + blocks/col/io_budget.tcl
+Inputs: netlist + SDC `$B/syn/r133_col` (`synth/run.sh col`; P&R SDC: common/block_sdc.tcl + blocks/col/io_budget.tcl
 at 5.0 ns), pin positions of the reference abstract `$B/r5b_blk/qb_col_blk_ring.lef` (the ones r48 placed; its md5 in the run's
 `init inputs` line, R101), written as the
 floorplan DEF `<run>/pins.def` by floorplan/abstract_pins.py in the pnr step (R72). Parameters: `col.env`, `icc2.cfg`.
@@ -139,7 +139,7 @@ P&R netlist.  Also out of scope (paper-only): fabrication, IR drop / EM sign-off
 ## Act-supply block qb_act2_blk (`blocks/act`)
 
 The column's chain (`run.sh pnr eco calibre post views signoff <tag>`, run dir `$QC_BUILD/icc2/act/<tag>`) on the act
-DC netlist `$B/syn/r128_act` (`synth/run.sh act`; its act[b] port buffers: below), period 6.5 ns (P&R = sign-off, as the column), die 1300 x 1970 um
+DC netlist `$B/syn/r133_act` (`synth/run.sh act`; its act[b] port buffers: below), period 6.5 ns (P&R = sign-off, as the column), die 1300 x 1970 um
 (`act.env`: every number with its source).  IO budget `blocks/act/io_budget.tcl`: the act DC's class table (qb7_*),
 applied in P&R / PrimeTime through the column's budget procs (`::QB5_BUDGET`); act[*] is an output class there, the
 source end of the act chain (`blocks/col/io_budget.tcl` qb5_act_drv / qb5_has: -max - U, -min qb_act_out_min Le,
@@ -213,7 +213,7 @@ the executed rule checks of the DRC and antenna runs (a deck edit that drops rul
 environment is the queue's plus its VAR=val words.  By hand, the chain is:
 ```
 qc18bacc/flow/common/deploy.sh <commit> <host>:<dir>    # git archive of qc18bacc/flow + flow/tsmc65 at <commit> + the host's untracked site files -> <dir>
-qc18bacc/flow/synth/run.sh rgr                          # once per build root: DC of one PPU lane -> $B/syn/rgr_lane_tt_p2.0_topo
+qc18bacc/flow/synth/run.sh rgr                          # once per build root: DC of one PPU lane -> $B/syn/r133_rgr
 <dir>/qc18bacc/flow/blocks/rgr/run.sh pnr <tag>         # the column's pnr (libs .. outputs, portcheck, fill) -> $B/icc2/rgr/<tag>
 <dir>/qc18bacc/flow/blocks/rgr/run.sh <eco|calibre|post|views|signoff> <tag>   # the rest of the chain, in this order
 ```
@@ -249,8 +249,9 @@ whenever a run has their evidence).
 ## Inputs: netlists, top netlist (`synth/`)
 
 ```
-qc18bacc/flow/synth/run.sh col              # column DC -> syn/qb_col_blk_r5d_s20_tt_p1.65_topo
-qc18bacc/flow/synth/run.sh act [r128_act]   # act DC (S1T, R128 act[b] port buffers) -> syn/r128_act
+qc18bacc/flow/synth/run.sh col [r133_col]   # column DC -> syn/r133_col (a DC step refuses an existing syn/<tag>, R133)
+qc18bacc/flow/synth/run.sh rgr [r133_rgr]   # regression block DC -> syn/r133_rgr
+qc18bacc/flow/synth/run.sh act [r133_act]   # act DC (S1T, R128 act[b] port buffers) -> syn/r133_act
 qc18bacc/flow/synth/run.sh chip <tag>       # chip DC -> syn/r26_ptr (hub partition source), syn/r35_ptr (top)
 qc18bacc/flow/synth/run.sh topnl r35_w      # top netlist -> $B/r35/top_r35.v (+ bpins / equiv / actmap) from the frozen partition $B/r35_w
 qc18bacc/flow/synth/run.sh actpins          # $B/r35/col_act_pins.txt (act pins aligned to the column abstract)
