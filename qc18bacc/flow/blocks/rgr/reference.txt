@@ -5,7 +5,7 @@
 # written by regress.sh ref, a change is a deliberate reference update.  Repeatability: ICC2 on several cores is
 # not run-to-run repeatable (R109 [M]); on 1 core it is (QB_ICC2_CORES=1, the block default, R110), and then the
 # route label's netlist / DEF md5 (route_md5) and every ECO label's (eco_md5) are compared too; only the lines below are compared
-# run rgecec6d8a host engr-tau-14.usask.ca snapshot commit ecec6d8af9a3a46a7e1e300e859d765a875c7a75 tree 18634512b91f146ddc869d6fc4ee3816e48425aa
+# run rg9fa65a1a host engr-tau-14.usask.ca snapshot commit 9fa65a19f5c4316d00a6a7b0e8fb9f0bec16fc36 tree b15d37eff6b13a9b8c5c55e39da5e04b4879a0a4
 site_md5 50b51bb3d985181eb1ca5dd9aaabe024 flow/tsmc65/site/pnr.tcl
 site_md5 427a2e0002c1bc97682e2f4be2030d87 flow/tsmc65/site/site.csh
 site_md5 a992ad0a90ae60eae61911156b0a57b3 flow/tsmc65/site/site.sh
@@ -51,7 +51,7 @@ kit_md5 tlup_tt 862b24957a7a4c056f9823412e1ffb22
 kit_md5 tlup_wcl 04b2943c9a03c873f357d27ce87f4c5c
 kit_md5 tlup_wcl_rcw 14cae3efcea60b9168adca221ff9d470
 inputs syn r133_rgr netlist 35c29fbeef5b29d85abc63f5bca059ab sdc f670aeea13a08f898310f042d6978979 run_env 3e5612d8644b399192334be5b828f844 ddc f23cceb628e46cbb730b00c076b74c79
-knobs QC_PNR_GUARD_HOLD=0.010 QC_PNR_GUARD_TRAN=0.05 QC_PNR_FROM=<unset> QC_PNR_TO=<unset> QC_ECO_ROUNDS=4 QC_ECO_HOLD_MARGIN=0.005 QC_ECO_DRV_MARGIN=0.02 QC_ECO_NOISE_MARGIN=0.02 QC_ECO_OVERRIDE_STOP=<unset> QC_ECO_PT_ONLY=<unset> QB_ICC2_CORES=1 QB_ECO_CORES=4 QB_ICC2_BIN=<unset> QB_ICC2_LABEL=<unset> QB36_LVS_EXTRA=<unset> QB36_HCELL=<unset> BLK_FILL_SED=-f,<flow>/signoff/calibre/fill_blk.sed BLK_ODPO_SED=-f,<flow>/signoff/calibre/odpo_blk.sed BLK_LVS_SED=-f,<flow>/signoff/calibre/lvs_case.sed BLK_DRC_SED=-f,<flow>/signoff/calibre/drc_blk.sed BLK_ANT_SED=<unset> QC_UNC_SETUP=<unset> QC_UNC_HOLD=<unset> QC_IO_PCT=<unset> QC_MAX_TRAN=<unset> QC_MAX_TRAN_PCT=<unset> QC_CLK_TRAN_MAX=<unset> QB5_SOUTH_IN=<unset> QC_ACT_HOLD_HUB=<unset> QB_ACT_LAUNCH=<unset> QB_RST_IN=<unset> QC_ECO_SETUP_MARGIN=<unset> QB_PO_DN_MAX=<unset> QC_TOOLS=/tmp/ckp908/tools QB_TOOLS_PYTHON=3.10.13 QB_TOOLS_KLAYOUT=0.30.13
+knobs QC_PNR_GUARD_HOLD=0.010 QC_PNR_GUARD_TRAN=0.05 QC_PNR_FROM=<unset> QC_PNR_TO=<unset> QC_ECO_ROUNDS=4 QC_ECO_HOLD_MARGIN=0.005 QC_ECO_DRV_MARGIN=0.02 QC_ECO_NOISE_MARGIN=0.02 QC_ECO_OVERRIDE_STOP=<unset> QC_ECO_PT_ONLY=<unset> QB_ICC2_CORES=1 QB_ECO_CORES=4 QB_ICC2_BIN=<unset> QB_ICC2_LABEL=<unset> QB36_LVS_EXTRA=<unset> QB36_HCELL=<unset> BLK_FILL_SED=-f,<flow>/signoff/calibre/fill_blk.sed BLK_ODPO_SED=-f,<flow>/signoff/calibre/odpo_blk.sed BLK_LVS_SED=-f,<flow>/signoff/calibre/lvs_case.sed BLK_DRC_SED=-f,<flow>/signoff/calibre/drc_blk.sed BLK_ANT_SED=<unset> QC_UNC_SETUP=<unset> QC_UNC_HOLD=<unset> QC_IO_PCT=<unset> QC_MAX_TRAN=<unset> QC_MAX_TRAN_PCT=<unset> QC_CLK_TRAN_MAX=<unset> QB5_SOUTH_IN=<unset> QC_ACT_HOLD_HUB=<unset> QB_ACT_LAUNCH=<unset> QB_ACT_TRAN_LO=<unset> QB_ACT_TRAN_HI=<unset> QB_RST_IN=<unset> QC_ECO_SETUP_MARGIN=<unset> QB_PO_DN_MAX=<unset> QC_TOOLS=/tmp/ckp908/tools QB_TOOLS_PYTHON=3.10.13 QB_TOOLS_KLAYOUT=0.30.13
 route_md5 netlist cca82c3f19fae6ac963d24dfb8c16eba def 5767f063b1009cce7430b930daa20a30 pg 56e67f5e79a033216f3229aeecc2cf98 gds 809d0d57ca4765dc6b312dada070e6e8
 eco_md5 eco netlist 314d17fcd8e7ac32463fe817b1aa5f0a def e839dbbdb43d06679928c64b0609365c pg 68b67c43243d29390818c2f258ec1e61 gds 377155cae9430dbafe1bea4cc1bc55a1
 VERDICT qb_lane_n gates 362 pass 362 fail 0 missing 0; FAIL: none; MISSING: none; opt-in declared: none
