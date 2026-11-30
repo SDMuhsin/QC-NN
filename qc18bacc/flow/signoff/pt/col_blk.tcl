@@ -1,7 +1,7 @@
 # PrimeTime sign-off of the routed column block qb_col_blk at one corner (results/r5a.md): the generic block sign-off
 # signoff/pt/blk.tcl with the column's hooks.  IO budget blocks/col/io_budget.tcl.  Column classes: act -> reg, act ->
 # act_o (feedthrough), north in -> reg, south in -> reg, reg -> south out, hold act -> act_o, the feedthrough delay; act
-# feedthrough setup (dont_touch QB5_FT cells, act_o load, act input transition fixed point); noise on the act noise state
+# feedthrough setup (dont_touch QB5_FT cells, act_o load, act input transition window around its fixed point, R135); noise on the act noise state
 # (qb5_act_noise_driver) with the act load pins as their own line and gate (act_noise); the act-input record
 # out/act_in_<corner>.txt (head; common/act_chain.tcl), column 0's act[b] assumptions the act source is held to.
 set ::QB_BLK_IO_BUDGET [file normalize $::env(QC_FLOW)/../../qc18bacc/flow/blocks/col/io_budget.tcl]
@@ -33,14 +33,15 @@ proc qb_blk_hook {stage args} {
             set ::QB5_ACT_CAPS [qb5_io_caps act {apply {p {get_attribute [get_nets -of_objects $p] total_capacitance_max}}}]
             qb5_io_load act_o $::QB5_ACT_CAPS
             update_timing
-            # act[b] input transition = own act_o[b] transition, iterated to a fixed point (io_budget.tcl qb5_io_tran_fix, R71)
-            set ::QB5_TRAN_RES [qb5_io_tran_fix act act_o]
+            # act[b] input transition = the act chain window around the own act_o[b] transition T, iterated to a fixed
+            # point of T (io_budget.tcl qb5_act_tran_fix, R71 / R135: min = QB_ACT_TRAN_LO x T, max = QB_ACT_TRAN_HI x T)
+            set ::QB5_TRAN_RES [qb5_act_tran_fix]
         }
         tcq { return [format " act_min_input_delay_ns %.4f (Le + QC_ACT_HOLD_HUB)" [qb_act_earliest $::Le]] }
         head {
-            puts [lindex $args 0] [format "act_input_transition own act_o transition per bit, fixed-point residual %.5f ns" $::QB5_TRAN_RES]
+            puts [lindex $args 0] [format "act_input_transition window min %s / max %s x own act_o transition per bit, fixed-point residual %.5f ns" {*}[qb_act_tran_window] $::QB5_TRAN_RES]
             # the act-input record of this corner (common/act_chain.tcl; the act source's load and gates): the act[b] load
-            # and input transitions of the final timing state, the act driver model QB5_FT; common/block.sh BLK_PT_OUT
+            # and input transitions (the window bounds) of the final timing state, the act driver model QB5_FT; common/block.sh BLK_PT_OUT
             # puts it in the post step's content chain
             set f $::dir/out/act_in_$::corner.txt
             set st [dict create run [file normalize $::dir] commit [qb_act_in_commit] step post corner $::corner \

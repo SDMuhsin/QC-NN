@@ -8,8 +8,8 @@
 # act-input record (blocks/act/io_budget.tcl qb7_col_in: one producer, freshness-checked; as ICC2, blocks/act/icc2.cfg
 # P(IO_LOAD)), and the session holds act[b] to column 0's assumptions (common/act_chain.tcl qb_act_in_judge; verdict
 # opt-in gate act_contract): act_driver = act[b] not driven by exactly the column's act driver model QB5_FT (BUFFD4/Z:
-# its timing and noise model of act[b]), act_transition = act[b] port transition above the column's applied act[b]
-# input transition (max) or below it (min), rise and fall.
+# its timing and noise model of act[b]), act_transition = any of act[b]'s port transitions (rise / fall x max / min)
+# outside the column's act[b] input transition window of its edge, [record min, record max] (R135).
 set ::QB_BLK_IO_BUDGET [file normalize $::env(QC_FLOW)/../../qc18bacc/flow/blocks/act/io_budget.tcl]
 # the leaf driver pins of each act[b] net, {<b> {<cell>/<lib pin> ...} ...}
 proc qb7_act_drivers {} {

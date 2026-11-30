@@ -25,7 +25,8 @@
 #                       act source: blocks/act/io_budget.tcl qb7_col_caps_icc2, act[b] = column 0's act[b] net from its record),
 #                       called per scenario on the current timing (placement estimate or routed); cts.tcl, route.tcl;
 #                       then P(IO_TRAN) = {measure apply diff} input transitions from the block's own outputs (column:
-#                       act[b] = own act_o[b] transition, R71), two measure / apply rounds, residual logged
+#                       act[b] = the act chain window around the own act_o[b] transition, R71 / R135), two measure /
+#                       apply rounds, residual logged
 #   qb_io_lat <step>    compute_clock_latency (I/O latency = median sink latency, derated per check: R77, below) + log
 #   qb_qor <step>       QoR lines (cells, utilization, DRV count, WNS / TNS / NVE per scenario) + rpt/<step>_{qor,drv}.rpt
 #   qb_line <text>      append a line to <run>/summary.txt (and the log)
@@ -249,7 +250,7 @@ proc qb_io_load {} {
         redirect -variable r { {*}$apply $m([get_object_name $s]) }
         qb_line "io_load [get_object_name $s]: [lindex [regexp -inline -line {QB.*_LOAD.*$} $r] 0]"
     }
-    # input transitions measured on the block's own outputs (P(IO_TRAN) = {measure apply diff}; column: act[b] = own
+    # input transitions measured on the block's own outputs (P(IO_TRAN) = {measure apply diff}; column: act[b] = the window around its own
     # act_o[b] transition, io_budget.tcl qb5_io_tran*), after the loads: every scenario measured, then applied; the second
     # round logs how far the first moved them (PrimeTime iterates to its fixed point at sign-off, col_blk.tcl)
     if {[info exists P(IO_TRAN)]} {

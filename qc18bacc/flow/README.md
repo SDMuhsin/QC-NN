@@ -55,7 +55,7 @@ not recorded as a knob) and abstract.tcl records it, which the
 verdict's abstract_label gate compares with out/label.txt.  The floorplan pin DEF is the run's own `<run>/pins.def`
 (QB_PIN_DEF, written by the block's blk_pre_pnr before each floorplan step; R99, was one file per host).
 Sign-off limits (R99): `common/limits.txt` is the one committed value of QC_UNC_SETUP / QC_UNC_HOLD / QC_IO_PCT /
-QC_MAX_TRAN / QC_MAX_TRAN_PCT / QC_CLK_TRAN_MAX / QB5_SOUTH_IN, the fillers' poly density bound QB_PO_DN_MAX (R134, `icc2/common.tcl` qb_po_dn), rst_n's QB_RST_IN (R132: a clocked input of every block budget, no false path) and the act chain's QC_ACT_HOLD_HUB / QB_ACT_LAUNCH (R107, both ends: `common/act_chain.tcl`) (`common/limits.tcl` qb_limit: DC / PT SDC, P&R SDC
+QC_MAX_TRAN / QC_MAX_TRAN_PCT / QC_CLK_TRAN_MAX / QB5_SOUTH_IN, the fillers' poly density bound QB_PO_DN_MAX (R134, `icc2/common.tcl` qb_po_dn), rst_n's QB_RST_IN (R132: a clocked input of every block budget, no false path) and the act chain's QC_ACT_HOLD_HUB / QB_ACT_LAUNCH (R107) / QB_ACT_TRAN_LO / QB_ACT_TRAN_HI (R135) (both ends: `common/act_chain.tcl`) (`common/limits.tcl` qb_limit: DC / PT SDC, P&R SDC
 (R103, common/block_sdc.tcl), IO budget, PT clock limit, ICC2 CTS, ICC2 setup uncertainty (R103, icc2/init.tcl qb_sdc)); an
 environment value overrides it for an experiment, PrimeTime logs the values in force (QB_PT_LIMITS) and the verdict's
 limits gate fails every corner where they differ from limits.txt.  DC's run.env is not read by the block PrimeTime
@@ -79,7 +79,8 @@ Corners (R68): one table, `flow/tsmc65/site/site.tcl` QC_SIGNOFF (kit release no
 ICC2 MCMM, PT sign-off, the DMSA ECO, the block ETMs and the chip top use all of them (bash: common/env.sh `qb_corners`;
 R71), DC the base corners QC_CORNERS {ss tt ff}.  Feedthroughs act -> act_o: one fixed lib
 cell (blocks/col/io_budget.tcl QB5_FT), dont_touch with their act_o nets (icc2/init.tcl, PT col_blk.tcl); act[b] input
-transition = the block's own measured act_o[b] transition per corner (io_budget.tcl qb5_io_tran*, R71).  Abstract: M1 ..
+transition = the window [QB_ACT_TRAN_LO x T, QB_ACT_TRAN_HI x T] around T, the block's own measured act_o[b] transition
+per corner and edge (io_budget.tcl qb5_act_tran_*, R71 / R135; ICC2, PT sign-off and DMSA ECO alike).  Abstract: M1 ..
 M7 blocked over the die except the pins (icc2/abstract.tcl, R71; made on its own block label "abstract", R77).  Routing:
 redundant vias after every detail route (R71), route setup also before CTS (R77).  Lib cells (R77, common/lib_cells.tcl):
 clock-tree cells by exact family minus QC_DONT_USE, a dont_use gate in every ICC2 step / DMSA scenario / PT corner, and the
@@ -149,17 +150,19 @@ act[b] on the east edge facing column 0's act[b] of the column's reference abstr
 
 Column 0's act-input contract.  act[b] drives column 0's act[b], and the column's sign-off assumed (per corner, per bit):
 act[b] driven by its act driver model QB5_FT (BUFFD4/Z: its noise state, qb5_act_noise_driver), act[b] input transitions =
-its own act_o[b] fixed point (qb5_io_tran_fix), act_o[b] load = its own act[b] net.  One producer: the column's post
+the window min QB_ACT_TRAN_LO x T / max QB_ACT_TRAN_HI x T around its own act_o[b] fixed point T, per edge (qb5_act_tran_fix,
+R135), act_o[b] load = its own act[b] net.  One producer: the column's post
 step writes these per corner as its act-input record `out/act_in_<corner>.txt` (`signoff/pt/col_blk.tcl` head; format
-and stamp run / commit / step / label / corner: `common/act_chain.tcl` qb_act_in_*), in its PrimeTime content chain
+and stamp run / commit / step / label / corner, and the window it was written with, which must be the limits in force:
+`common/act_chain.tcl` qb_act_in_*), in its PrimeTime content chain
 (`BLK_PT_OUT`, `common/block.sh` blk_post).  The act block names that column run (`act.env` ACT_COLRUN), records the
 files at init (BLK_INPUTS colin_<corner>) and reads them only through `blocks/act/io_budget.tcl` qb7_col_in, which fails
 unless the column's post record still holds (blk_chain_check pt for the column's label of out/) and the stamp is that
 run's (run, step post, corner, label, commit of the flow its post step ran).  Consumers: ICC2 act[b] load per scenario
 (`icc2.cfg` P(IO_LOAD), from CTS on as the column's act_o load) and PrimeTime act[b] load (act_blk.tcl setup); then the
 sign-off judges, on the final timing state, `common/act_chain.tcl` qb_act_in_judge: `act_driver` (act[b] not driven by
-exactly one leaf pin of the record's driver cell / pin) and `act_transition` (act[b] rise / fall max transition above
-the record's, or min transition below it), QB_PT_SIGNOFF counts gated by signoff/verdict.py (opt-in act_contract).
+exactly one leaf pin of the record's driver cell / pin) and `act_transition` (any of act[b]'s rise / fall x max / min
+transitions outside the record's window of its edge, [min, max], R135), QB_PT_SIGNOFF counts gated by signoff/verdict.py (opt-in act_contract).
 Why this mechanism and why it suffices for column 0: column 0 timed and noise-analysed its act[b] with exactly three
 external facts, its driver model, its input transition and (on the driver's side) its own net as load.  The act sign-off
 loads act[b] with that net (the same per-bit value) and checks the other two against what column 0 applied, in the same
@@ -167,7 +170,8 @@ corner and frame (port transition into a lumped column-0 load, as column c's act
 identical lib cell / pin (not a drive-strength comparison), because column 0's noise result rests on that cell's CCS
 noise model and its timing on that cell's arcs: an identical cell has identical drive and holding, a weaker or other
 cell fails.  Transition two-sided: a slower max slew delays column 0's act paths (setup, max_transition), a sharper min
-slew speeds them up (hold); arrival times are the act chain contract already (common/act_chain.tcl).  What stays as
+slew speeds them up (hold): column 0 times both ends of its window (setup at max, hold at min), so every act[b] edge
+inside it is covered (R135); arrival times are the act chain contract already (common/act_chain.tcl).  What stays as
 between two columns: the act wire's resistance and coupling seen by column 0's receivers (the column pair model H27-1;
 a top-level act-interface noise gate).  The act[b] drivers are QB5_FT cells in the layout (R128): the act DC inserts one
 QB5_FT buffer between each act[b] port and its u_dist flop and dont_touches it and its port net (`synth/act_dc_hook.tcl`

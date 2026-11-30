@@ -64,9 +64,11 @@
 #   act input transition   R71 (PI decision): act[b] of column c is the abutted act_o[b] of column c-1, an identical block,
 #                          so its transition is this block's own act_o[b] port transition of the same corner: the QB5_FT
 #                          cell through the act_o wire into the act_o load above, measured by the timer per bit (rise /
-#                          fall x max / min, qb5_io_tran) and set as the act[b] input transition (qb5_io_tran_apply;
+#                          fall x max / min, qb5_io_tran) = T, and the act[b] input transition is the window around it
+#                          (R135, common/act_chain.tcl qb_act_tran_window: min = QB_ACT_TRAN_LO x T, max = QB_ACT_TRAN_HI
+#                          x T, per edge; the act source is judged against it, qb_act_in_judge) (qb5_act_tran_apply;
 #                          ICC2 qb_io_load from CTS on, per scenario; PrimeTime col_blk.tcl until the act_o transitions
-#                          it re-measures agree, qb5_io_tran_fix).  No driving cell with it: set_input_transition and
+#                          it re-measures agree, qb5_act_tran_fix).  No driving cell with it: set_input_transition and
 #                          set_driving_cell replace each other per edge (R71 [M] PrimeTime: set_input_transition -rise
 #                          -max on act[8] left only the fall / min BUFFD4 entries), and the upstream cell's delay into
 #                          this act net is part of the upstream column's act -> act_o path (port to port, timed with this
@@ -243,11 +245,15 @@ proc qb5_ft_cells {} {
 }
 # Input transition of the chain: in[b] = this block's own out[b] port transition (the column: see the header).
 # qb5_io_tran <out>: {b {rise_max fall_max rise_min fall_min} ...} of every <out>[b] in the tool's current timing state
-# (PrimeTime and ICC2 port attributes actual_{rise,fall}_transition_{max,min}); qb5_io_tran_apply <in> <tran>: <in>[*]
-# driving cell removed, set_input_transition per bit and edge (ICC2: the current scenario); qb5_io_tran_diff <t0> <t1>:
-# the largest change; qb5_io_tran_fix <in> <out> (PrimeTime, signoff/pt/col_blk.tcl, rgr_blk.tcl): measure / apply until a re-measure moves no value by more
-# than QB5_TRAN_TOL ns (the act_o transition depends a little on the act slew through the QB5_FT input), error after
-# QB5_TRAN_ROUNDS rounds; returns the last residual.
+# (PrimeTime and ICC2 port attributes actual_{rise,fall}_transition_{max,min}); qb5_io_tran_apply <in> <tran> [<win>]:
+# <in>[*] driving cell removed, set_input_transition per bit and edge (ICC2: the current scenario), with <win> = {lo hi}
+# max = hi x the max and min = lo x the min of the edge (default {1 1}: the transition itself, the regression block's
+# x); qb5_io_tran_diff <t0> <t1>: the largest change; qb5_io_tran_fix <in> <out> [<win>] (PrimeTime, signoff/pt/
+# col_blk.tcl, rgr_blk.tcl): measure / apply until a re-measure moves no value by more than QB5_TRAN_TOL ns (the act_o
+# transition depends a little on the act slew through the QB5_FT input), error after QB5_TRAN_ROUNDS rounds; returns
+# the last residual.  The column's act: qb5_act_tran_fix / qb5_act_tran_apply, the window of the act chain contract
+# (common/act_chain.tcl qb_act_tran_window, R135) around T = the act_o[b] fixed point under that window, the one
+# implementation of PrimeTime (sign-off and DMSA ECO: col_blk.tcl setup) and ICC2 (icc2.cfg P(IO_TRAN)).
 set ::QB5_TRAN_TOL 0.001
 set ::QB5_TRAN_ROUNDS 4
 proc qb5_io_tran {out} {
@@ -265,27 +271,31 @@ proc qb5_io_tran {out} {
     if {![llength $t]} { error "qb5_io_tran: no port $out\[*\]" }
     return $t
 }
-proc qb5_io_tran_apply {in t} {
+proc qb5_io_tran_apply {in t {win {1 1}}} {
+    lassign $win lo hi
     remove_driving_cell [get_ports "$in\[*\]"]
     set v {}
     foreach {b x} $t {
         set p [get_ports "$in\[$b\]"]
-        foreach {e m} {rise max fall max rise min fall min} y $x { set_input_transition -$e -$m $y $p }
-        lappend v {*}[lrange $x 0 1]
+        lassign $x rM fM rm fm
+        foreach {e m} {rise max fall max rise min fall min} y [list [expr {$hi * $rM}] [expr {$hi * $fM}] [expr {$lo * $rm}] [expr {$lo * $fm}]] {
+            set_input_transition -$e -$m $y $p
+        }
+        lappend v $rM $fM
     }
     set v [lsort -real $v]; set n [llength $v]
-    puts [format "QB5_IO_TRAN %d %s ports, input transition = own output transition (rise / fall max): min %.4f p50 %.4f max %.4f ns" \
-        [expr {[llength $t] / 2}] $in [lindex $v 0] [lindex $v [expr {$n / 2}]] [lindex $v end]]
+    puts [format "QB5_IO_TRAN %d %s ports, input transition = own output transition%s (rise / fall max): min %.4f p50 %.4f max %.4f ns" \
+        [expr {[llength $t] / 2}] $in [expr {$win eq {1 1} ? "" : " x window min $lo / max $hi"}] [lindex $v 0] [lindex $v [expr {$n / 2}]] [lindex $v end]]
 }
 proc qb5_io_tran_diff {t0 t1} {
     set d 0.0
     foreach {b x} $t0 {b1 y} $t1 { foreach u $x w $y { set d [expr {max($d, abs($u - $w))}] } }
     return $d
 }
-proc qb5_io_tran_fix {in out} {
+proc qb5_io_tran_fix {in out {win {1 1}}} {
     set t [qb5_io_tran $out]
     for {set i 1} {$i <= $::QB5_TRAN_ROUNDS} {incr i} {
-        qb5_io_tran_apply $in $t
+        qb5_io_tran_apply $in $t $win
         update_timing
         set t1 [qb5_io_tran $out]
         set d [qb5_io_tran_diff $t $t1]
@@ -295,6 +305,8 @@ proc qb5_io_tran_fix {in out} {
     }
     error "qb5_io_tran_fix: $out transitions still move by [format %.5f $d] ns after $::QB5_TRAN_ROUNDS rounds"
 }
+proc qb5_act_tran_fix {} { qb5_io_tran_fix act act_o [qb_act_tran_window] }
+proc qb5_act_tran_apply {t} { qb5_io_tran_apply act $t [qb_act_tran_window] }
 # act noise state (R92, PI decision; PrimeTime only): a second, explicit analysis state for the SI noise analysis.  The
 # timing state above (R71: measured input transitions, no driving cell) leaves PrimeTime without a holding driver on the
 # 4608 act nets (R92 [M]: "Steady state resistance source: estimation failure default", bumps 2 - 7x too small), and a
