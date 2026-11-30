@@ -2,7 +2,7 @@
 #   QBF   this flow (qc18bacc/flow)          ROOT  repository root (flow/tsmc65 = the shared kit / DC / PT flow)
 #   B     build root QC_BUILD [/tmp/$USER/qc18bacc/build]; ICC2 P&R runs in $B/icc2/<blk>/<tag>
 #   TOOLS QC_TOOLS [/tmp/$USER/tools]; PY = its python3
-#   qb_kit  sources flow/tsmc65 common/tool.sh (FLOW, qc_tool) and exports QC_KIT;  QC_PY = PY (exported)
+#   qb_kit  sources flow/tsmc65 common/tool.sh (FLOW, qc_tool) and exports QC_KIT;  QC_PY = PY, QC_KL_PY = TOOLS/kl_py (exported)
 #   qb_pt   PrimeTime run + error check;  qb_wait  wait for background jobs, non-zero if one failed;  qb_icc2  ICC2 step (flow/icc2) in a run dir
 #   qb_corners  the sign-off corner names of the one corner table, flow/tsmc65/site/site.tcl (R68)
 #   qb_kit_files  the kit files by role;  qb_snapshot_check  this flow snapshot (deploy.sh) and its kit as deployed, now (R130)
@@ -12,6 +12,7 @@ QBF=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd); ROOT=$(cd "$QBF/../.." && 
 export QC_BUILD=${QC_BUILD:-/tmp/$USER/qc18bacc/build}; [[ $QC_BUILD == /* ]] || QC_BUILD=$PWD/$QC_BUILD; B=$QC_BUILD
 TOOLS=${QC_TOOLS:-/tmp/$USER/tools}; PY=$TOOLS/env/bin/python3
 export QC_PY=$PY   # (the tools' Tcl runs flow Python through it: common/lib_cells.tcl qb_lib_tcq)
+export QC_KL_PY=$TOOLS/kl_py   # (its klayout Python module: icc2/common.tcl qb_poly_table, R134)
 # (The act chain hold budget QC_ACT_HOLD_HUB, R81, is a sign-off limit of common/limits.txt since R107, read by both
 # ends of the act chain through common/act_chain.tcl; it was exported here, and only the column read it.)
 # Hold slack margin of the sign-off ECO QC_ECO_HOLD_MARGIN (ns; R92): read by signoff/pt/drv_eco.tcl.

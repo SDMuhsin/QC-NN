@@ -3,8 +3,8 @@
 # analysed, QB_ECO_FROM (route, or the label of the round before: <run>/out/label.txt) -> label QB_ECO_TO (eco, eco2, ...:
 # one label per round of the ECO loop, common/block.sh, R92; reports and summary lines carry it).  New cells without a PT
 # location are placed (place_eco_cells), then every changed cell is legalised on free sites (filler / decap cells under
-# it removed), ECO-routed (route_eco, routing options of route.tcl), the emptied sites refilled (decap then FILL, as
-# route.tcl), hard route gate (common.tcl qb_route_close with 0 closure passes, R92: check_routes / check_lvs
+# it removed), ECO-routed (route_eco, routing options of route.tcl), the emptied sites refilled (decap then FILL under the poly
+# density bound, as route.tcl: common.tcl qb_fillers, R134), hard route gate (common.tcl qb_route_close with 0 closure passes, R92: check_routes / check_lvs
 # -check_child_cells all 0 or the step fails; no closure pass inside a round until it is local, PI decision, [M] there),
 # legality gate on the refilled layout (common.tcl qb_legality, R111).
 # No optimisation here: the change list is the whole ECO.
@@ -65,7 +65,7 @@ set rn [add_to_collection -unique $rn $ndr]
 if {![sizeof_collection $rn]} { error "$lab: nothing to route (no changed cell, no noise victim net ruled)" }
 qb_line "$lab route_eco nets [sizeof_collection $rn] (pins of $nc changed cells, [sizeof_collection $ndr] noise NDR nets)"
 route_eco -nets $rn -utilize_dangling_wires true -reroute modified_nets_first_then_others
-qb_fillers
+qb_fillers $lab
 qb_route_close $lab 0
 qb_pg_connect $lab
 # legality of the layout written out, after route_eco and the refill (R111; hunt round 13 on 1940fd4: the gate above ran

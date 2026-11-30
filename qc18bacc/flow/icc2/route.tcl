@@ -1,6 +1,7 @@
 # Routing (crosstalk-driven global / track routing, feedthrough NDR: qb_route_setup,
 # qb_feedthru_ndr, R74): kit antenna rules (Milkyway clf antennaRule_n65_<n>lm.tcl, read in ICC2 syntax), diodes ANTENNA, route_auto,
-# route_opt (MCMM setup / hold / DRV) twice, standard-cell decap + filler cells (site/pnr.tcl), route closure + hard gate
+# route_opt (MCMM setup / hold / DRV) twice, standard-cell decap + filler cells (site/pnr.tcl) under the poly density
+# bound QB_PO_DN_MAX (common.tcl qb_fillers / qb_po_dn, R134: DCAP -> FILL where the decaps put it above), route closure + hard gate
 # (common.tcl qb_route_close, R92: route_detail on the DRCs the capped detail routes of route_auto / route_opt leave, then
 # check_routes / check_lvs -check_child_cells all 0 or the step fails), legality gate (common.tcl qb_legality, R107).
 # Block label cts -> route.  route_opt fixes hold (R55: 122 ropt_h_inst buffers, 142 -> 0 func_ff hold violators before its
@@ -31,7 +32,7 @@ route_opt
 qb_io_load
 qb_io_lat route2
 route_opt
-qb_fillers
+qb_fillers route
 qb_route_close route
 # PG connectivity of the layout written out (R109, common.tcl qb_pg_connect, gated by signoff/verdict.py)
 qb_pg_connect route

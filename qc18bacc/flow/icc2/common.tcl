@@ -35,7 +35,8 @@
 #                       ANTENNA diodes, port nets checked with a minimum outside gate (no ZRT-311), timing-driven
 #                       global / track / detail routing, redundant via insertion after every detail route (R71)
 #   qb_feedthru_ndr     fixed-driver port nets P(FEEDTHRU) on a spacing NDR P(FEEDTHRU_NDR) (R74, route.tcl; the column's act_o)
-#   qb_fillers          decap (DCAP*, removed where they violate) then metal-free FILL* cells in every empty site
+#   qb_fillers <step>   decap (DCAP*, removed where they violate) then metal-free FILL* cells in every empty site, then
+#                       the poly density bound (R134, qb_po_dn: DCAP -> FILL down to QB_PO_DN_MAX; below)
 #   qb_route_close <step> [passes]  route closure (check_routes, route_detail on the stored DRCs, at most <passes> passes)
 #                       + hard gate (check_routes / check_lvs -check_child_cells true all 0) -> rpt/<step>_check_{routes,
 #                       lvs}.rpt, one summary line per pass and one for the gate (R92; route.tcl, eco.tcl)
@@ -84,6 +85,7 @@ source $::env(QC_FLOW)/site/pnr.tcl
 source $::QBF/common/lib_cells.tcl
 source $::QBF/common/kit.tcl
 source $::QBF/common/limits.tcl
+source $::QBF/common/act_chain.tcl   ;# (qb_act_in_commit: the flow commit of produced data, qb_poly_table)
 source $::QBF/common/eco_changes.tcl
 source $::env(QB_ICC2_CFG)
 set ::R $::env(QB_ICC2_RUN)
@@ -399,15 +401,148 @@ proc qb_feedthru_ndr {} {
     set_routing_rule $n -rule qb_feedthru
     qb_line "route feedthrough NDR qb_feedthru (spacing x $P(FEEDTHRU_NDR)) on [sizeof_collection $n] nets ($P(FEEDTHRU))"
 }
-# decaps (they carry M1) first and removed where they violate, then the metal-free FILL* close every remaining gap
-# (R54 ran both in one create_stdcell_fillers: the removed DCAPs left empty gaps, Calibre NW.S.1 / OD2.S.5 27 004)
-proc qb_fillers {} {
-    foreach {lc chk} [list $::QC_PNR_DCAP 1 $::QC_PNR_FILL 0] {
-        set fl {}; foreach c $lc { lappend fl */$c }
-        create_stdcell_fillers -lib_cells [get_lib_cells $fl]
-        connect_pg_net -automatic
-        if {$chk} { remove_stdcell_fillers_with_violation }
+# qb_fillers <step>: decaps (they carry M1) first and removed where they violate, then the metal-free FILL* close every
+# remaining gap (R54 ran both in one create_stdcell_fillers: the removed DCAPs left empty gaps, Calibre NW.S.1 / OD2.S.5
+# 27 004), then the poly density bound qb_po_dn <step> (R134) on the filled layout, from the poly area table qb_poly_table
+# made for this step.
+proc qb_fillers {step} {
+    qb_poly_table $step
+    qb_fill_cells $::QC_PNR_DCAP 1
+    qb_fill_cells $::QC_PNR_FILL 0
+    qb_po_dn $step
+}
+# qb_fill_cells <lib cells> <check>: create_stdcell_fillers of those cells in every empty site, PG connected; check 1:
+# the ones that violate removed again
+proc qb_fill_cells {lc chk} {
+    set fl {}; foreach c $lc { lappend fl */$c }
+    create_stdcell_fillers -lib_cells [get_lib_cells $fl]
+    connect_pg_net -automatic
+    if {$chk} { remove_stdcell_fillers_with_violation }
+}
+# Poly density bound of the fillers (R134).  Calibre PO.DN.1:H (drc deck: AREA(ALL_POLY) / AREA(CHIP) <= 0.40, ALL_POLY =
+# drawn poly 17;0 OR dummy poly 17;1, CHIP = the layout extent) failed act a134 at 0.410864 [M]: DCAP* 33.03 points
+# (DCAP64 alone 28.39), logic 5.94, FILL* 1.97, Calibre dummy poly 0.15.  The act logic covers 33.8 % of the rows and
+# the fillers put a DCAP in every empty site first; the column (r134) is at 0.2513.  The sum over the placed instances
+# of their master's ALL_POLY area equals Calibre's flat area of the cell layer exactly (R134 [M] a134 / r134: no poly
+# overlap between instances), so the bound is computed, not estimated:
+#   qb_poly_table <step>  the one producer of the per-master poly area table rpt/<step>_poly_area.txt: icc2/poly_area.py
+#                         (klayout, QC_KL_PY) on the kit cell GDS QC_PNR_GDS, at run time on the build host, stamped
+#                         with run dir, flow commit (common/act_chain.tcl qb_act_in_commit), step and the md5 of the
+#                         cell GDS by its role (cell_gds, common/env.sh qb_kit_files); kit data stays in the run dir
+#   qb_poly_read <step>   the table, gated: error when it is missing, malformed, or stale (a stamp other than this
+#                         run dir / commit / step / the cell GDS's md5 now)
+#   qb_po_density <areas> {<density> <master counts>}: sum over get_flat_cells -all (logic and physical-only cells) of
+#                         master poly area / die area (qb_die_area); error for a master the table does not have
+#   qb_po_dn <step>       above QB_PO_DN_MAX (common/limits.txt): DCAP instances removed and their sites refilled with
+#                         FILL* (qb_fill_cells), most poly-dense DCAP master (poly / cell area) first, as many as the
+#                         excess over the bound needs at the poly saved per swap (DCAP minus the FILL of its width), spread
+#                         evenly over the master's instances in row order; recomputed, at most 4 rounds (a DCAP whose
+#                         FILL has as much poly or more is never swapped: DCAP4 / FILL4).  At or below
+#                         the bound nothing changes (no swap, the layout as the fillers left it).  R134 [M] replay of
+#                         a134 label eco: 0.409143 -> 0.380000 by 8113 DCAP64 -> FILL64, route / LVS / PG / legality
+#                         gates PASS, Calibre ALL_POLY / extent 0.381706 (PO.DN.1:H 0 results); column r134: 0.248547,
+#                         0 swaps.  One summary line
+#                         "QB_PO_DN <step> before <d> after <d> limit <l> die_um2 <a> swapped <n> (<master> <n> ...)
+#                         fill_cells <n> -> <n>"; error (the pnr / eco step fails) when the table gate fails or the
+#                         density after is above the bound.  The Calibre DRC gate is unchanged: the bound keeps the
+#                         layout under the rule, Calibre still judges it.
+proc qb_poly_table_file {step} { return $::R/rpt/${step}_poly_area.txt }
+proc qb_poly_stamp {step} {
+    list run [file normalize $::R] commit [qb_act_in_commit] step $step md5 [lindex [exec md5sum $::QC_PNR_GDS] 0]
+}
+proc qb_poly_table {step} {
+    set f [qb_poly_table_file $step]
+    file delete -- $f
+    set s [qb_poly_stamp $step]
+    exec env PYTHONPATH=$::env(QC_KL_PY) $::env(QC_PY) $::QBF/icc2/poly_area.py $::QC_PNR_GDS $f \
+        [dict get $s run] [dict get $s commit] $step 2>@ stderr
+    return $f
+}
+proc qb_poly_read {step} {
+    set f [qb_poly_table_file $step]
+    if {![file readable $f]} { error "QB_PO_DN $step: no poly area table rpt/[file tail $f] (qb_poly_table)" }
+    set h [open $f]; set ls [split [string trimright [read $h] "\n"] "\n"]; close $h
+    if {![regexp {^QB_POLY_AREA run (\S+) commit (\S+) step (\S+) kit cell_gds md5 ([0-9a-f]{32}) layer 17 cells (\d+)$} \
+        [lindex $ls 0] -> r c s m n]} { error "QB_PO_DN $step: rpt/[file tail $f] header is not 'QB_POLY_AREA run .. commit .. step .. kit cell_gds md5 .. layer 17 cells <n>'" }
+    set now [qb_poly_stamp $step]
+    foreach {k v} [list run $r commit $c step $s md5 $m] {
+        if {$v ne [dict get $now $k]} { error "QB_PO_DN $step: rpt/[file tail $f] stale: $k $v, now [dict get $now $k]" }
     }
+    set a [dict create]
+    foreach l [lrange $ls 1 end] {
+        if {[llength $l] != 2 || ![string is double -strict [lindex $l 1]] || [lindex $l 1] < 0 || [dict exists $a [lindex $l 0]]} {
+            error "QB_PO_DN $step: rpt/[file tail $f] line '$l' is not '<new cell> <area>'"
+        }
+        dict set a {*}$l
+    }
+    if {[dict size $a] != $n || $n == 0} { error "QB_PO_DN $step: rpt/[file tail $f] has [dict size $a] cells, header $n" }
+    return $a
+}
+# die area (um2): the block boundary polygon (shoelace)
+proc qb_die_area {} {
+    set p [get_attribute [current_block] boundary]
+    set s 0.0
+    foreach a $p b [concat [lrange $p 1 end] [lrange $p 0 0]] { set s [expr {$s + [lindex $a 0] * [lindex $b 1] - [lindex $b 0] * [lindex $a 1]}] }
+    return [expr {abs($s) / 2.0}]
+}
+proc qb_po_density {pa} {
+    set cnt [dict create]
+    foreach r [get_attribute -quiet [get_flat_cells -all -quiet] ref_name] { dict incr cnt $r }
+    set s 0.0; set miss {}
+    foreach m [lsort [dict keys $cnt]] {
+        if {![dict exists $pa $m]} { lappend miss $m; continue }
+        set s [expr {$s + [dict get $cnt $m] * [dict get $pa $m]}]
+    }
+    if {[llength $miss]} { error "QB_PO_DN: masters without a poly area in the table: [join $miss { }]" }
+    return [list [expr {$s / [qb_die_area]}] $cnt]
+}
+proc qb_po_dn {step} {
+    set lim [qb_limit QB_PO_DN_MAX]
+    set pa [qb_poly_read $step]
+    set A [qb_die_area]
+    set nfill {{cnt} { set n 0; foreach m [concat $::QC_PNR_DCAP $::QC_PNR_FILL] { if {[dict exists $cnt $m]} { incr n [dict get $cnt $m] } }; return $n }}
+    lassign [qb_po_density $pa] d0 cnt
+    set f0 [apply $nfill $cnt]
+    set d $d0; set sw [dict create]
+    if {$d0 > $lim} {
+        # DCAP masters by poly density (poly / cell area), each with the poly of the FILL of its width (0: none)
+        set ms {}
+        foreach m $::QC_PNR_DCAP {
+            set lc [index_collection [get_lib_cells */$m] 0]
+            set w [get_attribute $lc width]; set fp 0.0
+            foreach x $::QC_PNR_FILL {
+                if {abs([get_attribute [index_collection [get_lib_cells */$x] 0] width] - $w) < 1e-6} { set fp [dict get $pa $x] }
+            }
+            lappend ms [list $m [expr {[dict get $pa $m] / ($w * [get_attribute $lc height])}] [expr {[dict get $pa $m] - $fp}]]
+        }
+        set ms [lsort -real -decreasing -index 1 $ms]
+        for {set k 0} {$d > $lim && $k < 4} {incr k} {
+            set need [expr {($d - $lim) * $A}]; set rm {}
+            foreach x $ms {
+                lassign $x m - save
+                if {$need <= 0} break
+                if {$save <= 0} continue
+                set cs [get_flat_cells -all -quiet -filter "ref_name==$m"]
+                set N [sizeof_collection $cs]
+                if {!$N} continue
+                set n [expr {min($N, int(ceil($need / $save)))}]
+                # spread evenly over the master's instances in row order (y, then x)
+                set o [lsort -real -index 2 [lsort -real -index 1 [lmap c [get_object_name $cs] xy [get_attribute $cs origin] {
+                    list $c {*}$xy }]]]
+                for {set i 0} {$i < $n} {incr i} { lappend rm [lindex $o [expr {int(($i + 0.5) * $N / $n)}] 0] }
+                dict incr sw $m $n
+                set need [expr {$need - $n * $save}]
+            }
+            if {![llength $rm]} break
+            remove_cells [get_flat_cells -all $rm]
+            qb_fill_cells $::QC_PNR_FILL 0
+            lassign [qb_po_density $pa] d cnt
+        }
+    }
+    set n [expr {[dict size $sw] ? [tcl::mathop::+ {*}[dict values $sw]] : 0}]
+    qb_line [format "QB_PO_DN %s before %.6f after %.6f limit %s die_um2 %.3f swapped %d (%s) fill_cells %d -> %d" $step $d0 $d $lim $A \
+        $n [expr {$n ? $sw : "none"}] $f0 [apply $nfill $cnt]]
+    if {$d > $lim} { error "QB_PO_DN $step: poly density [format %.6f $d] above QB_PO_DN_MAX $lim after $n DCAP -> FILL swaps" }
 }
 # Route closure + hard gate (R92, PI decision): route.tcl after the last route_opt, eco.tcl after route_eco, each after
 # qb_fillers, i.e. on the layout that is written out.
