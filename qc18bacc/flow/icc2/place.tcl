@@ -21,8 +21,9 @@ set_clock_routing_rules -rules qb_clk -min_routing_layer M3 -max_routing_layer M
 qb_hold_reserve
 # pre-route correlation (R98; common.tcl qb_preroute, blocks with P(PREROUTE_*)): place_opt sees what routing adds
 qb_preroute on
-# input-port isolation (R88; common.tcl qb_isolate_ports, blocks with P(ISOLATE)): ICC2 set_isolate_ports, the buffers
-# inserted by place_opt's initial_drc stage, then pulled to their port terminals (qb_isolate_magnet) before optimisation
+# port isolation (common.tcl qb_isolate_ports: the inputs of P(ISOLATE), R88, and every output port net with an internal
+# load, R137): ICC2 set_isolate_ports, the buffers inserted by place_opt's initial_drc stage, then pulled to their port
+# terminals (qb_isolate_magnet) before optimisation
 if {[qb_isolate_ports]} {
     place_opt -to initial_drc
     qb_isolate_magnet

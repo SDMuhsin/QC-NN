@@ -720,12 +720,20 @@ blk_post() {
           e=out/etm/${BLK_TOP}_$c; rm -f "$e.lib" "${e}_lib.db" "${e}_ref.txt"
           i=$(blk_md5 "out/$BLK_TOP.v" "out/${BLK_TOP}_${c}_pt.spef.gz") || { r=1; continue; }
           q=0; QC_CORNER=$c qb_pt -nosignoff "etm_$c.log" pt_shell -f "$QBF/signoff/etm/etm.tcl" || q=1
-          w=$(blk_etm_warnings "etm_$c.log"); [ $? = 1 ] || { head -n 3 <<< "$w"; echo "ETM $c: MEXT-6/80/81/97 or extract_model warnings not in signoff/etm/warn_allow.txt (blk_etm_warnings)"; q=1; }
+          # (the first 3 offending lines, then their count per message ID, R137: act a136's 22 MEXT-75 lines showed as 3)
+          w=$(blk_etm_warnings "etm_$c.log"); [ $? = 1 ] || { head -n 3 <<< "$w"; blk_warn_ids "ETM $c:" <<< "$w"; echo "ETM $c: MEXT-6/80/81/97 or extract_model warnings not in signoff/etm/warn_allow.txt (blk_etm_warnings)"; q=1; }
           [ -s "$e.lib" ] && [ -s "${e}_lib.db" ] && [ -s "${e}_ref.txt" ] && ! [ "${e}_lib.db" -ot "$e.lib" ] && ! [ "${e}_ref.txt" -ot "${e}_lib.db" ] \
               || { echo "ETM $c: $e.lib / _lib.db / _ref.txt missing, empty or out of order"; q=1; }
           [ $q = 0 ] && blk_chain etm "$c" "$l" "$i" "$e.lib" "${e}_lib.db" "${e}_ref.txt" "etm_$c.log" "etm_$c.log.time" "etm_${c}_parasitics.log" || r=1
           echo "ETM $c $(grep -c 'RC-011' "etm_$c.log") RC-011 lines"
       done; exit $r )
+}
+# blk_warn_ids <prefix>: one line "<prefix> <n> lines <ID>" per message ID of the lines on stdin: the "(<ID>)" at the
+# line end (as blk_etm_warnings), else the first one in the line, else "no ID"
+blk_warn_ids() {
+    awk -v P="$1" 'NF { if (!match($0, /\([A-Z]+-[0-9]+\) *$/)) match($0, /\([A-Z]+-[0-9]+\)/)
+                        i = RSTART ? substr($0, RSTART + 1, RLENGTH - 1) : "no ID"; sub(/\).*/, "", i); n[i]++ }
+                   END { for (i in n) printf "%s %d lines %s\n", P, n[i], i }' | LC_ALL=C sort
 }
 # blk_etm_warnings <log>: the lines of an ETM extraction log with a message the ETM must not have; exit status 0 / 1 =
 # found / none (as grep), 2 = error (no log, or an allow-list line not "<ID> -- <reason>" or naming one of the four).

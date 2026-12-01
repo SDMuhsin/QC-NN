@@ -42,10 +42,13 @@
 #                       + hard gate (check_routes / check_lvs -check_child_cells true all 0) -> rpt/<step>_check_{routes,
 #                       lvs}.rpt, one summary line per pass and one for the gate (R92; route.tcl, eco.tcl)
 #   qb_hold_reserve     netlist-targeted hold-cell reservation (R87, P(HOLD_RESERVE); place.tcl)
-#   qb_isolate_ports    input-port isolation buffers by ICC2 set_isolate_ports (R88, P(ISOLATE); place.tcl before place_opt)
+#   qb_isolate_ports    port isolation buffers by ICC2 set_isolate_ports (place.tcl before place_opt): the input ports of
+#                       P(ISOLATE) (R88) and, in every block, each output port whose net has an internal load (R137,
+#                       qb_isolate_out_set: derived from the netlist)
 #   qb_isolate_magnet   isolation buffers pulled to their port terminals (magnet_placement, legalize_only; place.tcl)
-#   qb_isolate_report <step>  isolation gate (each loaded P(ISOLATE) port drives exactly one buffer, no unloaded one but
-#                       the declared P(ISOLATE_UNLOADED), R114) + count / area / stub
+#   qb_isolate_report <step>  isolation gate (no output port net with an internal load, every block, R137; each loaded
+#                       P(ISOLATE) port drives exactly one buffer, no unloaded one but the declared P(ISOLATE_UNLOADED),
+#                       R114) + count / area / stub
 #   qb_flatten          logical hierarchy flattened at init (R91, ungroup_cells -all -flatten; init.tcl) + gate
 #   qb_eco_names <chg>  PT change-list gate (R89 / R91, eco.tcl): every cell / net / pin / port the change list names
 #                       exists, lib cells applied, every new cell = PT's new-cell record (lib cell, load pins); counts +
@@ -680,61 +683,118 @@ proc qb_isolate_port_set {} {
     global P
     set ports [get_ports $P(ISOLATE) -filter "direction==in"]
     if {![sizeof_collection $ports]} { error "qb_isolate_ports: no input port matches $P(ISOLATE)" }
+    return [qb_isolate_can $ports P(ISOLATE)]
+}
+# <ports> if set_isolate_ports can isolate each of them: an error naming <what> on a clock source or a dont_touch port
+# net, which it skips without a message (man set_isolate_ports)
+proc qb_isolate_can {ports what} {
     set cs [get_attribute -quiet [get_clocks -quiet] sources]
     if {[sizeof_collection $cs]} {
         set ck [remove_from_collection -intersect $ports $cs]
-        if {[sizeof_collection $ck]} { error "qb_isolate_ports: P(ISOLATE) matches clock source [get_object_name $ck]" }
+        if {[sizeof_collection $ck]} { error "qb_isolate_ports: $what matches clock source [get_object_name $ck]" }
     }
     set dt [filter_collection [get_nets -quiet -of_objects $ports] "dont_touch==true"]
-    if {[sizeof_collection $dt]} { error "qb_isolate_ports: [sizeof_collection $dt] dont_touch port nets, e.g. [get_object_name [index_collection $dt 0]]" }
+    if {[sizeof_collection $dt]} { error "qb_isolate_ports: $what: [sizeof_collection $dt] dont_touch port nets, e.g. [get_object_name [index_collection $dt 0]]" }
     return $ports
+}
+# Output-port isolation (R137): every output port whose net also loads an internal pin gets one buffer between its driver
+# and the port, so the port net is buffer -> port only.  Why [M] act a136: the act registers its own output ports (RTL
+# qb_act2.sv dsc1 <= {d_vld, d_ctx, d_first, ...}), so 22 d_* port nets also loaded a flop D pin; extract_model warned
+# MEXT-75 (port connected with both input and output pins), which blk_etm_warnings fails, and the ETM pin capacitance
+# included that D pin (d_first 0.009783 vs the netlist reference's port net wire 0.008576 pF; etmcheck capacitance).  The
+# set is the netlist's (no list in a block config), isolated as the inputs (qb_isolate_ports: same driver, same ICC2
+# command, magnet); a block without such a port (column, rgr) is unchanged.  qb_isolate_report fails any such port net
+# at place, route and every ECO label.
+proc qb_names {c} { expr {[sizeof_collection $c] ? [get_object_name $c] : {}} }   ;# names of a collection, {} if empty
+proc qb_isolate_out_set {} {   # the output ports whose net has a leaf input pin (an internal load)
+    set out {}
+    foreach_in_collection p [get_ports -quiet -filter "direction==out"] {
+        if {[sizeof_collection [get_pins -quiet -leaf -of_objects [get_nets -quiet -of_objects $p] -filter "direction==in"]]} { set out [add_to_collection $out $p] }
+    }
+    return $out
 }
 # port-name families of a port collection with their counts (log lines)
 proc qb_port_families {ports} {
     foreach n [get_object_name $ports] { incr f([regsub {\[\d+\]$} $n {}]) }
     return [join [lmap k [lsort [array names f]] { string cat $k : $f($k) }]]
 }
-proc qb_isolate_ports {} {
-    global P
-    if {![info exists P(ISOLATE)]} { return 0 }
-    set ports {}; set nu 0; set all [qb_isolate_port_set]
-    set ud [qb_isolate_unloaded $all]
-    if {[llength $ud]} { error "qb_isolate_ports: [llength $ud] P(ISOLATE) ports without a load, not declared in P(ISOLATE_UNLOADED): [lrange $ud 0 4]" }
-    foreach_in_collection p $all {
-        if {[sizeof_collection [get_pins -quiet -leaf -of_objects [get_nets -quiet -of_objects $p] -filter "direction==in"]]} { lappend ports $p } else { incr nu }
-    }
-    set ports [get_ports $ports]
+# set_isolate_ports on <ports> (driver: the narrowest data buffer, above) and its read-back; returns the driver's log text
+proc qb_isolate_set {ports} {
     lassign [qb_lib_cell_min [qb_data_buffers]] wd ht bc
     set cap [get_attribute -quiet [index_collection [get_lib_pins -quiet -of_objects [index_collection [get_lib_cells */$bc] 0] -filter "direction==in"] 0] capacitance]
     # (-driver excludes -type, a buffer being the default; Q-2019.12 errors on both and goes on: R88 [M])
     set_isolate_ports -driver $bc $ports
     redirect -variable ri { report_isolate_ports $ports }
     if {![regexp {(\d+) of (\d+) ports are isolate_ports} $ri -> a b] || $a != [sizeof_collection $ports]} { error "qb_isolate_ports: report_isolate_ports [string range $ri end-200 end]" }
-    set rest [remove_from_collection [get_ports -filter "direction==in"] $ports]
-    qb_line [format "isolate ports %d (%s) unloaded %d driver %s (%.3f x %.3f um, I cap %s pF; narrowest of %s) inputs not isolated %d (%s)" \
-        [sizeof_collection $ports] [qb_port_families $ports] $nu $bc $wd $ht $cap [join [qb_data_buffers] /] [sizeof_collection $rest] [qb_port_families $rest]]
-    return 1
+    return [format "driver %s (%.3f x %.3f um, I cap %s pF; narrowest of %s)" $bc $wd $ht $cap [join [qb_data_buffers] /]]
+}
+# the loaded input ports of P(ISOLATE) and the output ports of qb_isolate_out_set (their names in ::QB_ISOLATE_OUT for
+# qb_isolate_magnet / qb_isolate_report of the place session); 1 if any port is isolated
+proc qb_isolate_ports {} {
+    global P
+    set any 0
+    if {[info exists P(ISOLATE)]} {
+        set ports {}; set nu 0; set all [qb_isolate_port_set]
+        set ud [qb_isolate_unloaded $all]
+        if {[llength $ud]} { error "qb_isolate_ports: [llength $ud] P(ISOLATE) ports without a load, not declared in P(ISOLATE_UNLOADED): [lrange $ud 0 4]" }
+        foreach_in_collection p $all {
+            if {[sizeof_collection [get_pins -quiet -leaf -of_objects [get_nets -quiet -of_objects $p] -filter "direction==in"]]} { lappend ports $p } else { incr nu }
+        }
+        set ports [get_ports $ports]
+        set drv [qb_isolate_set $ports]
+        set rest [remove_from_collection [get_ports -filter "direction==in"] $ports]
+        qb_line [format "isolate ports %d (%s) unloaded %d %s inputs not isolated %d (%s)" \
+            [sizeof_collection $ports] [qb_port_families $ports] $nu $drv [sizeof_collection $rest] [qb_port_families $rest]]
+        set any 1
+    }
+    set out [qb_isolate_out_set]; set ::QB_ISOLATE_OUT [qb_names $out]
+    set no [sizeof_collection [get_ports -quiet -filter "direction==out"]]
+    if {[sizeof_collection $out]} {
+        set drv [qb_isolate_set [qb_isolate_can $out "output ports with an internal load"]]
+        qb_line [format "isolate outputs %d of %d with an internal load (%s) %s" [sizeof_collection $out] $no [qb_port_families $out] $drv]
+        set any 1
+    } else { qb_line "isolate outputs 0 of $no with an internal load" }
+    return $any
 }
 # isolation buffers to their pins (place.tcl, between place_opt -to initial_drc, which inserts them, and -from initial_opto):
 # ICC2 places them by wire length, not at the pin (R88 [M] r88 first place: port -> buffer Manhattan p50 44.6, max 430.9 um,
-# 141 s_rd stubs > 200 um, i.e. still long port-driven nets).  ICC2's magnet_placement pulls each port's one load (the
-# buffer, -cells) next to the port terminal and marks it legalize_only, so later placement leaves it there while
-# optimisation may still size it.
+# 141 s_rd stubs > 200 um, i.e. still long port-driven nets).  ICC2's magnet_placement pulls each port's buffer (-cells:
+# an input port's one load; R137, an isolated output port's driver, its net having no internal load) next to the port
+# terminal and marks it legalize_only, so later placement leaves it there while optimisation may still size it.
 proc qb_isolate_magnet {} {
+    global P
     set ports {}; set bufs {}
-    foreach_in_collection p [qb_isolate_port_set] {
-        set ld [get_pins -quiet -leaf -of_objects [get_nets -quiet -of_objects $p] -filter "direction==in"]
-        if {[sizeof_collection $ld] == 1} { lappend ports $p; lappend bufs [get_cells -of_objects $ld] }
+    set iso ""
+    if {[info exists P(ISOLATE)]} { set iso [qb_isolate_port_set] }
+    if {[llength $::QB_ISOLATE_OUT]} { set iso [add_to_collection $iso [get_ports $::QB_ISOLATE_OUT]] }
+    foreach_in_collection p $iso {
+        set n [get_nets -quiet -of_objects $p]; set dir [get_attribute $p direction]
+        set ld [get_pins -quiet -leaf -of_objects $n -filter "direction==$dir"]
+        if {[sizeof_collection $ld] == 1 && ($dir eq "in" || ![sizeof_collection [get_pins -quiet -leaf -of_objects $n -filter "direction==in"]])} {
+            lappend ports $p; lappend bufs [get_cells -of_objects $ld]
+        }
     }
     set n [sizeof_collection [magnet_placement -cells [get_cells $bufs] -mark_legalize_only -get_collection [get_ports $ports]]]
     qb_line "place isolate magnet ports [llength $ports] cells pulled $n legalize_only"
 }
-# isolation gate + metrics (place.tcl, route.tcl, eco.tcl): every loaded P(ISOLATE) port net has exactly one leaf load, a
-# one-input buffer cell: a data buffer, a CKBD<n> (optimisation re-sizes through the clock buffers) or a hold cell, which
-# hold fixing puts on the stub in front of the isolation buffer (R88 [M] r88 route: 216 ports, e.g. pf[640] -> DEL005);
-# error otherwise.  Port-loading cells, their area (all kinds), the stub as Manhattan port-to-load-pin distance and routed wire
+# isolation gate + metrics (place.tcl, route.tcl, eco.tcl): no output port net has an internal load (every block, R137;
+# logged with the driver refs of the outputs this session isolated, i.e. at place); every loaded P(ISOLATE) port net has
+# exactly one leaf load, a one-input buffer cell: a data buffer, a CKBD<n> (optimisation re-sizes through the clock
+# buffers) or a hold cell, which hold fixing puts on the stub in front of the isolation buffer (R88 [M] r88 route: 216
+# ports, e.g. pf[640] -> DEL005); error otherwise.  Port-loading cells, their area (all kinds), the stub as Manhattan
+# port-to-load-pin distance and routed wire
 proc qb_isolate_report {step} {
     global P
+    set lo [qb_isolate_out_set]; set dr ""
+    if {[info exists ::QB_ISOLATE_OUT] && [llength $::QB_ISOLATE_OUT]} {
+        foreach_in_collection p [get_ports $::QB_ISOLATE_OUT] {
+            incr dc([get_attribute [get_cells -of_objects [get_pins -leaf -of_objects [get_nets -of_objects $p] -filter "direction==out"]] ref_name])
+        }
+        set dr " isolated [llength $::QB_ISOLATE_OUT] driver refs [join [lmap k [lsort [array names dc]] { string cat $k : $dc($k) }]]"
+    }
+    qb_line [format "%s isolate outputs with an internal load %d of %d %s%s" $step [sizeof_collection $lo] \
+        [sizeof_collection [get_ports -quiet -filter "direction==out"]] [lrange [qb_names $lo] 0 4] $dr]
+    if {[sizeof_collection $lo]} { error "qb_isolate_report $step: [sizeof_collection $lo] output port nets with an internal load, e.g. [lrange [qb_names $lo] 0 4]" }
     if {![info exists P(ISOLATE)]} return
     set ok [lsort -unique [concat [qb_data_buffers] [qb_hold_cells]]]
     set ni 0; set nu 0; set bad {}; set area 0.0; set mm {0 -}; set mr {0 -}; set all [qb_isolate_port_set]

@@ -21,9 +21,11 @@ max_transition, each port's netlist capacitance).  Exit 1 on any of:
              qb_etm_context).
   arcs       (R111; hunt round 13 on 1940fd4: an input that lost its setup / hold arc, or an output without a clock -> out
              arc, passed) every input that is not a clock pin (clock : true) has a setup_* and a hold_* arc related to a
-             clock pin, every output a rising_edge / falling_edge arc related to a clock pin, a max and a min one
-             (min_delay_flag), unless signoff/etm/arc_except.txt declares it, with its reason: untimed inputs (none since R132:
-             rst_n, before a false path, is a clocked input),
+             clock pin, or (R137) a recovery_* and a removal_* arc related to a clock pin (an asynchronous input: [M] act
+             a136 rst_n, its async-only reset, has recovery_rising / removal_rising from clk; the column's rst_n setup /
+             hold), not one arc of each pair, every output a rising_edge / falling_edge arc related to a clock pin, a max
+             and a min one (min_delay_flag), unless signoff/etm/arc_except.txt declares it, with its reason: untimed inputs
+             (none since R132: rst_n, before a false path, is a clocked input),
              feedthrough outputs (the column's act_o[b], whose required arcs are then the max and min combinational arcs
              from its declared input act[b]).  [M] rgr rg5cf6581a ss:
              100 data inputs setup + hold, 18 outputs clock -> out (max + min), rst_n untimed; column r100 ss: 6957 data inputs, 787
@@ -133,8 +135,9 @@ for m in buses:
     for q in inner: pin[q.group(1)][2].extend(ba)
 miss = sorted(set(rcap) - seen)
 if miss: flag('capacitance', '%d reference ports without a pin (%s)' % (len(miss), ' '.join(miss[:3])))
-# arcs per pin: data inputs setup + hold, outputs clock -> out, but the clock pins and the declared exceptions
-clocks = {p for p, (_, ck, _) in pin.items() if ck}; cnt = dict.fromkeys(('clock', 'data_in', 'untimed', 'clock_out', 'feedthrough'), 0)
+# arcs per pin: data inputs setup + hold, asynchronous inputs recovery + removal, outputs clock -> out, but the clock pins and the declared exceptions
+clocks = {p for p, (_, ck, _) in pin.items() if ck}; cnt = dict.fromkeys(('clock', 'data_in', 'async_in', 'untimed', 'clock_out', 'feedthrough'), 0)
+CHECKS = (('data_in', ('setup', 'hold')), ('async_in', ('recovery', 'removal')))   # an input's check arc pairs (R137: async)
 def exception(p, kind):   # (match, related pin template) of the first declared exception of <kind> matching pin p, or None
     return next(((x, rel) for k, rx, rel, _ in EXC if k == kind for x in [re.fullmatch(rx, p)] if x), None)
 for p, (d, ck, arcs) in pin.items():
@@ -143,9 +146,10 @@ for p, (d, ck, arcs) in pin.items():
         if ck: cnt['clock'] += 1
         elif exception(p, 'untimed'): cnt['untimed'] += 1
         else:
-            m = [k for k in ('setup', 'hold') if not any(tt.startswith(k + '_') and rp in clocks for tt, rp, _ in arcs)]
-            if m: flag('arcs', '%s (input) no %s arc from a clock pin' % (p, ' / '.join(m)))
-            else: cnt['data_in'] += 1
+            m = {c: [k for k in ks if not any(tt.startswith(k + '_') and rp in clocks for tt, rp, _ in arcs)] for c, ks in CHECKS}
+            ok = next((c for c, _ in CHECKS if not m[c]), None)
+            if ok: cnt[ok] += 1
+            else: flag('arcs', '%s (input) no %s arc from a clock pin' % (p, ' nor '.join(' / '.join(m[c]) for c, _ in CHECKS)))
     if d != 'input':   # a max and a min (min_delay_flag) delay arc each
         ft = exception(p, 'feedthrough')
         if ft:
