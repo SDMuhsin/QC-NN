@@ -51,6 +51,9 @@ qb_clk_tran $csign
 qb_line "cts clock_path max_transition: build target $ctran ns (SDC set_clock_transition, during clock_opt), sign-off limit $csign ns (QC_CLK_TRAN_MAX, from here on) in [sizeof_collection [all_scenarios]] scenarios"
 qb_legality cts
 qb_io_lat cts
+# the IO loads and the drive model again on the post-clock_opt netlist (R138: its hold fixing put BUFFD0 buffers between
+# the y_o flops and the ports, so the model measured before clock_opt named a driver the label no longer has)
+qb_io_load
 redirect $::R/rpt/cts_clock_qor.rpt { report_clock_qor -type summary }
 foreach l [split [exec cat $::R/rpt/cts_clock_qor.rpt] "\n"] { if {[regexp {qb_clk} $l]} { qb_line "cts [regsub -all {\s+} [string trim $l] { }]" } }
 # clock DRC on the detail-routed clock nets, per scenario (tran / cap / fanout / length counts): a clock-gate output

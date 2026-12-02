@@ -57,7 +57,7 @@ set ::QB5_BUDGET [concat {*}[lmap {d pats mx mn subu} [qb7_budget] { list $d $pa
 source [file join [file dirname [file normalize [info script]]] .. col io_budget.tcl]
 # Column 0's act-input record (common/act_chain.tcl qb_act_in_*): act[b] drives column 0's act[b], so its load in P&R
 # (icc2.cfg P(IO_LOAD)) and sign-off (signoff/pt/act_blk.tcl) is column 0's own act[b] net, and the sign-off holds act[b]
-# to the driver and transitions column 0 assumed.  One producer: the column run ACT_COLRUN (blocks/act/act.env; run.sh
+# to the act drive model column 0 assumed (driver, its input slews, act wire: R138).  One producer: the column run ACT_COLRUN (blocks/act/act.env; run.sh
 # exports it), its post step's out/act_in_<corner>.txt.  qb7_col_in <corner> returns the record (qb_act_in_parse) once it
 # is fresh, error otherwise:
 #   chain   the column's post record of the corner holds for its label of out/ (common/block.sh blk_chain_check pt: the

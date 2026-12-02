@@ -18,15 +18,16 @@
 #                       virtual-route cap scale (late and early: one per corner, ICC2 NEX-026) + extra setup uncertainty
 #                       for place_opt / clock_opt, off from route
 #   qb_done <step> [as] dont_use gate (common/lib_cells.tcl qb_dont_use_gate, R77: no QC_DONT_USE lib cell usable, no
-#                       instance of one), save (as 1: save the current block as label <step>, the init step), log the
+#                       instance of one), drive-model cancellation re-measured (qb_io_drv_check: gated from cts on,
+#                       logged at place), save (as 1: save the current block as label <step>, the init step), log the
 #                       step end in <run>/summary.txt, QB_ICC2_DONE marker for the wrapper
 #   qb_io_load          per-bit IO loads: P(IO_LOAD) = {measure apply} procs of P(IO_BUDGET)
 #                       (command prefixes; column: blocks/col/io_budget.tcl qb5_io_caps act / qb5_io_load act_o, act_o[b] = own act[b] net;
 #                       act source: blocks/act/io_budget.tcl qb7_col_caps_icc2, act[b] = column 0's act[b] net from its record),
 #                       called per scenario on the current timing (placement estimate or routed); cts.tcl, route.tcl;
-#                       then P(IO_TRAN) = {measure apply diff} input transitions from the block's own outputs (column:
-#                       act[b] = the act chain window around the own act_o[b] transition, R71 / R135), two measure /
-#                       apply rounds, residual logged
+#                       then P(IO_DRV) = {in out to [bounds]} the chain drive model of the inputs (R138, column: act[b]
+#                       driven by the own act_o[b] QB5_FT, blocks/col/io_budget.tcl qb5_io_drv_*), two measure / apply
+#                       rounds, residual logged, then the drive delay cancelled and gated in every scenario
 #   qb_io_lat <step>    compute_clock_latency (I/O latency = median sink latency, derated per check: R77, below) + log
 #   qb_qor <step>       QoR lines (cells, utilization, DRV count, WNS / TNS / NVE per scenario) + rpt/<step>_{qor,drv}.rpt
 #   qb_line <text>      append a line to <run>/summary.txt (and the log)
@@ -253,24 +254,56 @@ proc qb_io_load {} {
         redirect -variable r { {*}$apply $m([get_object_name $s]) }
         qb_line "io_load [get_object_name $s]: [lindex [regexp -inline -line {QB.*_LOAD.*$} $r] 0]"
     }
-    # input transitions measured on the block's own outputs (P(IO_TRAN) = {measure apply diff}; column: act[b] = the window around its own
-    # act_o[b] transition, io_budget.tcl qb5_io_tran*), after the loads: every scenario measured, then applied; the second
-    # round logs how far the first moved them (PrimeTime iterates to its fixed point at sign-off, col_blk.tcl)
-    if {[info exists P(IO_TRAN)]} {
-        lassign $P(IO_TRAN) tmeasure tapply tdiff
+    # chain drive model of the inputs (R138; P(IO_DRV) = {<in> <out> <to> [<bounds command>]}, blocks/col/io_budget.tcl
+    # qb5_io_drv_*: <in>[b] driven by the own <out>[b] driver with its own input slew and <out>[b] wire; column: act / act_o,
+    # the act chain's bounds), after the loads: two rounds of every scenario measured, then applied (the second logs how
+    # far the first moved the driver slews; PrimeTime iterates to its fixed point at sign-off, col_blk.tcl), then the
+    # drive delay cancelled per bit / edge / active check type (every scenario measured, then set) and re-measured: an
+    # error unless |port arrival - budget| <= QB5_DRV_CANCEL in every scenario
+    if {[info exists P(IO_DRV)]} {
+        lassign $P(IO_DRV) in out to bcmd
+        set bd [expr {$bcmd eq "" ? {1 1 1} : [{*}$bcmd]}]
         foreach i {1 2} {
             update_timing
-            foreach_in_collection s [get_scenarios] { current_scenario $s; set t([get_object_name $s]) [{*}$tmeasure] }
+            foreach_in_collection s [get_scenarios] { current_scenario $s; set t([get_object_name $s]) [qb5_io_drv $out] }
             set d 0.0
             foreach_in_collection s [get_scenarios] {
                 set n [get_object_name $s]; current_scenario $s
-                if {[info exists t0($n)]} { set d [expr {max($d, [{*}$tdiff $t0($n) $t($n)])}] }
-                redirect -variable r { {*}$tapply $t($n) }
-                qb_line "io_tran $i $n: [lindex [regexp -inline -line {QB.*_TRAN .*$} $r] 0]"
+                if {[info exists t0($n)]} { set d [expr {max($d, [qb5_io_drv_diff $t0($n) $t($n)])}] }
+                redirect -variable r { qb5_io_drv_apply $in $t($n) $bd }
+                qb_line "io_drv $i $n: [lindex [regexp -inline -line {QB5_IO_DRV .*$} $r] 0]"
             }
-            if {$i > 1} { qb_line [format "io_tran residual %.5f ns (round 2 vs 1, max over scenarios)" $d] }
+            if {$i > 1} { qb_line [format "io_drv residual %.5f ns (driver slews, round 2 vs 1, max over scenarios)" $d] }
             array set t0 [array get t]
         }
+        update_timing
+        foreach_in_collection s [get_scenarios] {
+            set n [get_object_name $s]; current_scenario $s
+            set bud($n) [qb5_io_drv_budget $in]; set dl($n) [qb5_io_drv_delays $in $to]
+        }
+        foreach_in_collection s [get_scenarios] { set n [get_object_name $s]; current_scenario $s; qb5_io_drv_set $in $dl($n) $bud($n) }
+        qb_io_drv_check cancel 1
+    }
+    current_scenario $s0
+}
+# qb_io_drv_check <tag> <gate>: the drive-delay cancellation of P(IO_DRV) re-measured in every scenario against the
+# budget (qb5_io_drv_budget), one "io_drv <tag> <scenario>" line each; <gate> 1: an error when a residual exceeds
+# QB5_DRV_CANCEL.  qb_io_load (tag cancel) and every label save from CTS on (qb_done, tag label <step>; R138: clock_opt
+# replaced the drivers the CTS model was measured on, [M] r138y cts label residual 0.70 ps func_wcl while the in-step gate
+# had passed); at the place label (no drive model yet: the residual is the bare drive delay) logged only; init / floorplan not measured
+proc qb_io_drv_check {tag gate} {
+    global P
+    if {![info exists P(IO_DRV)]} return
+    source $P(IO_BUDGET)
+    set in [lindex $P(IO_DRV) 0]; set to [lindex $P(IO_DRV) 2]
+    set s0 [current_scenario]
+    update_timing
+    foreach_in_collection s [get_scenarios] {
+        set n [get_object_name $s]; current_scenario $s
+        set bud [qb5_io_drv_budget $in]
+        set res [qb5_io_drv_resid [qb5_io_drv_delays $in $to] $bud]
+        qb_line [format "io_drv %s %s: %s budget -max %.4f -min %.4f, checks {%s}, residual %.6f ns%s" $tag $n $in {*}$bud [qb5_io_drv_types] $res [expr {$gate ? "" : " (not gated: no drive model before CTS)"}]]
+        if {$gate} { qb5_io_drv_gate $in $res }
     }
     current_scenario $s0
 }
@@ -335,6 +368,7 @@ proc qb_done {step {as 0}} {
     # ("dont_use <label> ...": every caller's <step> is the block label it saves, init .. route, eco, eco2, ...; R109
     # signoff/verdict.py gates the lines of the labels out/ was built through)
     qb_line [qb_dont_use_gate $step 1]
+    if {$step ni {init floorplan}} { qb_io_drv_check "label $step" [expr {$step ne "place"}] }
     if {$as} { save_block -as $P(TOP)/$step } else { save_block }
     save_lib
     qb_line "$step done [clock format [clock seconds] -format %T -gmt 1]"

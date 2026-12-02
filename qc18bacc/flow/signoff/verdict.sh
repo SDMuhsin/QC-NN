@@ -13,7 +13,7 @@
 # hold, recovery, removal, max transition, max capacitance, clock max transition, min pulse width, min period, coverage
 # with the unclocked inputs, R109;
 # noise on the block's noise state with its driver-model counts; opt-in: the column's act load pins, the act source's
-# act[b] driver and transitions against column 0's act-input record (act_contract); a key outside these fails,
+# act[b] driver, driver input slews and wire against column 0's act-input record (act_contract, R138); a key outside these fails,
 # R107), the chip top's clock latency
 # file (= the session's QB_PT_LAT line), the annotation split, the dont_use gate, the ETM (log, files, etmcheck) and the
 # freshness chain netlist -> fill DEF -> SPEF -> PT -> ETM (file times, fresh_*; and by content, md5_pt / md5_etm: the md5

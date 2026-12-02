@@ -7,23 +7,12 @@
 # act[b] drives column 0's act[b]: its load is column 0's own act[b] net of this corner, per bit, from the column run's
 # act-input record (blocks/act/io_budget.tcl qb7_col_in: one producer, freshness-checked; as ICC2, blocks/act/icc2.cfg
 # P(IO_LOAD)), and the session holds act[b] to column 0's assumptions (common/act_chain.tcl qb_act_in_judge; verdict
-# opt-in gate act_contract): act_driver = act[b] not driven by exactly the column's act driver model QB5_FT (BUFFD4/Z:
-# its timing and noise model of act[b]), act_transition = any of act[b]'s port transitions (rise / fall x max / min)
-# outside the column's act[b] input transition window of its edge, [record min, record max] (R135).
+# opt-in gate act_contract) against the column's act drive model (R138, blocks/col/io_budget.tcl qb5_io_drv_*), measured
+# here by the same procedure (qb5_io_drv act: the one leaf driver of each act[b] net, error otherwise): act_driver =
+# act[b]'s driver not the model's cell / pin QB5_FT (BUFFD4/Z: the column's timing and noise model of act[b]), act_slew =
+# any of that driver's input slews (rise / fall x max / min) outside the record's bounds of its edge, [LO x S, HI x S],
+# act_wire = the act[b] net's wire capacitance above the record's CF x W (R135: act[b] port transitions in a window).
 set ::QB_BLK_IO_BUDGET [file normalize $::env(QC_FLOW)/../../qc18bacc/flow/blocks/act/io_budget.tcl]
-# the leaf driver pins of each act[b] net, {<b> {<cell>/<lib pin> ...} ...}
-proc qb7_act_drivers {} {
-    set out {}
-    foreach_in_collection p [get_ports {act[*]}] {
-        regexp {\[(\d+)\]$} [get_object_name $p] -> b
-        set d {}
-        foreach_in_collection q [get_pins -quiet -leaf -of_objects [get_nets -of_objects $p] -filter "direction==out"] {
-            lappend d "[get_attribute [get_cells -of_objects $q] ref_name]/[get_attribute $q lib_pin_name]"
-        }
-        lappend out $b $d
-    }
-    return $out
-}
 proc qb_blk_hook {stage args} {
     switch $stage {
         setup {
@@ -50,9 +39,9 @@ proc qb_blk_hook {stage args} {
         hold { return [list hold_reg2act [list -to [get_ports {act[*]}]]] }
         lines {
             # column 0's act-input assumptions on the final timing state (before the noise checks, blk.tcl)
-            lassign [qb_act_in_judge $::QB7_REC [qb7_act_drivers] [qb5_io_tran act]] nd nt w
+            lassign [qb_act_in_judge $::QB7_REC [qb5_io_drv act]] nd ns nw w
             puts [lindex $args 0] "act_contract $w"
-            puts "QB_PT_SIGNOFF act_driver $nd act_transition $nt"
+            puts "QB_PT_SIGNOFF act_driver $nd act_slew $ns act_wire $nw"
         }
         tcq - paths - noise - noise_count { return "" }
         default { error "qb_blk_hook: unknown stage $stage" }

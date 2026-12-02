@@ -9,7 +9,8 @@
 #   ::QB_BLK_IO_BUDGET     IO budget file (required)
 #   ::QB_PT_NOISE_STATE    the block's noise-only analysis state command ("<command>" enters it, "<command> off" leaves
 #                          it; qb_pt_si_checks).  Default qb_blk_sdc_noise_state: the timing state is the noise state
-#                          (every input port has the SDC's driving cell), so noise_undriven_ports is still counted
+#                          (every input port has a driving cell: the SDC's or the block's drive model, R138), so
+#                          noise_undriven_ports is still counted
 #   qb_blk_hook <stage> .. optional; stages, in order:
 #     setup                after the IO budget: the block's own design setup (default: update_timing)
 #     tcq                  returns a suffix of the lib_tcq_ns line
@@ -55,9 +56,9 @@ proc qb_blk_has {} { expr {[llength [info procs qb_blk_hook]] > 0} }
 if {[qb_blk_has]} { qb_blk_hook setup } else { update_timing }
 # the sign-off limits in force (R99; common/limits.tcl): signoff/verdict.py gate limits fails unless = common/limits.txt
 puts "QB_PT_LIMITS [qb_limits]"
-# the timing state is the noise state (no block hook): the SDC's driving cells hold every input port net
+# the timing state is the noise state: the driving cells (the SDC's, a block's drive model) hold every input port net
 proc qb_blk_sdc_noise_state {{mode on}} {
-    return [expr {$mode eq "off" ? "timing state kept (it is the noise state)" : "timing state = noise state (input ports driven by the SDC's driving cells)"}]
+    return [expr {$mode eq "off" ? "timing state kept (it is the noise state)" : "timing state = noise state (input ports driven by their driving cells)"}]
 }
 if {![info exists ::QB_PT_NOISE_STATE]} { set ::QB_PT_NOISE_STATE qb_blk_sdc_noise_state }
 # design setup ends here for the PrimeTime ECO (signoff/pt/drv_eco.tcl)

@@ -68,6 +68,9 @@ route_eco -nets $rn -utilize_dangling_wires true -reroute modified_nets_first_th
 qb_fillers $lab
 qb_route_close $lab 0
 qb_pg_connect $lab
+# the IO loads and the drive model on the ECO's netlist (R138, as route.tcl after its closure): a resized or buffered
+# <out>[b] driver changes the model, and qb_done gates the label's cancellation
+qb_io_load
 # legality of the layout written out, after route_eco and the refill (R111; hunt round 13 on 1940fd4: the gate above ran
 # after place_eco_cells only, route.tcl's since R107 after its fillers); line "<label>_filled check_legality: ...", gated
 # for every ECO label of out/'s chain by signoff/verdict.py pnr_legality_eco_filled

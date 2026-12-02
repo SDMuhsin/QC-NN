@@ -60,21 +60,19 @@
 #                          sign-off alike) and ICC2 closes act -> act_o itself (R67: ICC2 resized the per-bit drivers
 #                          after reading them, PT needed 4 setup ECO rounds).  Size: the smallest BUFFD* that meets the
 #                          0.07 P feedthrough budget at the worst setup corner with the per-bit act_o load (results/r68.md).
-#                          That driving cell is the pre-layout estimate only (ICC2 init / place).
-#   act input transition   R71 (PI decision): act[b] of column c is the abutted act_o[b] of column c-1, an identical block,
-#                          so its transition is this block's own act_o[b] port transition of the same corner: the QB5_FT
-#                          cell through the act_o wire into the act_o load above, measured by the timer per bit (rise /
-#                          fall x max / min, qb5_io_tran) = T, and the act[b] input transition is the window around it
-#                          (R135, common/act_chain.tcl qb_act_tran_window: min = QB_ACT_TRAN_LO x T, max = QB_ACT_TRAN_HI
-#                          x T, per edge; the act source is judged against it, qb_act_in_judge) (qb5_act_tran_apply;
-#                          ICC2 qb_io_load from CTS on, per scenario; PrimeTime col_blk.tcl until the act_o transitions
-#                          it re-measures agree, qb5_act_tran_fix).  No driving cell with it: set_input_transition and
-#                          set_driving_cell replace each other per edge (R71 [M] PrimeTime: set_input_transition -rise
-#                          -max on act[8] left only the fall / min BUFFD4 entries), and the upstream cell's delay into
-#                          this act net is part of the upstream column's act -> act_o path (port to port, timed with this
-#                          net as its load), which the act input -max (qb_act_in_max) already counts, so the driving cell counted
-#                          it twice.  R71 [M] r68 ss: act_o[8] 0.218 / 0.141 ns rise / fall vs 0.034 / 0.024 from the
-#                          bare BUFFD4 at act[8].
+#                          That driving cell without input slew is the pre-layout estimate only (ICC2 init / place).
+#   act drive model        R138 (PI decision; replaces R71's measured input transitions without a driving cell and R135's
+#                          transition window, PrimeTime's crosstalk then saw each act port as a default strong driver,
+#                          TIM-210): act[b] of column c is driven by the abutted act_o[b] feedthrough of column c-1, an
+#                          identical block, so by this block's own act_o[b] QB5_FT through its own act_o[b] wire: per bit
+#                          -max that driving cell with QB_ACT_TRAN_HI x its own input slew and port load QB_ACT_LOAD_HI x
+#                          the own act_o[b] wire capacitance, -min QB_ACT_TRAN_LO x its input slew and no port load
+#                          (common/act_chain.tcl qb_act_drive_bounds), and per bit / edge / min-max input delay = the
+#                          budget - the measured drive delay, since the upstream cell's delay into this act net is part of
+#                          the upstream column's act -> act_o path, which the act input -max (qb_act_in_max) already
+#                          counts (R71 [M] r68: the bare driving cell counted it twice).  The chain drive model below
+#                          (qb5_io_drv_*), PrimeTime (sign-off, DMSA ECO: col_blk.tcl, its fixed point) and ICC2 from CTS
+#                          on (qb_io_load, P(IO_DRV)) alike; the act source is held to it (qb_act_in_judge).
 # (QC_UNC_SETUP / QC_UNC_HOLD / QB5_SOUTH_IN / QB_RST_IN: common/limits.txt through qb_limit, R99; the act chain's QC_ACT_HOLD_HUB /
 # QB_ACT_LAUNCH through common/act_chain.tcl, R107)
 source [file join [file dirname [file normalize [info script]]] .. .. common act_chain.tcl]
@@ -212,7 +210,7 @@ proc qb5_act_o_min_icc2 {lat} {
 # set_load of each <out>[b].  Separate, because a set_load invalidates the timing (ICC2 also clears the net parasitics,
 # TIM-123: R64 [M] reading on after it gave empty / 0 caps), so every corner is measured before the first set_load
 # (PrimeTime signoff/pt/col_blk.tcl, ICC2 flow/icc2 qb_io_load).  ICC2 applies set_load to the current corner and
-# set_input_transition to the current scenario (man; R109 [M] tau14 rgr route label, set in func_ss / ff / tt, read back
+# set_input_transition / set_driving_cell to the current scenario (man; R109 [M] tau14 rgr route label, set in func_ss / ff / tt, read back
 # 0.011 / 0.022 / 0.033 pF and 0.101 / 0.202 / 0.303 ns there, func_wcl unchanged): per scenario here, one per corner.
 proc qb5_io_caps {in capof} {
     set ld {}
@@ -243,123 +241,227 @@ proc qb5_ft_cells {} {
     if {[sizeof_collection $bad]} { error "qb5_ft_cells: [sizeof_collection $bad] feedthroughs not [lindex $::QB5_FT 0], e.g. [get_object_name [index_collection $bad 0]] [get_attribute [index_collection $bad 0] ref_name]" }
     return $c
 }
-# Input transition of the chain: in[b] = this block's own out[b] port transition (the column: see the header).
-# qb5_io_tran <out>: {b {rise_max fall_max rise_min fall_min} ...} of every <out>[b] in the tool's current timing state
-# (PrimeTime and ICC2 port attributes actual_{rise,fall}_transition_{max,min}); qb5_io_tran_apply <in> <tran> [<win>]:
-# <in>[*] driving cell removed, set_input_transition per bit and edge (ICC2: the current scenario), with <win> = {lo hi}
-# max = hi x the max and min = lo x the min of the edge (default {1 1}: the transition itself, the regression block's
-# x); qb5_io_tran_diff <t0> <t1>: the largest change; qb5_io_tran_fix <in> <out> [<win>] (PrimeTime, signoff/pt/
-# col_blk.tcl, rgr_blk.tcl): measure / apply until a re-measure moves no value by more than QB5_TRAN_TOL ns (the act_o
-# transition depends a little on the act slew through the QB5_FT input), error after QB5_TRAN_ROUNDS rounds; returns
-# the last residual.  The column's act: qb5_act_tran_fix / qb5_act_tran_apply, the window of the act chain contract
-# (common/act_chain.tcl qb_act_tran_window, R135) around T = the act_o[b] fixed point under that window, the one
-# implementation of PrimeTime (sign-off and DMSA ECO: col_blk.tcl setup) and ICC2 (icc2.cfg P(IO_TRAN)).
+# Chain drive model (R138, PI decision; replaces the R71 / R135 port input transitions without a driving cell and the R92
+# separate act noise state).  in[b] of a block in an abutted chain of identical blocks is driven by the upstream block's
+# out[b] driver = this block's own out[b] driver, through that block's out[b] wire (the column: act[b] <- the upstream
+# column's act_o[b] feedthrough QB5_FT; column 0: the act source's QB5_FT port buffers, synth/act_dc_hook.tcl, held to
+# this model by common/act_chain.tcl qb_act_in_judge; the regression block: x[b] <- the own y_o[b] driver).  ONE port state
+# for timing, SI and noise in PrimeTime (sign-off, DMSA ECO) and ICC2 (from CTS on, flow/icc2/common.tcl qb_io_load): a
+# port without driving cell is a default strong driver in crosstalk analysis (TIM-210; R138 [M] col r137 / r136: act-net
+# setup delta 3-4x overstated, hold delta 3-4x understated).  Per bit:
+#   -max  driving cell = the own out[b] driver's lib cell / output pin, -input_transition per edge = HI x the measured
+#         max slew at that driver's input pin; port load = CF x the own out[b] net's wire capacitance
+#   -min  the same cell, -input_transition = LO x the driver input pin's min slew; port load 0
+#   input delay per bit / edge / min-max = the budget's minus the timer's measured drive delay of that port (port point
+#         arrival of a path from it), so the port arrival is exactly the budget (R71: the upstream block's out[b] path,
+#         which the budget counts, already contains the drive delay).  Gate: |port arrival - budget| > QB5_DRV_CANCEL ns
+#         in any bit / edge / min-max is an error.
+# Bounds {LO HI CF}: {1 1 1} by default (the regression block's x); the column's act: the act chain's knobs
+# (common/act_chain.tcl qb_act_drive_bounds).  The model's driver slews are a fixed point (the own driver's input slew
+# depends on this port's model through the in -> out path): PrimeTime iterates to it (qb5_io_drv_fix), ICC2 applies two
+# rounds and logs the residual.
+#   qb5_io_drv <out>      {b {cell pin rise_max fall_max rise_min fall_min wire_cap from_pin} ...}: per <out>[b] its one
+#                         leaf driver (lib cell, output pin) and its input pin (qb5_drv_in_pick), that pin's slews, the
+#                         <out>[b] net's wire capacitance (pF) in the tool's current timing state and the input pin's lib
+#                         pin name (the driving cell's -from_pin: the arc is never the tool's choice)
+#   qb5_drv_cell_args <v> <lo> <hi>  {max <args> min <args>}: the set_driving_cell options of record entry <v>
+#   qb5_io_drv_diff <m0> <m1>  the largest change of a slew / capacitance (error if a driver cell changed)
+#   qb5_io_drv_apply <in> <m> [<bounds>]  the model on every <in>[b] (ICC2: the current scenario / corner)
+#   qb5_io_drv_budget <in>  {max min} input delay of the budget class with <in>[*] (qb5_class_in_delays) in force (PrimeTime: blk.tcl's period /
+#                         clock arrivals; ICC2: the session's qb_clk period, = QB_PNR_PERIOD (qb5_pnr_per), the current scenario's corner, as init.tcl applied it)
+#   qb5_io_drv_delays <in> <to>  {<edge><type> {b {input_delay drive_delay} ...} ...} per edge (rise / fall) and check type
+#                         (max / min, ICC2: those active in the current scenario) from one path per bit: -to <to>[*] (one path
+#                         per bit, the column's act -> act_o), or with <to> empty one -from query per port
+#   qb5_io_drv_set <in> <delays> <bud>  set_input_delay per bit / edge / type = budget - drive delay
+#   qb5_io_drv_resid <delays> <bud>  max |input delay + drive delay - budget| (ns)
+#   qb5_io_drv_fix <in> <out> <to> [<bounds>]  PrimeTime: model to its fixed point (QB5_TRAN_TOL ns, QB5_TRAN_ROUNDS
+#                         rounds), then the cancellation, re-measured and gated; returns {fixed-point residual,
+#                         cancellation residual}; the applied model stays in ::QB5_IO_DRV(<in>) (the act-input record)
 set ::QB5_TRAN_TOL 0.001
 set ::QB5_TRAN_ROUNDS 4
-proc qb5_io_tran {out} {
-    set t {}
+set ::QB5_DRV_CANCEL 1e-5
+# (the tool: ICC2's leaf cells have PG pins, PrimeTime's netlist none)
+proc qb5_icc2 {} { expr {[info exists ::synopsys_program_name] && $::synopsys_program_name eq "icc2_shell"} }
+proc qb5_sig_in {} { expr {[qb5_icc2] ? "direction==in && port_type==signal" : "direction==in"} }
+# qb5_drv_in_pick <drv> <seq> <pins>: the driver input pin whose slew the model takes, of the driver cell's signal input
+# pins <pins> = {{name is_clock_pin} ...} (<seq>: the cell is sequential): the one signal input; of a sequential cell
+# its one clock pin (the CP -> Q arc sets the output edge; R138 [M] r138t rgr: y_o[b] driven by DFQD1 Q, signal inputs
+# D and CP); an error otherwise (a combinational driver with more than one signal input)
+proc qb5_drv_in_pick {drv seq pins} {
+    if {[llength $pins] == 1} { return [lindex $pins 0 0] }
+    set ck [lmap q $pins { expr {[string is true -strict [lindex $q 1]] ? [lindex $q 0] : [continue]} }]
+    if {[string is true -strict $seq] && [llength $ck] == 1} { return [lindex $ck 0] }
+    error "qb5_drv_in_pick: driver $drv ([expr {[string is true -strict $seq] ? "sequential, [llength $ck] clock pins" : "combinational"}]) has [llength $pins] signal input pins {[lmap q $pins {lindex $q 0}]} (want 1, or one clock pin of a sequential cell)"
+}
+proc qb5_io_drv {out} {
+    set m {}
     foreach_in_collection p [get_ports "$out\[*\]"] {
         regexp {\[(\d+)\]$} [get_object_name $p] -> b
-        set v {}
-        foreach a {actual_rise_transition_max actual_fall_transition_max actual_rise_transition_min actual_fall_transition_min} {
-            set x [get_attribute $p $a]
-            if {![string is double -strict $x] || $x <= 0} { error "qb5_io_tran: no $a on [get_object_name $p] ($x)" }
-            lappend v $x
+        set n [get_nets -of_objects $p]
+        set d [get_pins -quiet -leaf -of_objects $n -filter "direction==out"]
+        set cw [get_attribute -quiet $n wire_capacitance_max]
+        if {[sizeof_collection $d] != 1 || ![string is double -strict $cw] || $cw <= 0} {
+            error "qb5_io_drv: [get_object_name $p]: [sizeof_collection $d] leaf drivers, wire capacitance '$cw' (want 1, > 0)"
         }
-        lappend t $b $v
-    }
-    if {![llength $t]} { error "qb5_io_tran: no port $out\[*\]" }
-    return $t
-}
-proc qb5_io_tran_apply {in t {win {1 1}}} {
-    lassign $win lo hi
-    remove_driving_cell [get_ports "$in\[*\]"]
-    set v {}
-    foreach {b x} $t {
-        set p [get_ports "$in\[$b\]"]
-        lassign $x rM fM rm fm
-        foreach {e m} {rise max fall max rise min fall min} y [list [expr {$hi * $rM}] [expr {$hi * $fM}] [expr {$lo * $rm}] [expr {$lo * $fm}]] {
-            set_input_transition -$e -$m $y $p
-        }
-        lappend v $rM $fM
-    }
-    set v [lsort -real $v]; set n [llength $v]
-    puts [format "QB5_IO_TRAN %d %s ports, input transition = own output transition%s (rise / fall max): min %.4f p50 %.4f max %.4f ns" \
-        [expr {[llength $t] / 2}] $in [expr {$win eq {1 1} ? "" : " x window min $lo / max $hi"}] [lindex $v 0] [lindex $v [expr {$n / 2}]] [lindex $v end]]
-}
-proc qb5_io_tran_diff {t0 t1} {
-    set d 0.0
-    foreach {b x} $t0 {b1 y} $t1 { foreach u $x w $y { set d [expr {max($d, abs($u - $w))}] } }
-    return $d
-}
-proc qb5_io_tran_fix {in out {win {1 1}}} {
-    set t [qb5_io_tran $out]
-    for {set i 1} {$i <= $::QB5_TRAN_ROUNDS} {incr i} {
-        qb5_io_tran_apply $in $t $win
-        update_timing
-        set t1 [qb5_io_tran $out]
-        set d [qb5_io_tran_diff $t $t1]
-        puts [format "QB5_IO_TRAN_FIX $in round %d residual %.5f ns" $i $d]
-        if {$d <= $::QB5_TRAN_TOL} { return $d }
-        set t $t1
-    }
-    error "qb5_io_tran_fix: $out transitions still move by [format %.5f $d] ns after $::QB5_TRAN_ROUNDS rounds"
-}
-proc qb5_act_tran_fix {} { qb5_io_tran_fix act act_o [qb_act_tran_window] }
-proc qb5_act_tran_apply {t} { qb5_io_tran_apply act $t [qb_act_tran_window] }
-# act noise state (R92, PI decision; PrimeTime only): a second, explicit analysis state for the SI noise analysis.  The
-# timing state above (R71: measured input transitions, no driving cell) leaves PrimeTime without a holding driver on the
-# 4608 act nets (R92 [M]: "Steady state resistance source: estimation failure default", bumps 2 - 7x too small), and a
-# driving cell in the timing state would add its load-dependent delay at the port, which the upstream column's act ->
-# act_o path already contains (R71; R92 [M] 16 - 99 ps).  In the noise state act[b] is driven by the previous column's
-# feedthrough buffer QB5_FT (PrimeTime then holds the net with the cell's CCS-noise I-V curve), driven with this block's
-# own QB5_FT input slew of the bit, and its port load is the previous column's act_o wire = this block's extracted
-# act_o[b] wire capacitance of the corner.
-#   qb5_act_noise_driver        timing state -> noise state; saves the timing state of every act port (its four input
-#                               transitions; error if the port is not in that state or already has a port load).  Call
-#                               it after the last timing result: nothing timed in the noise state is sign-off timing.
-#   qb5_act_noise_driver off    back to the saved timing state (the ECO: noise pass, then timing passes again)
-# Returns a one-line record of what it did.
-proc qb5_act_noise_driver {{mode on}} {
-    set A [get_ports {act[*]}]
-    set ks {input_transition_rise_max input_transition_fall_max input_transition_rise_min input_transition_fall_min}
-    if {$mode eq "off"} {
-        if {![info exists ::QB5_ACT_TIMING_STATE]} { error "qb5_act_noise_driver off: not in the noise state" }
-        remove_driving_cell $A
-        remove_capacitance $A
-        foreach {b t} $::QB5_ACT_TIMING_STATE {
-            foreach {e m} {rise max fall max rise min fall min} y $t { set_input_transition -$e -$m $y [get_ports "act\[$b\]"] }
-        }
-        unset ::QB5_ACT_TIMING_STATE
-        return "act timing state restored on [sizeof_collection $A] ports (input transitions, no driving cell, no port load)"
-    }
-    if {[info exists ::QB5_ACT_TIMING_STATE]} { error "qb5_act_noise_driver: already in the noise state" }
-    set st {}; set plan {}; set cws {}
-    foreach_in_collection p $A {
-        regexp {\[(\d+)\]$} [get_object_name $p] -> b
+        set c [get_cells -of_objects $d]
+        set pins {}
+        foreach_in_collection q [get_pins -quiet -of_objects $c -filter [qb5_sig_in]] { lappend pins [list [get_object_name $q] [get_attribute -quiet $q is_clock_pin]] }
+        set fi [get_pins [qb5_drv_in_pick [get_object_name $c] [get_attribute -quiet $c is_sequential] $pins]]
         set t {}
-        foreach k $ks {
-            set x [get_attribute -quiet $p $k]
-            if {![string is double -strict $x] || $x <= 0} { error "qb5_act_noise_driver: no $k on act\[$b\] (not in the timing state)" }
+        foreach a {actual_rise_transition_max actual_fall_transition_max actual_rise_transition_min actual_fall_transition_min} {
+            set x [get_attribute -quiet $fi $a]
+            if {![string is double -strict $x] || $x <= 0} { error "qb5_io_drv: no $a on [get_object_name $fi] ($x)" }
             lappend t $x
         }
-        foreach k {pin_capacitance_max wire_capacitance_max} {
-            set x [get_attribute -quiet $p $k]
-            if {[string is double -strict $x] && $x != 0} { error "qb5_act_noise_driver: act\[$b\] already has a port load ($k $x)" }
+        lappend m $b [list [get_attribute $c ref_name] [lindex [split [get_object_name $d] /] end] {*}$t $cw [lindex [split [get_object_name $fi] /] end]]
+    }
+    if {![llength $m]} { error "qb5_io_drv: no port $out\[*\]" }
+    return $m
+}
+proc qb5_io_drv_diff {m0 m1} {
+    set d 0.0
+    foreach {b x} $m0 {b1 y} $m1 {
+        set ix [list {*}[lrange $x 0 1] [lindex $x 7]]; set iy [list {*}[lrange $y 0 1] [lindex $y 7]]
+        if {$b ne $b1 || $ix ne $iy} { error "qb5_io_drv_diff: bit $b driver [join $ix /] -> bit $b1 [join $iy /]" }
+        foreach u [lrange $x 2 6] w [lrange $y 2 6] { set d [expr {max($d, abs($u - $w))}] }
+    }
+    return $d
+}
+proc qb5_drv_cell_args {v lo hi} {
+    lassign $v cell pin rM fM rm fm cw from
+    if {$from eq ""} { error "qb5_drv_cell_args: record entry without a from pin: $v" }
+    set a [list -lib_cell $cell -from_pin $from -pin $pin]
+    list max [concat $a [list -input_transition_rise [expr {$hi * $rM}] -input_transition_fall [expr {$hi * $fM}] -no_design_rule]] \
+         min [concat $a [list -input_transition_rise [expr {$lo * $rm}] -input_transition_fall [expr {$lo * $fm}] -no_design_rule]]
+}
+proc qb5_io_drv_apply {in m {bounds {1 1 1}}} {
+    lassign $bounds lo hi cf
+    remove_driving_cell [get_ports "$in\[*\]"]
+    set cs {}; set ws {}
+    foreach {b v} $m {
+        lassign $v cell - - - - - cw
+        set p [get_ports "$in\[$b\]"]
+        dict for {dt a} [qb5_drv_cell_args $v $lo $hi] { set_driving_cell -$dt {*}$a $p }
+        set_load -max [expr {$cf * $cw}] $p
+        set_load -min 0.0 $p
+        dict incr cs $cell; lappend ws [expr {$cf * $cw}]
+    }
+    set ::QB5_IO_DRV($in) [list $bounds $m]
+    set ws [lsort -real $ws]; set n [llength $ws]
+    puts [format "QB5_IO_DRV %d %s ports driven by the own %s driver {%s} (input slew max %s x / min %s x the driver's own), port load -max %s x own wire min %.4f p50 %.4f max %.4f pF, -min 0" \
+        $n $in [string map {_o ""} $in] $cs $hi $lo $cf [lindex $ws 0] [lindex $ws [expr {$n / 2}]] [lindex $ws end]]
+}
+# qb5_pnr_per <sess> <env>: the P&R period of the budget = the session's qb_clk period <sess> (ICC2: the SDC create_clock
+# init applied, flow/icc2/init.tcl qb_sdc); an error unless it is one number equal to QB_PNR_PERIOD <env> (to 1e-9 ns;
+# R138 R1: the budget took the env value, so the cancellation gate compared the period source with itself)
+proc qb5_pnr_per {sess env} {
+    if {[llength $sess] != 1 || ![string is double -strict $sess] || ![string is double -strict $env] || abs($sess - $env) > 1e-9} {
+        error "qb5_pnr_per: session qb_clk period '$sess' != QB_PNR_PERIOD '$env'"
+    }
+    return $sess
+}
+proc qb5_io_drv_budget {in} {
+    if {[qb5_icc2]} {
+        if {![regexp {^func_(.+)$} [get_object_name [current_scenario]] -> c]} { error "qb5_io_drv_budget: scenario [get_object_name [current_scenario]] is not func_<corner>" }
+        set per [qb5_pnr_per [lsort -unique [get_attribute [get_clocks qb_clk] period]] [expr {[info exists ::env(QB_PNR_PERIOD)] ? $::env(QB_PNR_PERIOD) : ""}]]
+        set l [qb5_io_lines $per 0.0 0.0 [qb_lib_tcq $c]]
+    } else {
+        set l [qb5_io_lines $::per $::L $::Le $::Tq]
+    }
+    qb5_class_in_delays $l $in
+}
+# qb5_class_in_delays <lines> <in>: {max min} input delay of the budget class whose port patterns include <in>[*] (the
+# column's class {act[*]}, the regression block's {x[*] m[*] ...}: R138 [M] r138x cts, matching the class {x[*]} alone
+# found no line), from the SDC <lines> of qb5_io_lines; an error unless exactly one -max and one -min line
+proc qb5_class_in_delays {lines in} {
+    set bud {}
+    foreach m {max min} {
+        set v {}
+        foreach {- x pats} [regexp -all -inline -line [format {^set_input_delay -%s (\S+) -clock qb_clk \[get_ports \{([^\}]*)\}\]$} $m] $lines] {
+            if {"$in\[*\]" in $pats} { lappend v $x }
         }
-        set on [get_nets -of_objects [get_ports "act_o\[$b\]"]]
-        set fi [get_pins -of_objects [get_cells -of_objects [get_pins -leaf -of_objects $on -filter "direction==out"]] -filter "direction==in"]
-        set cw [get_attribute $on wire_capacitance_max]
-        if {[sizeof_collection $fi] != 1 || ![string is double -strict $cw] || $cw <= 0} { error "qb5_act_noise_driver: act_o\[$b\]: [sizeof_collection $fi] feedthrough input pins, wire capacitance '$cw'" }
-        lappend st $b $t; lappend cws $cw
-        lappend plan $p [get_attribute $fi actual_rise_transition_max] [get_attribute $fi actual_fall_transition_max] $cw
+        if {[llength $v] != 1} { error "qb5_class_in_delays: [llength $v] 'set_input_delay -$m ... $in\[*\]' budget lines (want 1)" }
+        lappend bud [lindex $v 0]
     }
-    foreach {p r f cw} $plan {
-        set_driving_cell -lib_cell [lindex $::QB5_FT 0] -pin [lindex $::QB5_FT 1] -input_transition_rise $r -input_transition_fall $f -no_design_rule $p
-        set_load $cw $p
+    return $bud
+}
+# the check types timed in the current state: ICC2 those active in the current scenario (a hold-only scenario has no max
+# paths), PrimeTime both
+proc qb5_io_drv_types {} {
+    if {![qb5_icc2]} { return {max min} }
+    set s [current_scenario]
+    concat [expr {[get_attribute $s setup] ? "max" : ""}] [expr {[get_attribute $s hold] ? "min" : ""}]
+}
+# {input delay, drive delay} of a path's startpoint port: PrimeTime's point arrival of the port is the drive delay alone
+# ([M] R138 rgr wcl x[0]: 0.0161 ns with a BUFFD4 driving cell, input delay 0.8736 separate); ICC2's is the path's
+# arrival there, clock edge + I/O clock latency + input delay + drive delay ([M] R138 rgr route func_wcl x[0]: 0.890004 =
+# 0.123923 + 0.75 + 0.016081, the report's "x[0] (in)" increment)
+proc qb5_io_drv_path {q} {
+    set a0 [get_attribute [index_collection [get_attribute $q points] 0] arrival]
+    if {![qb5_icc2]} { return [list [get_attribute $q startpoint_input_delay_value] $a0] }
+    set ext [get_attribute $q input_delay]
+    list $ext [expr {$a0 - $ext - [get_attribute $q startpoint_clock_latency] - [get_attribute $q startpoint_clock_open_edge_value]}]
+}
+proc qb5_io_drv_delays {in to} {
+    set P [get_ports "$in\[*\]"]; set n [sizeof_collection $P]
+    set sc [expr {[qb5_icc2] ? [list -scenarios [current_scenario]] : {}}]
+    set r {}
+    foreach dt [qb5_io_drv_types] {
+        foreach e {rise fall} {
+            if {$to ne ""} {
+                set ps [get_timing_paths -delay_type $dt -${e}_from $P -to [get_ports "$to\[*\]"] -max_paths [expr {2 * $n}] -nworst 1 -slack_lesser_than 1e9 {*}$sc]
+            } else {
+                unset -nocomplain ps
+                foreach_in_collection p $P { append_to_collection ps [get_timing_paths -delay_type $dt -${e}_from $p -max_paths 1 {*}$sc] }
+            }
+            set x {}
+            foreach_in_collection q $ps {
+                set sp [get_object_name [get_attribute $q startpoint]]
+                if {![regexp [format {^%s\[(\d+)\]$} $in] $sp -> b] || [dict exists $x $b]} { error "qb5_io_drv_delays: $e $dt path startpoint $sp (not a new $in\[b\])" }
+                dict set x $b [qb5_io_drv_path $q]
+            }
+            if {[dict size $x] != $n} { error "qb5_io_drv_delays: $e $dt paths from [dict size $x] of $n $in ports" }
+            dict set r $e$dt $x
+        }
     }
-    set ::QB5_ACT_TIMING_STATE $st
-    set cws [lsort -real $cws]; set n [llength $cws]
-    return [format "%d act ports driven by %s/%s with the own feedthrough input slew, port load = own act_o wire capacitance min %.4f p50 %.4f max %.4f pF" \
-        $n [lindex $::QB5_FT 0] [lindex $::QB5_FT 1] [lindex $cws 0] [lindex $cws [expr {$n / 2}]] [lindex $cws end]]
+    return $r
+}
+proc qb5_io_drv_set {in dl bud} {
+    dict for {k x} $dl {
+        regexp {^(rise|fall)(max|min)$} $k -> e dt
+        set B [lindex $bud [expr {$dt eq "max" ? 0 : 1}]]
+        dict for {b v} $x { set_input_delay -$dt -$e [expr {$B - [lindex $v 1]}] -clock qb_clk [get_ports "$in\[$b\]"] }
+    }
+}
+proc qb5_io_drv_resid {dl bud} {
+    set m 0.0
+    dict for {k x} $dl {
+        set B [lindex $bud [expr {[string match *max $k] ? 0 : 1}]]
+        dict for {b v} $x { set m [expr {max($m, abs([lindex $v 0] + [lindex $v 1] - $B))}] }
+    }
+    return $m
+}
+# qb5_io_drv_gate <in> <res>: error when the cancellation residual exceeds QB5_DRV_CANCEL
+proc qb5_io_drv_gate {in res} {
+    if {$res > $::QB5_DRV_CANCEL} { error [format "qb5_io_drv: %s port arrival - budget residual %.6f ns > %g ns (drive delay not cancelled)" $in $res $::QB5_DRV_CANCEL] }
+}
+proc qb5_io_drv_fix {in out to {bounds {1 1 1}}} {
+    set m [qb5_io_drv $out]
+    for {set i 1} {$i <= $::QB5_TRAN_ROUNDS} {incr i} {
+        qb5_io_drv_apply $in $m $bounds
+        update_timing
+        set m1 [qb5_io_drv $out]
+        set d [qb5_io_drv_diff $m $m1]
+        puts [format "QB5_IO_DRV_FIX $in round %d residual %.5f ns" $i $d]
+        if {$d <= $::QB5_TRAN_TOL} break
+        set m $m1
+    }
+    if {$d > $::QB5_TRAN_TOL} { error "qb5_io_drv_fix: $out driver slews still move by [format %.5f $d] ns after $::QB5_TRAN_ROUNDS rounds" }
+    set bud [qb5_io_drv_budget $in]
+    qb5_io_drv_set $in [qb5_io_drv_delays $in $to] $bud
+    update_timing
+    set res [qb5_io_drv_resid [qb5_io_drv_delays $in $to] $bud]
+    puts [format "QB5_IO_DRV_CANCEL $in budget -max %.4f -min %.4f residual %.6f ns" {*}$bud $res]
+    qb5_io_drv_gate $in $res
+    return [list $d $res]
 }

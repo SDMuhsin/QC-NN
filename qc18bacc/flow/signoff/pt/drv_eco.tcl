@@ -41,8 +41,8 @@
 #     4. fix_eco_drc noise again (R85): the hold pass does not keep noise.
 #     5. setup and hold again as 2. / 3., in the timing state; then the end noise state (in the noise state).
 #   Timing is fixed and judged in the timing state only (R96, design choice).  A noise pass runs in the block's noise
-#   state, where the column's act ports carry the QB5_FT driving cell and port load instead of their measured input
-#   transition: what PrimeTime times there is not sign-off timing.  So no noise pass gets timing margins (-setup_margin
+#   state (since R138 every block's timing state: the column's act ports carry the QB5_FT drive model in both, blocks/col/
+#   io_budget.tcl qb5_io_drv_*; R92 - R137 it was a separate one).  No noise pass gets timing margins (-setup_margin
 #   / -hold_margin would preserve, or spend, slack of that timing: on the act -> u_pe paths it could spend real hold
 #   slack), and after the last noise pass setup and hold are repaired in the timing state (step 5; hold to its guard-
 #   band again).  Noise the repair may disturb is in the end record and, at the sign-off criterion, in the next round's

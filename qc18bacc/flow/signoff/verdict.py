@@ -73,11 +73,11 @@ def fresh(name, corner, chain):   # every file exists and none is older than the
 # without a holding model in it; tie_noise / tie_noise_unanalysed = the tie cells' load pins in their constant's region,
 # detailed analysis (R125, signoff/pt/common.tcl qb_pt_tie_noise); opt-in act_noise = the column's act load pins on the
 # QB5_FT driver, signoff/pt/col_blk.tcl; opt-in act_contract = the act source's act[b] against column 0's act-input record,
-# driver and transitions, signoff/pt/act_blk.tcl; their summary line as evidence)
+# driver, its input slews and the act wire, R138, signoff/pt/act_blk.tcl; their summary line as evidence)
 PT = ('setup hold recovery removal max_transition max_capacitance clock_max_transition min_pulse_width min_period '
       'unannotated_pin_to_pin unconstrained_endpoints unclocked_inputs unclocked_register_pins loops unexpected_disabled_arcs floating_nets '
       'noise noise_undriven_ports noise_undriven_pins tie_noise tie_noise_unanalysed').split()
-PT_OPT = {'act_noise': ('act_noise', 'act_noise_unanalysed'), 'act_contract': ('act_driver', 'act_transition')}   # opt-in gate:
+PT_OPT = {'act_noise': ('act_noise', 'act_noise_unanalysed'), 'act_contract': ('act_driver', 'act_slew', 'act_wire')}   # opt-in gate:
 # its counts, gated when the gate is declared or any of them is logged
 # sign-off limits (R99): the committed values, common/limits.txt (of the flow under test), against the session's
 # QB_PT_LIMITS line (signoff/pt/blk.tcl: the values in force); an environment override of any of them fails

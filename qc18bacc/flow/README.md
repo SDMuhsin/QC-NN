@@ -78,9 +78,12 @@ Corners (R68): one table, `flow/tsmc65/site/site.tcl` QC_SIGNOFF (kit release no
 {wc wcl} x {Cworst RCworst} (ss ss_rcw wcl wcl_rcw), hold {lt ml} x {Cbest RCbest} (ff ff_rcb ml ml_rcb), tc typical (tt);
 ICC2 MCMM, PT sign-off, the DMSA ECO, the block ETMs and the chip top use all of them (bash: common/env.sh `qb_corners`;
 R71), DC the base corners QC_CORNERS {ss tt ff}.  Feedthroughs act -> act_o: one fixed lib
-cell (blocks/col/io_budget.tcl QB5_FT), dont_touch with their act_o nets (icc2/init.tcl, PT col_blk.tcl); act[b] input
-transition = the window [QB_ACT_TRAN_LO x T, QB_ACT_TRAN_HI x T] around T, the block's own measured act_o[b] transition
-per corner and edge (io_budget.tcl qb5_act_tran_*, R71 / R135; ICC2, PT sign-off and DMSA ECO alike).  Abstract: M1 ..
+cell (blocks/col/io_budget.tcl QB5_FT), dont_touch with their act_o nets (icc2/init.tcl, PT col_blk.tcl); act[b] drive
+model (R138) = the block's own act_o[b] QB5_FT through its own act_o[b] wire: -max input slew QB_ACT_TRAN_HI x its own
+feedthrough input slew S, port load QB_ACT_LOAD_HI x the own act_o[b] wire capacitance, -min QB_ACT_TRAN_LO x S and no
+port load, drive delay cancelled per bit / edge / min-max (port arrival = budget, gated at 1e-5 ns) (io_budget.tcl
+qb5_io_drv_*; one state for timing, SI and noise in ICC2 from CTS, PT sign-off and DMSA ECO alike; R71 / R135 had
+input transitions without a driving cell, a default strong driver in crosstalk analysis).  Abstract: M1 ..
 M7 blocked over the die except the pins (icc2/abstract.tcl, R71; made on its own block label "abstract", R77).  Routing:
 redundant vias after every detail route (R71), route setup also before CTS (R77).  Lib cells (R77, common/lib_cells.tcl):
 clock-tree cells by exact family minus QC_DONT_USE, a dont_use gate in every ICC2 step / DMSA scenario / PT corner, and the
@@ -154,29 +157,30 @@ act[b] on the east edge facing column 0's act[b] of the column's reference abstr
 1140), every other port on the west edge.  PrimeTime `signoff/pt/act_blk.tcl`; opt-in verdict gate act_contract.
 
 Column 0's act-input contract.  act[b] drives column 0's act[b], and the column's sign-off assumed (per corner, per bit):
-act[b] driven by its act driver model QB5_FT (BUFFD4/Z: its noise state, qb5_act_noise_driver), act[b] input transitions =
-the window min QB_ACT_TRAN_LO x T / max QB_ACT_TRAN_HI x T around its own act_o[b] fixed point T, per edge (qb5_act_tran_fix,
-R135), act_o[b] load = its own act[b] net.  One producer: the column's post
+act[b] driven by its act drive model (R138): the driver QB5_FT (BUFFD4/Z), its input slew per edge in [QB_ACT_TRAN_LO x S,
+QB_ACT_TRAN_HI x S] around its own feedthrough input slew S (fixed point, qb5_io_drv_fix), the upstream act wire at most
+QB_ACT_LOAD_HI x its own act_o[b] wire capacitance, act_o[b] load = its own act[b] net.  One producer: the column's post
 step writes these per corner as its act-input record `out/act_in_<corner>.txt` (`signoff/pt/col_blk.tcl` head; format
-and stamp run / commit / step / label / corner, and the window it was written with, which must be the limits in force:
+and stamp run / commit / step / label / corner, and the drive bounds it was written with, which must be the limits in force:
 `common/act_chain.tcl` qb_act_in_*), in its PrimeTime content chain
 (`BLK_PT_OUT`, `common/block.sh` blk_post).  The act block names that column run (`act.env` ACT_COLRUN), records the
 files at init (BLK_INPUTS colin_<corner>) and reads them only through `blocks/act/io_budget.tcl` qb7_col_in, which fails
 unless the column's post record still holds (blk_chain_check pt for the column's label of out/) and the stamp is that
 run's (run, step post, corner, label, commit of the flow its post step ran).  Consumers: ICC2 act[b] load per scenario
 (`icc2.cfg` P(IO_LOAD), from CTS on as the column's act_o load) and PrimeTime act[b] load (act_blk.tcl setup); then the
-sign-off judges, on the final timing state, `common/act_chain.tcl` qb_act_in_judge: `act_driver` (act[b] not driven by
-exactly one leaf pin of the record's driver cell / pin) and `act_transition` (any of act[b]'s rise / fall x max / min
-transitions outside the record's window of its edge, [min, max], R135), QB_PT_SIGNOFF counts gated by signoff/verdict.py (opt-in act_contract).
+sign-off judges, on the final timing state, `common/act_chain.tcl` qb_act_in_judge: `act_driver` (act[b]'s one leaf driver
+not the record's cell / pin), `act_slew` (any of that driver's rise / fall x max / min input slews outside the record's
+bounds of its edge) and `act_wire` (the act[b] wire capacitance above the record's bound) (R138), QB_PT_SIGNOFF counts gated by signoff/verdict.py (opt-in act_contract).
 Why this mechanism and why it suffices for column 0: column 0 timed and noise-analysed its act[b] with exactly three
-external facts, its driver model, its input transition and (on the driver's side) its own net as load.  The act sign-off
+external facts, its driver model, the driver's input slew and wire (R138; R135: its input transition) and (on the driver's
+side) its own net as load.  The act sign-off
 loads act[b] with that net (the same per-bit value) and checks the other two against what column 0 applied, in the same
 corner and frame (port transition into a lumped column-0 load, as column c's act_o[b] into column c+1).  Driver: the
 identical lib cell / pin (not a drive-strength comparison), because column 0's noise result rests on that cell's CCS
 noise model and its timing on that cell's arcs: an identical cell has identical drive and holding, a weaker or other
-cell fails.  Transition two-sided: a slower max slew delays column 0's act paths (setup, max_transition), a sharper min
-slew speeds them up (hold): column 0 times both ends of its window (setup at max, hold at min), so every act[b] edge
-inside it is covered (R135); arrival times are the act chain contract already (common/act_chain.tcl).  What stays as
+cell fails.  Driver input slew two-sided: a slower one delays column 0's act paths (setup, max_transition), a sharper one speeds
+them up (hold): column 0 times both ends of its bounds (setup at max, hold at min), so every act[b] edge
+inside them is covered (R135 / R138), and a wire at most the bound loads the driver no more than column 0 timed; arrival times are the act chain contract already (common/act_chain.tcl).  What stays as
 between two columns: the act wire's resistance and coupling seen by column 0's receivers (the column pair model H27-1;
 a top-level act-interface noise gate).  The act[b] drivers are QB5_FT cells in the layout (R128): the act DC inserts one
 QB5_FT buffer between each act[b] port and its u_dist flop and dont_touches it and its port net (`synth/act_dc_hook.tcl`
@@ -241,16 +245,16 @@ inputs from outside the snapshot (summary.txt `init inputs`: md5 of netlist, DC 
 DEF, gets the file through blk_input, which fails unless its md5 is still the recorded one, R102)
 with the reference (R100): a new site file or a re-synthesised netlist needs a reviewed `ref`.  The block uses the shared driver like the column: `rgr.env` (netlist tag, period 2.5 ns, die 130 x 130 um, pins,
 the column's P&R guard-bands QC_PNR_GUARD_HOLD 0.010 ns / QC_PNR_GUARD_TRAN 0.05, as `col.env`, ICC2 cores 1; environment overrides them),
-`icc2.cfg` (the column's opt-ins HOLD_RESERVE / ISOLATE / VIRTUAL_FILL / PREROUTE_CAP_SCALE / PREROUTE_SETUP_MARGIN and, R109, its per-bit chain IO IO_LOAD / IO_TRAN, y_o -> x, on this design), `io_budget.tcl` (the column's budget procs with
+`icc2.cfg` (the column's opt-ins HOLD_RESERVE / ISOLATE / VIRTUAL_FILL / PREROUTE_CAP_SCALE / PREROUTE_SETUP_MARGIN and, R109, its per-bit chain IO IO_LOAD / IO_DRV (R138 drive model), y_o -> x, on this design), `io_budget.tcl` (the column's budget procs with
 its own class table `::QB5_BUDGET`), pins: `floorplan/edge_pins.py` (pin-only abstract LEF: inputs west, outputs east on
 M3 tracks) -> `floorplan/abstract_pins.py` (floorplan DEF).  Block-config hooks of the shared ICC2 steps: `P(IO_SAMPLE)`
 (init's logged IO delays) and `P(IO_PAIR)` (qb_io_lat's port-to-port clock delays; the column: act[0] -> act_o[0]).
 Every step of the driver runs on it (step 2): `eco`, `calibre`, `post`, `views`, `signoff` as the column's.  PrimeTime:
 `signoff/pt/blk.tcl` is the one block sign-off (setup, report, gates, noise); a block's BLK_PT sets its IO budget and
 hooks (`qb_blk_hook`: design setup, path classes, extra lines / reports / noise gates) and sources it:
-`signoff/pt/col_blk.tcl` (the act feedthrough: QB5_FT dont_touch, act_o load, act input transition, act noise state,
+`signoff/pt/col_blk.tcl` (the act feedthrough: QB5_FT dont_touch, act_o load, act drive model R138 (timing = noise state),
 act_noise gate, the act-input record), `signoff/pt/act_blk.tcl` (column 0's act[b] load, act_contract counts),
-`signoff/pt/rgr_blk.tcl` (input -> reg, reg -> output; noise on the SDC's input driving cells).
+`signoff/pt/rgr_blk.tcl` (input -> reg, reg -> output; x[*] on the chain drive model, R138).
 Block-only gates are opt-in: icc2/abstract.tcl abutment with `P(ABUT_PAIR)` (blocks/col/icc2.cfg), signoff/verdict.sh
 `-g` from the block's `BLK_GATES` (the column: act_noise, abstract_abutment; the act block: act_contract; checked also
 whenever a run has their evidence).

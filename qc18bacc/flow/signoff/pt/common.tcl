@@ -92,7 +92,7 @@
 #                             <rpt>_pulse.rpt, <rpt>_noise.rpt, a "signoff ..." line to fh and QB_PT_SIGNOFF on stdout,
 #                             which common/env.sh qb_pt gates (a non-zero count fails the PT run).
 #                             <noise state> (R92): the block's command that puts the session into its noise-only
-#                             analysis state (the column: blocks/col/io_budget.tcl qb5_act_noise_driver), run after
+#                             analysis state (since R138 no block has one: blk.tcl's default, the timing state), run after
 #                             the pulse checks and before update_noise; its record is the "noise_state ..." line, and
 #                             noise_undriven_ports (check_timing no_driving_cell in that state: port-driven nets
 #                             PrimeTime would hold with no driver model) joins the QB_PT_SIGNOFF counts.  The caller
