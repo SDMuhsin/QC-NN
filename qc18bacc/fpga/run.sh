@@ -2,12 +2,15 @@
 # qc18bacc FPGA track, single entry (Vivado non-project flow flow.tcl, out of context, top qb_chip):
 #   qc18bacc/fpga/run.sh synth <dir> <part> [period]   synth_design of qb_chip.f on <part> -> <dir>/synth.dcp, rpt/synth_*
 #   qc18bacc/fpga/run.sh impl  <dir> <period>          opt / place / phys_opt / route / phys_opt of <dir>/synth.dcp -> route.dcp, rpt/route_*
+#   qc18bacc/fpga/run.sh power <dir> <dcp> <period> [saif]  report_power of <dcp> (route.dcp, clock <period>): vectorless,
+#                                                      + SAIF-annotated with <saif> (-> <dir>/power.saif, saif_prep) -> rpt/power_*
 #   qc18bacc/fpga/run.sh srcs  <dir>                   only the resolved defines / sources (<dir>/srcs.tcl)
 #   qc18bacc/fpga/run.sh rtlsim <dir> <prog> <img>...   reference: image-to-logits bench hw/tb/run_tb_chip.sh (Verilator) on
 #                                                      the RTL of qb_chip.f -> <dir>/qb_chip_fpga_rtl, logits_rtl_fpga_rtl.txt
 #   qc18bacc/fpga/run.sh sim   <dir> <prog> <img>...   the same bench (gate-level mode QBT_GLS) on the functional simulation
 #                                                      netlist of <dir>/synth.dcp (UNISIM) -> <dir>/<sim>, logits_rtl_fpga_net.txt
-# period in ns (synth default 10); port path budget QB_FPGA_IO x period (default 0.5, clk.xdc).  Vivado:
+# period in ns (synth default 10); port path budget QB_FPGA_IO x period (default 0.5, clk.xdc).  SAIF: the DUT
+# instance path QB_FPGA_SAIF_STRIP (default tb_qb_chip/dut, the instance of hw/tb/tb_qb_chip.sv).  Vivado:
 # QB_VIVADO_SETTINGS (settings64.sh, sourced when vivado is not on PATH); threads QB_FPGA_JOBS (default 8).  sim:
 # QB_FPGA_SIM vcs (default; VCS of QB_VCS_HOME, else PATH; extra options QB_FPGA_VCS) | xsim (extra xelab QB_FPGA_XELAB).
 # Log <dir>/<step>.log; exit non-zero without QB_FPGA_DONE.
@@ -38,6 +41,39 @@ srcs() {
       printf 'set QB_SRCS {%s}\n' "$(awk '$1 == "X" { x[$2] = 1 } $1 == "S" { s[++n] = $2 }
           END { for (i = 1; i <= n; i++) { b = s[i]; sub(/.*\//, "", b); if (!(b in x)) printf " %s", s[i] } }' <<< "$l")"
     } > "$1/srcs.tcl"
+}
+# saif_prep <saif> <strip> <period> <out>: the SAIF of a zero-delay bench run as Vivado reads it, -> <out>
+#  - <strip> (a/b/..) must be the SAIF's outer INSTANCE nesting (the DUT instance; read_saif -strip_path)
+#  - time base: read_saif takes toggle rates as TC / DURATION in absolute time and the clock from create_clock
+#    (Power 33-334 when they differ); the bench clock period (2 DURATION / TC of the DUT net clk, x TIMESCALE; 10 us
+#    with the 1 us time unit of sim) is not the implementation period, so T0 / T1 / TX / DURATION are scaled by
+#    <period> / bench period: a unit conversion (the per-cycle activity of a zero-delay run does not depend on the period)
+#  - no "(null)" names: Vivado names unnamed scopes so in the netlist and VCS writes them escaped (\(null\)), a syntax
+#    error of read_saif (Power 33-52); the RTL labels every block with declarations, a remaining one fails here
+saif_prep() {
+    local top ts tsu d tc f
+    read -r top ts tsu d tc < <(head -c 65536 "$1" | awk '
+        /\(TIMESCALE / { gsub(/[()"]/, ""); ts = $2 " " $3 } /\(DURATION / { gsub(/[()]/, ""); d = $2 }
+        /\(INSTANCE / { sub(/.*\(INSTANCE +/, ""); p = p (p == "" ? "" : "/") $1; next }
+        /\((NET|PORT|CELL)/ { n = 1 } n && /^ *\(clk$/ { c = 1 } c && /\(TC / { gsub(/[()]/, " "); tc = $2; exit }
+        END { print p, ts, d, tc }')
+    [ "$top" = "$2" ] || { echo "QB_FPGA_FAIL: SAIF $1 instance nesting '$top', strip path '$2'"; return 1; }
+    f=$(awk -v ts="$ts" -v u="$tsu" -v d="$d" -v tc="$tc" -v p="$3" 'BEGIN {
+        split("s 1e9 ms 1e6 us 1e3 ns 1 ps 1e-3 fs 1e-6", m, " "); for (i = 1; i < 12; i += 2) ns[m[i]] = m[i + 1]
+        if (!(u in ns) || d <= 0 || tc <= 0) exit 1; bp = 2 * d * ts * ns[u] / tc; printf "%s %.17g\n", bp, p / bp }') ||
+        { echo "QB_FPGA_FAIL: SAIF $1 without TIMESCALE / DURATION / DUT clk toggle count"; return 1; }
+    awk -v bp="${f% *}" -v f="${f#* }" -v src="$1" -v out="$4" '
+        function sc(s,  r, k, a) {                       # s with its (T0|T1|TX|DURATION n) values scaled by f
+            r = ""
+            while (match(s, /\((T0|T1|TX|DURATION) [0-9.]+\)/)) {
+                k = substr(s, RSTART + 1, RLENGTH - 2); split(k, a, " ")
+                r = r substr(s, 1, RSTART - 1) "(" a[1] " " sprintf("%.0f", a[2] * f) ")"; s = substr(s, RSTART + RLENGTH)
+            }
+            return r s }
+        /\(null\\?\)/ { nn++ }
+        { print sc($0) > out }
+        END { if (nn) { printf "QB_FPGA_FAIL: SAIF %s: %d lines with (null)-named entries (unnamed RTL scopes)\n", src, nn; exit 1 }
+              printf "QB_FPGA_SAIF bench clock period %s ns, time scale %s, 0 (null) names\n", bp, f }' "$1" || { rm -f "$4"; return 1; }
 }
 vivado_run() {   # vivado_run <dir> <step>
     vivado_env
@@ -108,12 +144,15 @@ sim() {
     grep -q '^QB_CHIP_TB GLS .* PASS$' sim.log
 }
 step=${1:-}; dir=${2:-}
-[ -n "$dir" ] && mkdir -p "$dir" && dir=$(cd "$dir" && pwd) || { sed -n '2,13p' "$0"; exit 1; }
+[ -n "$dir" ] && mkdir -p "$dir" && dir=$(cd "$dir" && pwd) || { sed -n '2,16p' "$0"; exit 1; }
 case $step in
 srcs)  srcs "$dir" ;;
 synth) srcs "$dir" && QB_FPGA_PART=${3:?part} QB_FPGA_PERIOD=${4:-10} vivado_run "$dir" synth ;;
 impl)  QB_FPGA_PERIOD=${3:?period} vivado_run "$dir" impl ;;
+power) saif=${5:+$dir/power.saif}; strip=${QB_FPGA_SAIF_STRIP:-tb_qb_chip/dut}
+       { [ -z "$saif" ] || saif_prep "$5" "$strip" "${4:?period}" "$saif"; } &&
+       QB_FPGA_DCP=$(realpath "${3:?dcp}") QB_FPGA_PERIOD=$4 QB_FPGA_SAIF=$saif QB_FPGA_SAIF_STRIP=$strip vivado_run "$dir" power ;;
 rtlsim) shift 2; rtlsim "$dir" "$@" ;;
 sim)   shift 2; sim "$dir" "$@" ;;
-*)     sed -n '2,13p' "$0"; exit 1 ;;
+*)     sed -n '2,16p' "$0"; exit 1 ;;
 esac || { echo "QB_FPGA_FAIL $step $dir"; exit 1; }

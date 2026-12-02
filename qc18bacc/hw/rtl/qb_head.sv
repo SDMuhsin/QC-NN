@@ -91,10 +91,10 @@ module qb_head #(parameter int NQ = 4, parameter int NK = 512, parameter int FW 
         assign s4 = s4c;
     end
     always_comb
-        for (int c = 0; c < 64; c++) begin
+        for (int c = 0; c < 64; c++) begin : l_c
             s4c[c] = '0;
             if (!PCOL)
-            for (int q = 0; q < 4; q++) begin
+            for (int q = 0; q < 4; q++) begin : l_q
                 logic signed [15:0] v;
                 v = fyr[17 * (64 * q + c) +: 16];
 `ifdef QBH_MUT_RELU
@@ -135,7 +135,7 @@ module qb_head #(parameter int NQ = 4, parameter int NK = 512, parameter int FW 
                                                       .k3((IREG ? f_k : fk) == 2'd3), .fy(fyc), .rq_j, .po(pc_o[c]));
     end
     always_comb
-        for (int i = 0; i < NQ; i++) begin
+        for (int i = 0; i < NQ; i++) begin : l_i
             pc_q[i] = '0;
             if (PCOL) for (int c = 0; c < 8; c++) pc_q[i] = pc_q[i] | pc_o[c][19 * i +: 19];
         end
@@ -249,7 +249,7 @@ module qb_head #(parameter int NQ = 4, parameter int NK = 512, parameter int FW 
     assign m3 = fm[3];
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) m4 <= '0;
-        else begin
+        else begin : b_s_mc
             logic signed [19:0] s;
             logic [MW-1:0] mc;
 `ifdef QBH_MUT_FCK
@@ -258,7 +258,7 @@ module qb_head #(parameter int NQ = 4, parameter int NK = 512, parameter int FW 
             mc = m3.m;
 `endif
             s = '0;
-            for (int n = 0; n < NMAC; n++) begin
+            for (int n = 0; n < NMAC; n++) begin : b_wv_xv
                 logic signed [19:0] wv, xv;
                 wv = $signed({{12{fr_r[8 * n + 7]}}, fr_r[8 * n +: 8]});
                 xv = $signed({13'd0, pq[NMAC * int'(mc) + n]});
@@ -272,7 +272,7 @@ module qb_head #(parameter int NQ = 4, parameter int NK = 512, parameter int FW 
     if (HP) begin : g_hp
         localparam int NH = NMAC / 2;
         logic [6:0] xs [NMAC];
-        always_ff @(posedge clk) begin
+        always_ff @(posedge clk) begin : b_mc2_sa
             logic [MW-1:0] mc2;
             logic signed [19:0] sa, sb;
 `ifdef QBH_MUT_FCK
@@ -282,7 +282,7 @@ module qb_head #(parameter int NQ = 4, parameter int NK = 512, parameter int FW 
 `endif
             for (int n = 0; n < NMAC; n++) xs[n] <= pq[NMAC * int'(mc2) + n];
             sa = '0; sb = '0;
-            for (int n = 0; n < NH; n++) begin
+            for (int n = 0; n < NH; n++) begin : l_n
                 sa = sa + $signed({{12{fr_r[8 * n + 7]}}, fr_r[8 * n +: 8]}) * $signed({13'd0, xs[n]});
                 sb = sb + $signed({{12{fr_r[8 * (n + NH) + 7]}}, fr_r[8 * (n + NH) +: 8]}) * $signed({13'd0, xs[n + NH]});
             end
@@ -295,7 +295,7 @@ module qb_head #(parameter int NQ = 4, parameter int NK = 512, parameter int FW 
     logic               f_done;
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) begin lo_vld <= 1'b0; f_done <= 1'b0; end
-        else begin
+        else begin : b_a
             logic signed [31:0] a;
             a = (m4.m == MW'(0) ? $signed(breg[32 * (m4.j % 7'(G)) +: 32]) : acc) + (HP ? 32'(psa) + 32'(psb) : 32'(psum));
             lo_vld <= m4.v && !m4.b && m4.m == MW'(NM - 1);
@@ -353,9 +353,9 @@ module qb_hpcol #(parameter int NQ = 4, parameter int C = 0, parameter int IREG 
         assign s4 = s4c;
     end
     always_comb
-        for (int i = 0; i < 8; i++) begin
+        for (int i = 0; i < 8; i++) begin : l_i
             s4c[i] = '0;
-            for (int q = 0; q < 4; q++) begin
+            for (int q = 0; q < 4; q++) begin : b_v
                 logic signed [15:0] v;
                 v = fyi[16 * (8 * q + i) +: 16];
 `ifdef QBH_MUT_RELU
@@ -373,7 +373,7 @@ module qb_hpcol #(parameter int NQ = 4, parameter int C = 0, parameter int IREG 
         end
     wire [3:0] jl = 4'(int'(rq_j) % NJ);
     always_comb
-        for (int i = 0; i < NQ; i++) begin
+        for (int i = 0; i < NQ; i++) begin : b_li
             logic [3:0] li;
 `ifdef QBH_MUT_PCOL
             li = 4'(NQ * int'(jl ^ 4'd1) + i);                          // mutant: wrong half of the column's channels

@@ -2,6 +2,8 @@
 #   QB_FPGA_STEP   synth: sources (srcs.tcl: QB_DEFS, QB_SRCS) -> synth.dcp + rpt/synth_*
 #                  impl:  synth.dcp -> opt / place / phys_opt / route / phys_opt -> route.dcp + rpt/route_*
 #                  netlist: synth.dcp -> qb_chip_funcsim.v (functional simulation netlist, UNISIM primitives)
+#                  power: QB_FPGA_DCP (route.dcp) -> report_power vectorless, rpt/power_vectorless.rpt; with QB_FPGA_SAIF
+#                         (saif_prep of run.sh) read_saif -strip_path QB_FPGA_SAIF_STRIP -> rpt/power_saif*
 #   QB_FPGA_PART   part (synth);  QB_FPGA_PERIOD  clock period, ns;  QB_FPGA_IO  port path budget / period;  QB_FPGA_XDC  clk.xdc
 #   QB_FPGA_JOBS   threads
 # Every step ends with QB_FPGA_DONE <step> or exits non-zero.
@@ -22,6 +24,20 @@ proc qb_reports {tag} {
     report_timing_summary -max_paths 20 -file rpt/${tag}_timing.rpt
     check_timing -verbose -file rpt/${tag}_check_timing.rpt
     report_clocks -file rpt/${tag}_clocks.rpt
+}
+# report_power -> rpt/power_<mode>.rpt, the summary line and one line per confidence item below High (with its reason)
+proc qb_power {mode} {
+    set r [report_power -return_string]
+    set f [open rpt/power_${mode}.rpt w]; puts -nonewline $f $r; close $f
+    foreach {k re} {tot {Total On-Chip Power \(W\)\s*\|\s*(\S+)} dyn {\| Dynamic \(W\)\s*\|\s*(\S+)}
+                    sta {Device Static \(W\)\s*\|\s*(\S+)} conf {\| Confidence Level\s*\|\s*(\S+)}
+                    mat {Design Nets Matched\s*\|[^(|]*\((\d+/\d+)\)}} {
+        set $k -; regexp $re $r -> $k
+    }
+    puts "QB_FPGA_POWER mode=$mode total=$tot dynamic=$dyn static=$sta confidence=$conf matched=$mat"
+    foreach {- item lvl why} [regexp -all -inline -line {^\|\s*(\w[^|]*?)\s*\|\s*(Low|Medium)\s*\|\s*([^|\s][^|]*?)\s*\|} $r] {
+        puts "QB_FPGA_POWER_CONF $mode $item: $lvl: $why"
+    }
 }
 
 switch $step {
@@ -74,6 +90,16 @@ switch $step {
         open_checkpoint synth.dcp
         write_verilog -mode funcsim -force qb_chip_funcsim.v
     }
-    default { error "QB_FPGA_STEP: synth | impl | netlist" }
+    power {
+        open_checkpoint $::env(QB_FPGA_DCP)
+        set p [get_property PERIOD [get_clocks clk]]
+        if {abs($p - $::env(QB_FPGA_PERIOD)) > 1e-6} { error "QB_FPGA_PERIOD $::env(QB_FPGA_PERIOD) != clk period $p of the dcp" }
+        qb_power vectorless
+        if {$::env(QB_FPGA_SAIF) ne ""} {
+            read_saif -strip_path $::env(QB_FPGA_SAIF_STRIP) -out_file rpt/power_saif_unmatched.txt $::env(QB_FPGA_SAIF)
+            qb_power saif
+        }
+    }
+    default { error "QB_FPGA_STEP: synth | impl | netlist | power" }
 }
 puts "QB_FPGA_DONE $step"

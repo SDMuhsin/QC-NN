@@ -247,7 +247,7 @@ module qb_seq #(parameter int NT = 1024, parameter int OVH = 12, parameter int N
     // ---------------------------------------------------------------- load permissions
     logic [1:0] cval;  logic [4:0] cpi [2];  logic [9:0] lptr [2], lend [2], lbse [2];
     logic [10:0] nw_hq, nw_hqd, nw_z;
-    always_comb begin
+    always_comb begin : b_zq
         logic [31:0] zq;
         for (int i = 0; i < 32; i++) zq[i] = |fs_z[4 * i +: 4];
         nw_hq = 11'($countones(fs_hq)); nw_hqd = 11'(2 * $countones(fs_hqd)); nw_z = 11'($countones(zq));
@@ -281,7 +281,7 @@ module qb_seq #(parameter int NT = 1024, parameter int OVH = 12, parameter int N
         always_ff @(posedge clk or negedge rst_n)
             if (!rst_n) begin cval[c] <= 1'b0; cpi[c] <= '0; lptr[c] <= '0; lend[c] <= '0; lbse[c] <= '0; end
             else if (go) cval[c] <= 1'b0;
-            else if (p_fire[c]) begin
+            else if (p_fire[c]) begin : b_q2
                 logic [95:0] q;
                 q = pt[p_pi[c]];
                 cval[c] <= 1'b1; cpi[c] <= p_pi[c]; lptr[c] <= q[78:69]; lbse[c] <= q[78:69]; lend[c] <= q[78:69] + q[88:79];
@@ -459,7 +459,7 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
     // is added per consumer beside the arbiter; the grant only selects the finished address / tag (same values)
     logic [24:0] fw3 [3];  logic [7:0] ba3 [3];
     always_comb
-        for (int c = 0; c < 3; c++) begin
+        for (int c = 0; c < 3; c++) begin : l_c
             fw3[c] = fsel(c, flf[rf[c]], flw[rf[c]], flt[rf[c]]);
 `ifdef QBP_MUT_BAR
             ba3[c] = fw3[c][16:9] + 8'(rowc[0]);                       // mutant: row offset of the fused consumer for all
@@ -477,11 +477,11 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) begin
             p1_v <= 1'b0; p2_v <= 1'b0; b_ren <= 1'b0; err <= 1'b0; vf <= '0; vw <= 1'b0; vt <= 1'b0;
-            for (int c = 0; c < 3; c++) begin rf[c] <= '0; rfree[c] <= '0; ruse[c] <= '0; uf[c] <= '0; uu[c] <= '0; rowc[c] <= '0; end
+            for (int c = 0; c < 3; c++) begin : l_c2 rf[c] <= '0; rfree[c] <= '0; ruse[c] <= '0; uf[c] <= '0; uu[c] <= '0; rowc[c] <= '0; end
         end else if (go) begin
             p1_v <= 1'b0; p2_v <= 1'b0; b_ren <= 1'b0; err <= 1'b0; vf <= '0; vw <= 1'b0; vt <= 1'b0;
-            for (int c = 0; c < 3; c++) begin rf[c] <= '0; rfree[c] <= '0; ruse[c] <= '0; uf[c] <= '0; uu[c] <= '0; rowc[c] <= '0; end
-        end else begin
+            for (int c = 0; c < 3; c++) begin : l_c3 rf[c] <= '0; rfree[c] <= '0; ruse[c] <= '0; uf[c] <= '0; uu[c] <= '0; rowc[c] <= '0; end
+        end else begin : b_w
             logic [24:0] w;
             // request
             b_ren <= gnt;
@@ -536,7 +536,7 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
                 end
             // actual uses: check, retire the set after its last use
             for (int c = 0; c < 3; c++)
-                if (u_use[c]) begin
+                if (u_use[c]) begin : b_ok
                     logic ok;
 `ifdef QB_PRM_NUR
                     w = {nuR[c], 17'd0};                                 // nuse of the set in use (register)
@@ -562,8 +562,8 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
         return (h_we && h_sel == 4'(12 + c) && h_addr[7:0] == i) ? h_d[24:17] : v;
     endfunction
     always_ff @(posedge clk or negedge rst_n)
-        if (!rst_n) for (int c = 0; c < 3; c++) begin nuR[c] <= '0; ru1[c] <= 8'd1; end
-        else for (int c = 0; c < 3; c++) begin
+        if (!rst_n) for (int c = 0; c < 3; c++) begin : l_c4 nuR[c] <= '0; ru1[c] <= 8'd1; end
+        else for (int c = 0; c < 3; c++) begin : b_w0_w1
             logic [24:0] w0, w1;
             w0 = fsel(c, flf[0], flw[0], flt[0]);
 `ifdef QBP_MUT_NUR
@@ -577,7 +577,7 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
         end
 `ifndef SYNTHESIS
 `ifndef QBP_NOCHK
-    always @(posedge clk) for (int c = 0; c < 3; c++) begin
+    always @(posedge clk) for (int c = 0; c < 3; c++) begin : b_wc
         logic [24:0] wc;
         wc = fsel(c, flf[ruse[c]], flw[ruse[c]], flt[ruse[c]]);
         if (rst_n && u_use[c] && nuR[c] != wc[24:17]) $error("qb_prm: registered nuse differs (consumer %0d)", c);

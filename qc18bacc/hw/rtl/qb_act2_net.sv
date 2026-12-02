@@ -1026,7 +1026,7 @@ module qba2_lb_p (
     always_comb for (int s = 0; s < 8; s++) lbf[2048 * s +: 2048] = lb[s];
     always_comb wd = wzero ? 2048'd0 : ws ? sdq : {4{rdq}};
     always_ff @(posedge clk) begin
-        for (int s = 0; s < 8; s++) begin
+        for (int s = 0; s < 8; s++) begin : l_s
             logic [2047:0] nx;
             nx = lb[s];
             if (shq[0] && s + 1 < 8) nx = lb[(s + 1) % 8];
@@ -3271,9 +3271,9 @@ module qba2_lb_t (
     always_comb for (int s = 0; s < 8; s++) lbf[2048 * s +: 2048] = lb[s];
     always_comb wd = wzero ? 2048'd0 : ws ? sdq : {4{rdq}};
     always_ff @(posedge clk) begin
-        for (int s = 0; s < 8; s++) begin
+        for (int s = 0; s < 8; s++) begin : l_s
             logic [2047:0] nx;
-            for (int j = 0; j < 64; j++) begin
+            for (int j = 0; j < 64; j++) begin : l_j
                 logic [2:0] q;
                 q = shq[PJ[4 * j +: 4]];
                 nx[32 * j +: 32] = lb[s][32 * j +: 32];

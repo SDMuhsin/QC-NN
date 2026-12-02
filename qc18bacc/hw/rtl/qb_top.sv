@@ -368,7 +368,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         wire [3:0]  cf = pt_cfg(pt[cpi[c]]);
         assign l_ok[c] = R3B ? s_lok[c] : cval[c] && !start[c] && cur < lend[c] && e1[9:0] > pos && now >= e1[25:10] &&
                          (!i8 || fl_quiet[cf == 4'd8 ? 0 : cf == 4'd9 ? 1 : 2]);
-        if (c == 0) assign l_seq0 = R3B ? s_lseq0 : e1[41:26]; else assign l_seq1 = R3B ? s_lseq1 : e1[41:26];
+        if (c == 0) begin : g_seq0 assign l_seq0 = R3B ? s_lseq0 : e1[41:26]; end
+        else begin : g_seq1 assign l_seq1 = R3B ? s_lseq1 : e1[41:26]; end
         always_ff @(posedge clk or negedge rst_n)
             if (!rst_n) begin cval[c] <= 1'b0; cpi[c] <= '0; lptr[c] <= '0; lend[c] <= '0; end
             else if (start[c]) begin
@@ -393,7 +394,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     // ================================================================ weights: rf_sp 204 x 144, 16 lanes x 3 deep
     logic        w_req;
     logic [9:0]  w_row;
-    always_comb begin
+    always_comb begin : b_p
         logic [88:0] p;
         p = pt[cpi[d_ctx]];
         w_req = d_vld;
@@ -486,7 +487,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     logic [9:0] ctl;
     assign ctl = {cct.v && cct.cmp, cct.v && !cct.cmp, ictl[D]};
     logic [1087:0] t2_q;
-    always_ff @(posedge clk) begin                       // T2 at ctl + 2
+    always_ff @(posedge clk) begin : b_c1                // T2 at ctl + 2
         cev_t c1_;
         c1_ = cdl[D + 1];
 `ifndef QB_TECH
@@ -505,7 +506,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) begin fbusy <= 1'b0; fk <= '0; wbusy <= 1'b0; wk <= '0; fjob <= '0; wjob <= '0; end
         else begin
-            if (f_fire) begin
+            if (f_fire) begin : b_kd
                 logic [3:0] kd;
                 kd = pt_kind(pt[fh[4:0]]);
                 fjob <= '{v: 1'b1, hm: kd == 4'd4, kind: kd[2:0], pi: fh[4:0], tp: fh[11:5], ct: fh[15:12], k: '0};
@@ -514,7 +515,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                 fk <= fk + 2'd1;
                 if (fk == 2'd3) fbusy <= 1'b0;
             end
-            if (w_fire) begin
+            if (w_fire) begin : b_kd2
                 logic [3:0] kd;
                 kd = pt_kind(pt[wh[4:0]]);
                 wjob <= '{v: 1'b1, hm: 1'b0, kind: kd[2:0], pi: wh[4:0], tp: wh[11:5], ct: wh[15:12], k: '0};
@@ -553,7 +554,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     assign w_ld  = wp.v && wp.k == 5'd0;
     logic [5188:0] pf_q;
     logic [5058:0] pw_q;
-    always_ff @(posedge clk) begin                        // parameter sets registered at step + D + 1
+    always_ff @(posedge clk) begin : b_a_b                // parameter sets registered at step + D + 1
         stp_t a, b;
         a = fdl[D + 1]; b = wdl[D + 1];
 `ifndef QB_TECH
@@ -591,7 +592,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     wire f_rconf = frd_d.v && !frd_d.hm && frd_d.kind == 3'd3 && frd_h.v && frd_h.hm;   // hm job right after a c2 drain
     logic [1:0] f_pg [4];                                  // physical lane group of pixel q (for the s_rd routing)
     logic       f_rv;                                      // a fused read is in flight this cycle
-    always_comb begin
+    always_comb begin : b_s_p
         stp_t s;  logic [88:0] p;  logic [15:0] px;  logic [23:0] e;  logic [7:0] a;  logic [1:0] pg;  logic [6:0] idx;
         rd_en = '0;
         for (int l = 0; l < 32; l++) rd_a[l] = '0;
@@ -602,26 +603,26 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         px = '0; e = '0; a = '0; pg = '0; idx = '0;
         if ((frd_d.v && !frd_d.hm && frd_d.kind == 3'd3) || (frd_h.v && frd_h.hm)) begin
             f_rv = 1'b1;
-            for (int q = 0; q < 4; q++) begin
+            for (int q = 0; q < 4; q++) begin : l_q
                 px = 16'(s.tp) * 16 + 16'(s.k) * 4 + 16'(q);
                 e  = (24'(px) << (6 + (s.hm ? 2 : pt_lgc(p)))) + 24'(s.ct) * 64;
                 a  = e[15:8];
                 pg = e[7:6] ^ h2(a);
                 f_pg[q] = pg;
-                for (int col = 0; col < 8; col++) begin rd_en[8 * pg + col] = 1'b1; rd_a[8 * pg + col] = a; end
+                for (int col = 0; col < 8; col++) begin : l_col rd_en[8 * pg + col] = 1'b1; rd_a[8 * pg + col] = a; end
             end
         end
         if (wrd.v && wrd.kind == 3'd7) begin              // b6.c2: r lo / hi of step k
             idx = 7'(wrd.ct) * 16 + 7'(wrd.k[4:1]);
             a   = idx < 7'd64 ? 8'd64 + 8'(idx) : 8'd128 + 8'(idx);
-            for (int j = 0; j < 8; j++) begin rd_en[8 * wrd.k[0] + j] = 1'b1; rd_a[8 * wrd.k[0] + j] = a; end
+            for (int j = 0; j < 8; j++) begin : l_j rd_en[8 * wrd.k[0] + j] = 1'b1; rd_a[8 * wrd.k[0] + j] = a; end
         end
     end
     wire rd_conf = f_rv && wrd.v && wrd.kind == 3'd7;     // fused and wide readers in one cycle (never by schedule)
     always_ff @(posedge clk) begin rd_en_q <= rd_en; for (int l = 0; l < 32; l++) rd_a_q[l] <= rd_a[l]; end
     // ---- qb_act2 S port (s_ra logical -> group / address / rotation)
     logic        s_grp;  logic [7:0] s_pa;  logic [3:0] s_rot;
-    always_comb begin
+    always_comb begin : b_o
         logic [7:0] o;
         if (s_ra < 8'd192) begin
             o = s_ra - 8'd128; s_grp = 1'b0; s_pa = s_ra; s_rot = {o[5:3], 1'b0} + {3'd0, o[0]};
@@ -633,14 +634,14 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     end
     // R10a QB_WB_COL: column-local layout read (header): lanes s_rl, row address s_rr[r], slot sources s_cR / s_cJ
     logic [31:0] s_rl;  logic [7:0] s_rr [4];  logic [1:0] s_cR [4];  logic [3:0] s_cJ;  logic s_hqd;
-    always_comb begin
+    always_comb begin : b_o_pl
         logic [7:0] o;  logic [2:0] pl;
         s_rl = '0;  s_cJ = '0;  o = '0;  pl = '0;  s_hqd = 1'b0;
-        for (int r = 0; r < 4; r++) begin s_rr[r] = '0;  s_cR[r] = '0; end
+        for (int r = 0; r < 4; r++) begin : l_r s_rr[r] = '0;  s_cR[r] = '0; end
         if (WBC) begin
             if (s_ra < 8'd192) begin                                       // HQ (pl, g = 2 ct + j): half j, all rows
                 o = s_ra - 8'd128;  pl = o[5:3];
-                for (int r = 0; r < 4; r++) begin
+                for (int r = 0; r < 4; r++) begin : l_r2
                     s_rr[r] = (r < 2 ? 8'd128 : 8'd176) + 8'(4 * pl) + 8'(o[2:1]);
                     s_cR[r] = 2'(r) + 2'(pl);  s_cJ[r] = o[0];
                     for (int cc = 0; cc < 4; cc++) s_rl[8 * r + 4 * o[0] + cc] = 1'b1;
@@ -652,7 +653,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                 s_rl[31:16] = '1;
             end else begin                                                 // Z (pl, q4): rows 2, 3
                 o = s_ra - 8'd208;  pl = o[4:2];
-                for (int r = 0; r < 4; r++) begin
+                for (int r = 0; r < 4; r++) begin : l_r3
                     s_rr[r] = 8'd144 + o;  s_cR[r] = {1'b1, 1'(r >> 1) ^ pl[0]};  s_cJ[r] = 1'(r);
                 end
                 s_rl[31:16] = '1;
@@ -662,7 +663,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     logic s_conf;
     always_comb begin
         s_conf = 1'b0;
-        for (int l = 0; l < 32; l++) begin
+        for (int l = 0; l < 32; l++) begin : b_ia
             logic ia;
             ia = s_ren && (WBC ? s_rl[l] : l / 16 == s_grp);
             s_mren[l] = ia || rd_en_q[l];
@@ -762,7 +763,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         end
         logic [127:0] rshq [32];  logic [31:0] rden_q;  logic [7:0] rda_q [32];  int nrb = 0;
         always_ff @(posedge clk) begin
-            for (int l = 0; l < 32; l++) begin rshq[l] <= shm[l][rd_a_q[l]];  rda_q[l] <= rd_a_q[l]; end
+            for (int l = 0; l < 32; l++) begin : l_l rshq[l] <= shm[l][rd_a_q[l]];  rda_q[l] <= rd_a_q[l]; end
             rden_q <= rd_en_q & ~(s_ren ? s_rl : 32'd0);
         end
         always @(posedge clk) if (rst_n) for (int l = 0; l < 32; l++) if (rden_q[l] && s_mq[l] !== rshq[l]) begin
@@ -806,12 +807,13 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                 for (int i = 0; i < 8; i++)
                     s_rd[17 * (64 * q + 8 * col + i) +: 17] = fv_p[2] ? 17'($signed(rq_r[128 * (8 * f_pg3[q] + col) + 16 * i +: 16]))
                                                                       : 17'd0;
-        for (int q = 0; q < 4; q++)
-            for (int col = 0; col < 8; col++) begin
+        for (int q = 0; q < 4; q++) begin : l_q5
+            for (int col = 0; col < 8; col++) begin : b_lw
                 logic [127:0] lw;
                 lw = rq_r[128 * (8 * k0_3 + 2 * q + col / 4) +: 128];
                 w_r[19 * (8 * q + col) +: 19] = wv_p[2] ? {lw[32 * (col % 4) + 16 +: 3], lw[32 * (col % 4) +: 16]} : 19'd0;
             end
+        end
     end
 
     // ================================================================ maps: B1 / B2 rf_2p 128 x 128 x 4, IMG rf_sp 128 x 128 x 4
@@ -926,10 +928,10 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     // R8a WBQ: stream-write addresses / lane groups of the 4 pixels of the fused tag, computed from fo (pass table
     // lookup off the macro-write path) and registered: used with fdl[D + 8] one cycle later
     logic [7:0] fsa [4], fsa_q [4];  logic [1:0] fsg [4], fsg_q [4];
-    always_comb begin
+    always_comb begin : b_p2
         logic [88:0] p;
         p = fo_p;
-        for (int q = 0; q < 4; q++) begin
+        for (int q = 0; q < 4; q++) begin : b_px_e
             logic [15:0] px;  logic [23:0] e;
             px = 16'(fo.tp) * 16 + 16'(fo.k) * 4 + 16'(q);
             e  = (24'(px) << (6 + pt_lgc(p))) + 24'(fo.ct) * 64;
@@ -955,10 +957,10 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         if (wvg) begin
             if (wo.kind == 3'd5) begin if (!WBC) ewp[31:16] = '1; end
             else if (wo.kind == 3'd6) begin for (int l = 0; l < 16; l++) ewp[l] = (l >> 3) == int'(wo.k[0]); end
-            else if (wo.kind == 3'd7) begin
+            else if (wo.kind == 3'd7) begin : b_y2
                 logic [1:0] y2;
                 y2 = 2'(wo.k >> 3);
-                for (int q = 0; q < 4; q++) begin
+                for (int q = 0; q < 4; q++) begin : b_a_pg
                     logic [7:0] a;  logic [1:0] pg;
                     a  = 8'(2 * (q + 4 * y2)) + 8'(wo.ct >> 2);
                     pg = 2'(wo.ct) ^ h2(a);
@@ -1043,22 +1045,22 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     end
     always_comb begin
         sw_en = '0; sw_conf = 1'b0; hit_hq = '0; hit_hqd = '0; hit_z = '0; bw_conf = 1'b0;
-        for (int l = 0; l < 32; l++) begin sw_a[l] = '0; sw_d[l] = '0; sw_m[l] = '0; end
-        for (int mp = 0; mp < 2; mp++) begin
+        for (int l = 0; l < 32; l++) begin : l_l2 sw_a[l] = '0; sw_d[l] = '0; sw_m[l] = '0; end
+        for (int mp = 0; mp < 2; mp++) begin : l_mp
             bw_en[mp] = '0;
-            for (int m = 0; m < 4; m++) begin bw_a[mp][m] = '0; bw_d[mp][m] = '0; bw_m[mp][m] = '0; end
+            for (int m = 0; m < 4; m++) begin : l_m bw_a[mp][m] = '0; bw_d[mp][m] = '0; bw_m[mp][m] = '0; end
         end
         // ---------------- fused outputs
-        if (fvg) begin
+        if (fvg) begin : b_p3
             logic [88:0] p;
             p = fo_p;
-            if (fo.hm) begin
+            if (fo.hm) begin : b_y_l0
                 // HQ: px = 16 tp + 4 k + q on the 8 x 8 map, y = 2 tp + (k >> 1), x0 = 4 (k & 1)
                 logic [3:0] y, l0;
                 y  = 4'(2 * fo.tp + 7'(fo.k[1]));
                 l0 = 4'(2 * y + 4'(fo.k[0]));
-                for (int pl = 0; pl < 8; pl++)
-                    for (int j = 0; j < 2; j++) begin
+                for (int pl = 0; pl < 8; pl++) begin : l_pl7
+                    for (int j = 0; j < 2; j++) begin : b_w_ln
                         logic [127:0] w;  logic [4:0] ln;  logic [5:0] g;
                         g = 6'(2 * fo.ct + j);
                         for (int q = 0; q < 4; q++) for (int c5 = 0; c5 < 32; c5++)
@@ -1067,12 +1069,12 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                         if (sw_en[ln]) sw_conf = 1'b1;
                         sw_en[ln] = 1'b1; sw_a[ln] = 8'd128 + 8'(8 * pl) + 8'(g); sw_d[ln] = w; sw_m[ln] = '1;
                         if (|w) hit_hq[8 * pl + g] = 1'b1;
-                        if (!y[0]) begin                  // HQD: even pixels x0, x0 + 2 (ox = 2 (k & 1) + q / 2)
+                        if (!y[0]) begin : b_wd_wm        // HQD: even pixels x0, x0 + 2 (ox = 2 (k & 1) + q / 2)
                             logic [127:0] wd, wm;  logic [3:0] lg;  logic [1:0] oy;  logic [1:0] t3;
                             wd = '0; wm = '0;
                             oy = 2'(y >> 1);
                             t3 = 2'(g);
-                            for (int qq = 0; qq < 2; qq++) for (int c5 = 0; c5 < 32; c5++) begin
+                            for (int qq = 0; qq < 2; qq++) for (int c5 = 0; c5 < 32; c5++) begin : l_c5
                                 wd[32 * (2 * fo.k[0] + qq) + c5] = f_y[17 * (64 * (2 * qq) + 32 * j + c5) + pl];
                                 wm[32 * (2 * fo.k[0] + qq) + c5] = 1'b1;
                             end
@@ -1085,9 +1087,10 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
 `endif
                         end
                     end
+                end
             end else begin
                 // stream (stem / sc r / c2 s_out): flat e = px C + 64 ct, per pixel q one address, 8 lanes
-                for (int q = 0; q < 4; q++) begin
+                for (int q = 0; q < 4; q++) begin : b_px_e2
                     logic [15:0] px;  logic [23:0] e;  logic [7:0] a;  logic [1:0] pg;
                     px = 16'(fo.tp) * 16 + 16'(fo.k) * 4 + 16'(q);
                     e  = (24'(px) << (6 + pt_lgc(p))) + 24'(fo.ct) * 64;
@@ -1097,7 +1100,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
 `else
                     pg = e[7:6] ^ h2(a);
 `endif
-                    for (int col = 0; col < 8; col++) begin
+                    for (int col = 0; col < 8; col++) begin : b_w
                         logic [127:0] w;
                         for (int i = 0; i < 8; i++) w[16 * i +: 16] = f_y[17 * (64 * q + 8 * col + i) +: 16];
                         if (sw_en[8 * pg + col]) sw_conf = 1'b1;
@@ -1105,13 +1108,13 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                     end
                 end
                 // B1 (b1_next): 2 chunk words of 4 px x 32 ch
-                if (pt_b1(p)) begin
+                if (pt_b1(p)) begin : b_lw_px0
                     logic [2:0] lw;  logic [15:0] px0;  logic [15:0] y, x0;
                     lw  = pt_lgw(p);
                     px0 = 16'(fo.tp) * 16 + 16'(fo.k) * 4;
                     y   = px0 >> lw;
                     x0  = px0 & ((16'd1 << lw) - 16'd1);
-                    for (int j = 0; j < 2; j++) begin
+                    for (int j = 0; j < 2; j++) begin : b_g_pos
                         logic [15:0] g, pos;  logic [6:0] line;  logic [1:0] m, pm;  logic [127:0] w;
                         g    = 16'(fo.ct) * 2 + 16'(j);
                         pos  = (g << (lw + 5)) + (x0 << 5);
@@ -1126,17 +1129,17 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
             end
         end
         // ---------------- wide outputs (block 6): px = q + 4 (k >> 3), ch = 64 ct + 8 col + 7 - (k & 7)
-        if (wvg) begin
+        if (wvg) begin : b_i0_y
             logic [2:0] i0;  logic [1:0] y;
             i0 = 3'd7 - 3'(wo.k);
             y  = 2'(wo.k >> 3);
             if (wo.kind == 3'd5) begin                    // b6.c1 -> Z planes (u8)
-                for (int pl = 0; pl < 8; pl++)
-                    for (int jj = 0; jj < 2; jj++) begin
+                for (int pl = 0; pl < 8; pl++) begin : l_pl6
+                    for (int jj = 0; jj < 2; jj++) begin : b_wd_wm2
                         logic [127:0] wd, wm;  logic [5:0] g;  logic [3:0] lg;  logic [4:0] ln;
                         wd = '0; wm = '0;
                         g  = 6'(2 * wo.ct + jj);
-                        for (int q = 0; q < 4; q++) for (int cc = 0; cc < 4; cc++) begin
+                        for (int q = 0; q < 4; q++) for (int cc = 0; cc < 4; cc++) begin : l_cc
                             wd[32 * q + 8 * cc + i0] = w_y[19 * (8 * q + 4 * jj + cc) + pl];
                             wm[32 * q + 8 * cc + i0] = 1'b1;
                         end
@@ -1150,14 +1153,15 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                         sw_en[ln] = 1'b1; sw_a[ln] = 8'd144 + 8'(4 * pl) + 8'(g >> 2); sw_d[ln] = wd; sw_m[ln] = wm;
                         if (|wd) hit_z[16 * pl + g] = 1'b1;
                     end
-            end else if (wo.kind == 3'd6) begin           // b6.sc -> r lo / hi
+                end
+            end else if (wo.kind == 3'd6) begin : b_idx_a // b6.sc -> r lo / hi
                 logic [6:0] idx;  logic [7:0] a;
                 idx = 7'(wo.ct) * 16 + 7'(wo.k[4:1]);
                 a   = idx < 7'd64 ? 8'd64 + 8'(idx) : 8'd128 + 8'(idx);
-                for (int q = 0; q < 4; q++)
-                    for (int h = 0; h < 2; h++) begin
+                for (int q = 0; q < 4; q++) begin : l_q4
+                    for (int h = 0; h < 2; h++) begin : b_w_ln2
                         logic [127:0] w;  logic [4:0] ln;
-                        for (int cc = 0; cc < 4; cc++) begin
+                        for (int cc = 0; cc < 4; cc++) begin : b_r
                             logic [18:0] r;
                             r = w_y[19 * (8 * q + 4 * h + cc) +: 19];
                             w[32 * cc +: 16]      = r[15:0];
@@ -1167,12 +1171,13 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                         if (sw_en[ln]) sw_conf = 1'b1;
                         sw_en[ln] = 1'b1; sw_a[ln] = a; sw_d[ln] = w; sw_m[ln] = '1;
                     end
+                end
             end else if (wo.kind == 3'd7) begin           // b6.c2 -> s (flat, C = 512) + B1 of block 7 (W 4)
-                for (int q = 0; q < 4; q++) begin
+                for (int q = 0; q < 4; q++) begin : b_a_pg2
                     logic [7:0] a;  logic [1:0] pg;
                     a  = 8'(2 * (q + 4 * y)) + 8'(wo.ct >> 2);
                     pg = 2'(wo.ct) ^ h2(a);
-                    for (int col = 0; col < 8; col++) begin
+                    for (int col = 0; col < 8; col++) begin : b_ln
                         logic [4:0] ln;
                         ln = 5'(8 * pg + col);
                         if (sw_en[ln]) sw_conf = 1'b1;
@@ -1182,13 +1187,13 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                         sw_m[ln][16 * i0 +: 16] = 16'hffff;
                     end
                 end
-                for (int jj = 0; jj < 2; jj++) begin
+                for (int jj = 0; jj < 2; jj++) begin : b_g_line
                     logic [5:0] g;  logic [6:0] line;  logic [1:0] pm;  logic [127:0] wd, wm;
                     g = 6'(2 * wo.ct + jj);
                     line = 7'(4 * y + (g >> 2));
                     pm = g[1:0] + 2'(fsw(line));
                     wd = '0; wm = '0;
-                    for (int q = 0; q < 4; q++) for (int cc = 0; cc < 4; cc++) begin
+                    for (int q = 0; q < 4; q++) for (int cc = 0; cc < 4; cc++) begin : l_cc2
                         wd[32 * q + 8 * cc + i0] = w_b[8 * q + 4 * jj + cc];
                         wm[32 * q + 8 * cc + i0] = 1'b1;
                     end
@@ -1198,10 +1203,10 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
             end
         end
         // ---------------- b2 writer: line b2_j of the head capture
-        if (b2f_n != 2'd0) begin
+        if (b2f_n != 2'd0) begin : b_tp_ct
             logic [6:0] tp;  logic [3:0] ct;
             tp = b2f_tp[0]; ct = b2f_ct[0];
-            for (int m = 0; m < 4; m++) begin
+            for (int m = 0; m < 4; m++) begin : b_w_en
                 logic [127:0] w;  logic en;  logic [6:0] line;  logic [1:0] pm;
                 w = '0; en = 1'b0; line = '0;
                 unique case (b2w)
@@ -1287,7 +1292,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         assign fvw = fo.v && f_vld_o;  assign wvw = wo.v && w_vld_o;  assign fyw = f_y;  assign wyw = w_y;
     end
     // R7e QB_TOP_RSH: HQ word packing (unrotated) + shift -> shared rotator g_rsh (output rsh_o)
-    always_comb begin
+    always_comb begin : b_y
         logic [3:0] y;
         rsh_hq = fvw && fob.hm;
         y      = 4'(2 * fob.tp + 7'(fob.k[1]));
@@ -1296,18 +1301,18 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
             rsh_xw[128 * (2 * pl + j) + 32 * q + c5] = fyw[17 * (64 * q + 32 * j + c5) + pl];
     end
     logic [63:0]  wr_hq;  logic [7:0] wr_hqd;  logic [127:0] wr_z;
-    always_comb begin
+    always_comb begin : b_ef_ew
         logic [31:0]  ef, ew;  logic [7:0] af [32], aw [32];  logic [127:0] df [32], mf [32], dw [32], mw [32];
         logic [1023:0] pq, pz, pr;  logic [127:0] pqa, pza, pra;  logic [3:0] pqs, pzs, prs;  logic hd_on, z_on;   // R7e
         logic         cf, cw;
         ef = '0; ew = '0; cf = 1'b0; cw = 1'b0; wr_hq = '0; wr_hqd = '0; wr_z = '0;
         pq = '0; pz = '0; pr = '0; pqa = '0; pza = '0; pra = '0; pqs = '0; pzs = '0; prs = '0; hd_on = 1'b0; z_on = 1'b0;
-        for (int l = 0; l < 32; l++) begin af[l] = '0; aw[l] = '0; df[l] = '0; mf[l] = '0; dw[l] = '0; mw[l] = '0; end
+        for (int l = 0; l < 32; l++) begin : l_l3 af[l] = '0; aw[l] = '0; df[l] = '0; mf[l] = '0; dw[l] = '0; mw[l] = '0; end
         // ---- fused
-        if (fvw) begin
+        if (fvw) begin : b_p4
             logic [88:0] p;
             p = pt[fob.pi];
-            if (fob.hm) begin
+            if (fob.hm) begin : b_y_l02
                 logic [3:0] y, l0, bq;  logic [1:0] oy;
                 logic [2047:0] xw, xd;  logic [127:0] xa, xc;               // 16 lanes x (128-b word, 8-b address)
                 y  = 4'(2 * fob.tp + 7'(fob.k[1]));
@@ -1318,8 +1323,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
 `else
                 bq = {fob.ct[0], 1'b0, oy};                                // HQD base 8 ct[0] + oy
 `endif
-                for (int pl = 0; pl < 8; pl++)
-                    for (int j = 0; j < 2; j++) begin
+                for (int pl = 0; pl < 8; pl++) begin : l_pl5
+                    for (int j = 0; j < 2; j++) begin : b_w_v
                         logic [127:0] w, v;  int ix, iz;
                         ix = 2 * pl + j;                                    // HQ word index (lane l0 + ix)
                         iz = 4 * j + int'(rotd(3'(pl)));                    // HQD word index (lane 16 + bq + iz)
@@ -1332,6 +1337,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                         if (|w) wr_hq[8 * pl + 2 * fob.ct + j] = 1'b1;
                         if (|v[63:0] && !y[0]) wr_hqd[pl] = 1'b1;
                     end
+                end
                 if (`QB_TOP_RSH) begin                                      // R7e: HQ on g_rsh, HQD on the payload rotator
                     xw = RSHA ? rsh_o : rup16(xw, l0);  xa = rup8(xa, l0);   // R8a WBQ: own HQ rotator
                     hd_on = 1'b1;  pqa = xc;  pqs = bq;
@@ -1340,14 +1346,14 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                     xw = rup16(xw, l0);  xa = rup8(xa, l0);                 // word ix -> lane l0 + ix
                     xd = rup16(xd, bq);  xc = rup8(xc, bq);                 // word iz -> lane 16 + bq + iz
                 end
-                for (int l = 0; l < 16; l++) begin
+                for (int l = 0; l < 16; l++) begin : l_l4
                     ef[l] = !WBC; df[l] = xw[128 * l +: 128]; mf[l] = '1; af[l] = xa[8 * l +: 8];
                     ef[16 + l] = !y[0] && !WBC; df[16 + l] = xd[128 * l +: 128]; af[16 + l] = xc[8 * l +: 8];
                     mf[16 + l] = fob.k[0] ? {64'hffffffffffffffff, 64'd0} : {64'd0, 64'hffffffffffffffff};
                 end
-            end else begin
+            end else begin : b_a_pg3
                 logic [7:0] a [4];  logic [1:0] pg [4];
-                for (int q = 0; q < 4; q++) begin
+                for (int q = 0; q < 4; q++) begin : b_px_e3
                     logic [15:0] px;  logic [23:0] e;
                     px = 16'(fob.tp) * 16 + 16'(fob.k) * 4 + 16'(q);
                     e  = (24'(px) << (6 + pt_lgc(p))) + 24'(fob.ct) * 64;
@@ -1360,8 +1366,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                     if (WBQ) begin a[q] = fsa_q[q];  pg[q] = fsg_q[q]; end   // R8a: registered (fsa / fsg)
                 end
                 for (int q = 0; q < 4; q++) for (int r = q + 1; r < 4; r++) if (pg[q] == pg[r]) cf = 1'b1;
-                for (int G = 0; G < 4; G++)
-                    for (int col = 0; col < 8; col++) begin
+                for (int G = 0; G < 4; G++) begin : l_G4
+                    for (int col = 0; col < 8; col++) begin : b_w_aa
                         logic [127:0] w;  logic [7:0] aa;  logic en;
                         w = '0; aa = '0; en = 1'b0;
                         for (int q = 0; q < 4; q++)
@@ -1371,44 +1377,46 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                             end
                         ef[8 * G + col] = en; df[8 * G + col] = w; mf[8 * G + col] = '1; af[8 * G + col] = aa;
                     end
+                end
             end
         end
         // ---- wide (block 6)
-        if (wvw) begin
+        if (wvw) begin : b_i0_y2
             logic [2:0] i0;  logic [1:0] y;  logic [127:0] mi;
             i0 = 3'd7 - 3'(wob.k);
             y  = 2'(wob.k >> 3);
             for (int b = 0; b < 128; b++) mi[b] = 3'(b % 8) == i0;          // bit i0 of every byte
-            if (wob.kind == 3'd5) begin                                      // b6.c1 -> Z planes
+            if (wob.kind == 3'd5) begin : b_bz_xz                            // b6.c1 -> Z planes
                 logic [3:0] bz;  logic [2047:0] xz;  logic [127:0] xa;
                 bz = {wob.ct[0], 1'b0, y};
-                for (int pl = 0; pl < 8; pl++)
-                    for (int jj = 0; jj < 2; jj++) begin
+                for (int pl = 0; pl < 8; pl++) begin : l_pl4
+                    for (int jj = 0; jj < 2; jj++) begin : b_w_h
                         logic [127:0] w;  logic [15:0] h;  int iz;
                         iz = 4 * jj + int'(rotd(3'(pl)));
-                        for (int q = 0; q < 4; q++) for (int cc = 0; cc < 4; cc++) begin
+                        for (int q = 0; q < 4; q++) for (int cc = 0; cc < 4; cc++) begin : l_cc3
                             h[4 * q + cc] = wyw[19 * (8 * q + 4 * jj + cc) + pl];
                             for (int i = 0; i < 8; i++) w[32 * q + 8 * cc + i] = h[4 * q + cc];
                         end
                         xz[128 * iz +: 128] = w;  xa[8 * iz +: 8] = 8'd144 + 8'(4 * pl) + 8'(wob.ct >> 1);
                         if (|h) wr_z[16 * pl + 2 * wob.ct + jj] = 1'b1;
                     end
+                end
                 if (`QB_TOP_RSH) begin                                      // R7e: Z on the payload rotator
                     z_on = 1'b1;  pza = xa;  pzs = bz;
                     for (int iz = 0; iz < 16; iz++) for (int b = 0; b < 16; b++) pz[64 * iz + b] = xz[128 * iz + 8 * b];
                 end else begin
                     xz = rup16(xz, bz);  xa = rup8(xa, bz);                 // word iz -> lane 16 + bz + iz
                 end
-                for (int l = 0; l < 16; l++) begin
+                for (int l = 0; l < 16; l++) begin : l_l5
                     ew[16 + l] = !WBC; dw[16 + l] = xz[128 * l +: 128]; mw[16 + l] = mi; aw[16 + l] = xa[8 * l +: 8];
                 end
-            end else if (wob.kind == 3'd6) begin                             // b6.sc -> r lo / hi
+            end else if (wob.kind == 3'd6) begin : b_idx_a2                  // b6.sc -> r lo / hi
                 logic [6:0] idx;  logic [7:0] a;
                 idx = 7'(wob.ct) * 16 + 7'(wob.k[4:1]);
                 a   = idx < 7'd64 ? 8'd64 + 8'(idx) : 8'd128 + 8'(idx);
-                for (int l = 0; l < 16; l++) begin
+                for (int l = 0; l < 16; l++) begin : b_w2
                     logic [127:0] w;
-                    for (int cc = 0; cc < 4; cc++) begin
+                    for (int cc = 0; cc < 4; cc++) begin : b_r2
                         logic [18:0] r;
                         r = wyw[19 * (8 * ((l & 7) >> 1) + 4 * (l & 1) + cc) +: 19];
                         w[32 * cc +: 16] = r[15:0];
@@ -1416,22 +1424,23 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                     end
                     ew[l] = (l >> 3) == int'(wob.k[0]); dw[l] = w; mw[l] = '1; aw[l] = a;
                 end
-            end else if (wob.kind == 3'd7) begin                             // b6.c2 -> s
+            end else if (wob.kind == 3'd7) begin : b_a_pg4                   // b6.c2 -> s
                 logic [7:0] a [4];  logic [1:0] pg [4];  logic [127:0] m16;
                 for (int b = 0; b < 128; b++) m16[b] = 3'(b / 16) == i0;
-                for (int q = 0; q < 4; q++) begin
+                for (int q = 0; q < 4; q++) begin : l_q2
                     a[q]  = 8'(2 * (q + 4 * y)) + 8'(wob.ct >> 2);
                     pg[q] = 2'(wob.ct) ^ h2(a[q]);
                 end
                 for (int q = 0; q < 4; q++) for (int r = q + 1; r < 4; r++) if (pg[q] == pg[r]) cw = 1'b1;
-                for (int G = 0; G < 4; G++)
-                    for (int col = 0; col < 8; col++) begin
+                for (int G = 0; G < 4; G++) begin : l_G3
+                    for (int col = 0; col < 8; col++) begin : b_v_aa
                         logic [15:0] v;  logic [7:0] aa;  logic en;
                         v = '0; aa = '0; en = 1'b0;
                         for (int q = 0; q < 4; q++)
                             if (pg[q] == 2'(G)) begin en = 1'b1; aa = aa | a[q]; v = v | wyw[19 * (8 * q + col) +: 16]; end
                         ew[8 * G + col] = en; dw[8 * G + col] = {8{v}}; mw[8 * G + col] = m16; aw[8 * G + col] = aa;
                     end
+                end
             end
         end
         // R7e: HQD + Z on one payload rotator (Z priority: lanes 16..31 take dw whenever Z writes, so df there is unused)
@@ -1442,7 +1451,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                 for (int iz = 0; iz < 16; iz++) pr[64 * iz +: 16] = pz[64 * iz +: 16];
             end
             pr = rup16p(pr, prs);  pra = rup8(pra, prs);
-            for (int l = 0; l < 16; l++) begin
+            for (int l = 0; l < 16; l++) begin : l_l6
                 if (hd_on) begin df[16 + l] = {pr[64 * l +: 64], pr[64 * l +: 64]};  af[16 + l] = pra[8 * l +: 8]; end
                 if (z_on) begin
                     for (int q = 0; q < 4; q++) for (int cc = 0; cc < 4; cc++) for (int i = 0; i < 8; i++)
@@ -1454,7 +1463,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         wr_conf = cf | cw | ((ef & ew) != '0);
         if (WBQ) begin ef = efq;  ew = ewq; end                        // R8a: registered lane enables (efp / ewp)
         wr_en = ef | ew;
-        for (int l = 0; l < 32; l++) begin
+        for (int l = 0; l < 32; l++) begin : l_l7
             wr_d[l] = ew[l] ? dw[l] : (ef[l] ? df[l] : '0);  wr_m[l] = ew[l] ? mw[l] : (ef[l] ? mf[l] : '0);
             wr_a[l] = ew[l] ? aw[l] : (ef[l] ? af[l] : '0);
         end
@@ -1473,18 +1482,18 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         logic [3:0]  kstr [32], kc2 [32];                   // early: stream / b6.c2 pixel q -> lane (G, col)
         logic [7:0]  kmi [32], km16 [32];                   // early: Z (bit i0 of each byte) / c2 (16-b group i0) masks
         logic [3:0]  kl0, kprs;  logic kzon, kconf;
-        always_comb begin
+        always_comb begin : b_ef_ew2
             logic [31:0] ef, ew;  logic [7:0] af [32], aw [32];  logic [127:0] pqa, pza, pra;  logic [3:0] pqs, pzs;
             logic hd_on, z_on, cf, cw;  logic [3:0] fstr [32], wc2 [32];  logic [7:0] wmi [32], wm16 [32];
             logic [31:0] fhq, fhqd, fall, flo, fhi, wz, wr, wall;
             ef = '0; ew = '0; cf = 1'b0; cw = 1'b0; hd_on = 1'b0; z_on = 1'b0; pqa = '0; pza = '0; pqs = '0; pzs = '0;
             fhq = '0; fhqd = '0; fall = '0; flo = '0; fhi = '0; wz = '0; wr = '0; wall = '0; kl0 = '0;
-            for (int l = 0; l < 32; l++) begin
+            for (int l = 0; l < 32; l++) begin : l_l8
                 af[l] = '0; aw[l] = '0; fstr[l] = '0; wc2[l] = '0; wmi[l] = '0; wm16[l] = '0;
             end
             // ---- fused (fo = fob one cycle early)
             if (fvg) begin
-                if (fo.hm) begin
+                if (fo.hm) begin : b_y_l03
                     logic [3:0] y, l0, bq;  logic [1:0] oy;  logic [127:0] xa, xc;
                     y  = 4'(2 * fo.tp + 7'(fo.k[1]));
 `ifdef QBT_MUT_WBK
@@ -1498,77 +1507,80 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
 `else
                     bq = {fo.ct[0], 1'b0, oy};
 `endif
-                    for (int pl = 0; pl < 8; pl++)
-                        for (int j = 0; j < 2; j++) begin
+                    for (int pl = 0; pl < 8; pl++) begin : l_pl3
+                        for (int j = 0; j < 2; j++) begin : b_ix_iz
                             int ix, iz;
                             ix = 2 * pl + j;  iz = 4 * j + int'(rotd(3'(pl)));
                             xa[8 * ix +: 8] = 8'd128 + 8'(8 * pl) + 8'(2 * fo.ct + 4'(j));
                             xc[8 * iz +: 8] = 8'd128 + 8'(2 * pl) + 8'(fo.ct >> 1);
                         end
+                    end
                     xa = rup8(xa, l0);  kl0 = l0;  hd_on = 1'b1;  pqa = xc;  pqs = bq;
-                    for (int l = 0; l < 16; l++) begin
+                    for (int l = 0; l < 16; l++) begin : l_l9
                         ef[l] = !WBC;  af[l] = xa[8 * l +: 8];  fhq[l] = !WBC;  fall[l] = !WBC;      // R10a: g_wbc
                         ef[16 + l] = !y[0] && !WBC;  fhqd[16 + l] = !WBC;  fhi[16 + l] = fo.k[0] && !WBC;  flo[16 + l] = !fo.k[0] && !WBC;
                     end
                 end else begin
                     for (int q = 0; q < 4; q++) for (int r = q + 1; r < 4; r++) if (fsg[q] == fsg[r]) cf = 1'b1;
-                    for (int G = 0; G < 4; G++)
-                        for (int col = 0; col < 8; col++) begin
+                    for (int G = 0; G < 4; G++) begin : l_G2
+                        for (int col = 0; col < 8; col++) begin : b_aa_en
                             logic [7:0] aa;  logic en;
                             aa = '0; en = 1'b0;
                             for (int q = 0; q < 4; q++)
                                 if (fsg[q] == 2'(G)) begin en = 1'b1; aa = aa | fsa[q]; fstr[8 * G + col][q] = 1'b1; end
                             ef[8 * G + col] = en;  af[8 * G + col] = aa;  fall[8 * G + col] = 1'b1;
                         end
+                    end
                 end
             end
             // ---- wide (wo = wob one cycle early)
-            if (wvg) begin
+            if (wvg) begin : b_i0_y3
                 logic [2:0] i0;  logic [1:0] y;  logic [7:0] oh;
                 i0 = 3'd7 - 3'(wo.k);
                 y  = 2'(wo.k >> 3);
                 oh = 8'd1 << i0;
-                if (wo.kind == 3'd5) begin
+                if (wo.kind == 3'd5) begin : b_xa
                     logic [127:0] xa;
                     for (int pl = 0; pl < 8; pl++)
                         for (int jj = 0; jj < 2; jj++) xa[8 * (4 * jj + int'(rotd(3'(pl)))) +: 8] = 8'd144 + 8'(4 * pl) + 8'(wo.ct >> 1);
                     z_on = 1'b1;  pza = xa;  pzs = {wo.ct[0], 1'b0, y};
-                    for (int l = 0; l < 16; l++) begin ew[16 + l] = !WBC;  wz[16 + l] = !WBC;  wmi[16 + l] = WBC ? 8'd0 : oh; end
-                end else if (wo.kind == 3'd6) begin
+                    for (int l = 0; l < 16; l++) begin : l_l10 ew[16 + l] = !WBC;  wz[16 + l] = !WBC;  wmi[16 + l] = WBC ? 8'd0 : oh; end
+                end else if (wo.kind == 3'd6) begin : b_idx_a3
                     logic [6:0] idx;  logic [7:0] a;
                     idx = 7'(wo.ct) * 16 + 7'(wo.k[4:1]);
                     a   = idx < 7'd64 ? 8'd64 + 8'(idx) : 8'd128 + 8'(idx);
-                    for (int l = 0; l < 16; l++) begin
+                    for (int l = 0; l < 16; l++) begin : l_l11
                         ew[l] = (l >> 3) == int'(wo.k[0]);  aw[l] = a;  wr[l] = 1'b1;  wall[l] = 1'b1;
                     end
-                end else if (wo.kind == 3'd7) begin
+                end else if (wo.kind == 3'd7) begin : b_a_pg5
                     logic [7:0] a [4];  logic [1:0] pg [4];
-                    for (int q = 0; q < 4; q++) begin
+                    for (int q = 0; q < 4; q++) begin : l_q3
                         a[q]  = 8'(2 * (q + 4 * y)) + 8'(wo.ct >> 2);
                         pg[q] = 2'(wo.ct) ^ h2(a[q]);
                     end
                     for (int q = 0; q < 4; q++) for (int r = q + 1; r < 4; r++) if (pg[q] == pg[r]) cw = 1'b1;
-                    for (int G = 0; G < 4; G++)
-                        for (int col = 0; col < 8; col++) begin
+                    for (int G = 0; G < 4; G++) begin : l_G
+                        for (int col = 0; col < 8; col++) begin : b_aa_en2
                             logic [7:0] aa;  logic en;
                             aa = '0; en = 1'b0;
                             for (int q = 0; q < 4; q++)
                                 if (pg[q] == 2'(G)) begin en = 1'b1; aa = aa | a[q]; wc2[8 * G + col][q] = 1'b1; end
                             ew[8 * G + col] = en;  aw[8 * G + col] = aa;  wm16[8 * G + col] = oh;
                         end
+                    end
                 end
             end
             // payload rotator (HQD / Z, Z priority) addresses and shift
             pra = pqa;  kprs = pqs;
             if (z_on) begin pra = pza;  kprs = pzs; end
             pra = rup8(pra, kprs);  kzon = z_on;
-            for (int l = 0; l < 16; l++) begin
+            for (int l = 0; l < 16; l++) begin : l_l12
                 if (hd_on) af[16 + l] = pra[8 * l +: 8];
                 if (z_on)  aw[16 + l] = pra[8 * l +: 8];
             end
             kconf = cf | cw | ((ef & ew) != '0);
             // per lane: wide wins, else fused, else nothing (= the WBR request mux)
-            for (int l = 0; l < 32; l++) begin
+            for (int l = 0; l < 32; l++) begin : b_w_f
                 logic w, f;
                 w = ew[l];  f = ef[l] && !ew[l];
                 ka[l]   = w ? aw[l] : f ? af[l] : '0;
@@ -1588,14 +1600,14 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         always_ff @(posedge clk or negedge rst_n) if (!rst_n) qconf <= 1'b0; else qconf <= kconf;
         assign wk_conf = qconf;
         // macro-write cycle: data from fyw / wyw (registered core outputs) through the two rotators + AND-OR
-        always_comb begin
+        always_comb begin : b_xw_pr
             logic [2047:0] xw;  logic [1023:0] pr;
             for (int pl = 0; pl < 8; pl++) for (int j = 0; j < 2; j++) for (int q = 0; q < 4; q++) for (int c5 = 0; c5 < 32; c5++)
                 xw[128 * (2 * pl + j) + 32 * q + c5] = fyw[17 * (64 * q + 32 * j + c5) + pl];
             xw = rup16(xw, ql0);
             pr = '0;
-            for (int pl = 0; pl < 8; pl++)
-                for (int j = 0; j < 2; j++) begin
+            for (int pl = 0; pl < 8; pl++) begin : l_pl2
+                for (int j = 0; j < 2; j++) begin : b_iz
                     int iz;
                     iz = 4 * j + int'(rotd(3'(pl)));
                     for (int qq = 0; qq < 2; qq++) for (int c5 = 0; c5 < 32; c5++)
@@ -1603,14 +1615,15 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                     if (qzon) for (int q = 0; q < 4; q++) for (int cc = 0; cc < 4; cc++)
                         pr[64 * iz + 4 * q + cc] = wyw[19 * (8 * q + 4 * j + cc) + pl];
                 end
+            end
             pr = rup16p(pr, qprs);
-            for (int l = 0; l < 32; l++) begin
+            for (int l = 0; l < 32; l++) begin : b_d_m
                 logic [127:0] d, m, dz, dr;
                 int col;
                 col = l % 8;
                 d = '0;  dz = '0;  dr = '0;
                 if (l < 16) begin
-                    for (int cc = 0; cc < 4; cc++) begin
+                    for (int cc = 0; cc < 4; cc++) begin : b_r3
                         logic [18:0] r;
                         r = wyw[19 * (8 * ((l & 7) >> 1) + 4 * (l & 1) + cc) +: 19];
                         dr[32 * cc +: 16] = r[15:0];  dr[32 * cc + 16 +: 16] = 16'($signed(r[18:16]));
@@ -1621,7 +1634,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                         dz[32 * q + 8 * cc + i] = pr[64 * (l - 16) + 4 * q + cc];
                     d = d | ({128{qhqd[l]}} & {pr[64 * (l - 16) +: 64], pr[64 * (l - 16) +: 64]}) | ({128{qz[l]}} & dz);
                 end
-                for (int q = 0; q < 4; q++) begin
+                for (int q = 0; q < 4; q++) begin : b_ws
                     logic [127:0] ws;
                     for (int i = 0; i < 8; i++) ws[16 * i +: 16] = fyw[17 * (64 * q + 8 * col + i) +: 16];
                     d = d | ({128{qstr[l][q]}} & ws) | ({128{qc2[l][q]}} & {8{wyw[19 * (8 * q + col) +: 16]}});
@@ -1660,7 +1673,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
             logic [3:0] y;
             y = 4'(2 * fo.tp + 7'(fo.k[1]));
             for (int pl = 0; pl < 8; pl++)
-                for (int j = 0; j < 2; j++) begin
+                for (int j = 0; j < 2; j++) begin : l_j2
                     logic [127:0] w;  logic [63:0] v;
                     for (int q = 0; q < 4; q++) for (int c5 = 0; c5 < 32; c5++) w[32 * q + c5] = f_y[17 * (64 * q + 32 * j + c5) + pl];
                     for (int qq = 0; qq < 2; qq++) for (int c5 = 0; c5 < 32; c5++) v[32 * qq + c5] = f_y[17 * (64 * (2 * qq) + 32 * j + c5) + pl];
@@ -1670,7 +1683,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         end
         if (!WBQF && wvg && wo.kind == 3'd5)
             for (int pl = 0; pl < 8; pl++)
-                for (int jj = 0; jj < 2; jj++) begin
+                for (int jj = 0; jj < 2; jj++) begin : l_jj
                     logic [15:0] h;
                     for (int q = 0; q < 4; q++) for (int cc = 0; cc < 4; cc++) h[4 * q + cc] = w_y[19 * (8 * q + 4 * jj + cc) + pl];
                     if (|h) wq_z[16 * pl + 2 * wo.ct + jj] = 1'b1;
@@ -1682,14 +1695,14 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     // b2 capture FIFO (2 deep) + line counter
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) begin b2f_n <= '0; b2_j <= '0; b2_ovf <= 1'b0; b2fv <= 1'b0; end
-        else begin
+        else begin : b_pop
             logic pop;
             pop = (b2f_n != 2'd0) && (b2_j == b2_nl);
             b2_j <= (b2f_n != 2'd0) ? (pop ? 2'd0 : b2_j + 2'd1) : 2'd0;
             if (pop) begin b2f_d[0] <= b2d[1]; b2f_pi[0] <= b2f_pi[1]; b2f_tp[0] <= b2f_tp[1]; b2f_ct[0] <= b2f_ct[1]; end
             if (WBQ && b2fv && !(pop && !b2fs)) b2f_d[b2fs && !pop] <= b2r;  // R8a: deferred write of last cycle's b2
             b2fv <= 1'b0;
-            if (b2_e) begin
+            if (b2_e) begin : b_slot
                 logic [1:0] slot;
                 slot = (b2f_n - {1'b0, pop});
                 if (slot > 2'd1) b2_ovf <= 1'b1;
@@ -1715,24 +1728,24 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         logic [7:0]   hclr, zclr, dclr;  logic cerr;
         wire hjob = fvw && fob.hm;
         wire zjob = wvw && wob.kind == 3'd5;
-        always_comb begin
+        always_comb begin : b_busy
             logic [3:0] busy;
             c_en = '0;  hclr = '0;  zclr = '0;  dclr = '0;  cerr = 1'b0;
-            for (int l = 0; l < 32; l++) begin c_a[l] = '0;  c_d[l] = '0;  c_m[l] = '0; end
+            for (int l = 0; l < 32; l++) begin : l_l13 c_a[l] = '0;  c_d[l] = '0;  c_m[l] = '0; end
             for (int r = 0; r < 4; r++) busy[r] = |wr_en[8 * r +: 8];
             // Z: the last completed 4-cycle group, row 2 + b takes the planes with pl[0] = b ^ ct[0], lowest first
             if (zpend != '0) begin
-                for (int b = 0; b < 2; b++) begin
+                for (int b = 0; b < 2; b++) begin : b_pl_f
                     logic [2:0] pl;  logic f;
                     f = 1'b0;  pl = '0;
                     for (int k = 3; k >= 0; k--) if (zpend[2 * k + (b ^ zct[0])]) begin f = 1'b1;  pl = 3'(2 * k + (b ^ zct[0])); end
                     if (f) begin
                         if (busy[2 + b]) cerr = 1'b1;
                         busy[2 + b] = 1'b1;  zclr[pl] = 1'b1;
-                        for (int c = 0; c < 8; c++) begin
+                        for (int c = 0; c < 8; c++) begin : l_c
                             c_en[16 + 8 * b + c] = 1'b1;
                             c_a[16 + 8 * b + c] = 8'd144 + 8'(4 * pl) + 8'(zct >> 1);
-                            for (int q = 0; q < 4; q++) for (int i = 0; i < 4; i++) begin
+                            for (int q = 0; q < 4; q++) for (int i = 0; i < 4; i++) begin : l_i
                                 c_d[16 + 8 * b + c][32 * zy + 8 * q + 4 * !zkh + i] = zb[c][pl][8 * q + 4 * !zkh + i];
                                 c_m[16 + 8 * b + c][32 * zy + 8 * q + 4 * !zkh + i] = 1'b1;
                             end
@@ -1741,14 +1754,14 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                 end
             end
             // HQ: pending words of the last job into free rows, row r takes pl = (r - tp) & 3 (+ 4)
-            for (int r = 0; r < 4; r++) begin
+            for (int r = 0; r < 4; r++) begin : b_pl_f2
                 logic [2:0] pl;  logic f;
                 pl = {1'b0, 2'(r) - htp};  f = 1'b0;
                 if (hpend[pl]) f = 1'b1;
                 else if (hpend[pl + 3'd4]) begin f = 1'b1;  pl = pl + 3'd4; end
                 if (f && !busy[r]) begin
                     busy[r] = 1'b1;  hclr[pl] = 1'b1;
-                    for (int c = 0; c < 8; c++) begin
+                    for (int c = 0; c < 8; c++) begin : b_rr
 `ifdef QBT_MUT_WBC
                         int rr;  rr = (r + 1) % 4;                         // mutant: HQ word one row off
 `else
@@ -1763,13 +1776,13 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
             end
             // HQD: pending pair (oy, h) into free rows 2 + b, b = (oy ^ pl) & 1, lowest plane first; 64 b per write
             if (hdpend != '0)
-                for (int b = 0; b < 2; b++) begin
+                for (int b = 0; b < 2; b++) begin : b_pl_f3
                     logic [2:0] pl;  logic f;
                     f = 1'b0;  pl = '0;
                     for (int k = 3; k >= 0; k--) if (hdpend[2 * k + (b ^ hoy[0])]) begin f = 1'b1;  pl = 3'(2 * k + (b ^ hoy[0])); end
                     if (f && !busy[2 + b]) begin
                         busy[2 + b] = 1'b1;  dclr[pl] = 1'b1;
-                        for (int c = 0; c < 8; c++) begin
+                        for (int c = 0; c < 8; c++) begin : l_c2
                             c_en[16 + 8 * b + c] = 1'b1;
                             c_a[16 + 8 * b + c] = 8'd128 + 8'(2 * pl) + 8'(hh);
                             c_d[16 + 8 * b + c][32 * hoy[1] +: 32] = hdsv ? hds[c][pl] : hde[c][pl];
@@ -1782,7 +1795,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         end
         always_ff @(posedge clk) begin
             if (hjob) begin
-                for (int c = 0; c < 8; c++) for (int pl = 0; pl < 8; pl++) begin
+                for (int c = 0; c < 8; c++) for (int pl = 0; pl < 8; pl++) begin : l_pl
                     for (int q = 0; q < 4; q++) for (int i = 0; i < 8; i++)
                         ha[c][pl][32 * fob.k[1:0] + 8 * q + i] <= fyw[17 * (64 * q + 8 * c + i) + pl];
                     if (!fob.k[1]) for (int qq = 0; qq < 2; qq++) for (int i = 0; i < 8; i++)
@@ -1798,7 +1811,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         end
         always_ff @(posedge clk or negedge rst_n)
             if (!rst_n) begin hpend <= '0;  hs0v <= 1'b0;  zpend <= '0;  hdpend <= '0;  hdsv <= 1'b0;  hoy <= '0;  hh <= 1'b0;  c_err <= 1'b0;  htp <= '0;  hct <= '0;  zy <= '0;  zct <= '0;  zkh <= 1'b0; end
-            else begin
+            else begin : b_hp_zp
                 logic [7:0] hp, zp, dp;  logic e;
                 hp = hpend & ~hclr;  zp = zpend & ~zclr;  dp = hdpend & ~dclr;  e = cerr;
                 // HQD: a pair completes at k = 1 of its odd-ct job; the next even job's k = 0 saves the even fragments
@@ -1829,7 +1842,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         // sim-only: drain latency (cycles from a batch's completion to its last buffered write) and slack (first act
         // read of the kind after its last drain, minus that drain), max / min over the run
         int tc [3], lmax [3], ldone [3], smin [3];  logic [2:0] wait_rd;
-        initial for (int k = 0; k < 3; k++) begin lmax[k] = 0;  smin[k] = 1 << 30;  ldone[k] = 0; end
+        initial for (int k = 0; k < 3; k++) begin : l_k lmax[k] = 0;  smin[k] = 1 << 30;  ldone[k] = 0; end
         always @(posedge clk) if (rst_n) begin
             logic [7:0] pn [3], pc [3];  int kr;
             pn[0] = hpend;  pc[0] = hclr;  pn[1] = hdpend;  pc[1] = dclr;  pn[2] = zpend;  pc[2] = zclr;
@@ -1874,9 +1887,9 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         end
     end
     always_ff @(posedge clk) begin
-        for (int mp = 0; mp < 2; mp++) begin
+        for (int mp = 0; mp < 2; mp++) begin : l_mp2
             b_we[mp] <= bw_en[mp];
-            for (int m = 0; m < 4; m++) begin b_wa[mp][m] <= bw_a[mp][m]; b_wd[mp][m] <= bw_d[mp][m]; b_wm[mp][m] <= bw_m[mp][m]; end
+            for (int m = 0; m < 4; m++) begin : l_m2 b_wa[mp][m] <= bw_a[mp][m]; b_wd[mp][m] <= bw_d[mp][m]; b_wm[mp][m] <= bw_m[mp][m]; end
         end
     end
 
@@ -1903,8 +1916,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         logic [127:0] v;  logic [6:0] ix [128];
         v = x;
         for (int i = 0; i < 128; i++) ix[i] = '0;
-        for (int lv = 0; lv < 7; lv++)
-            for (int i = 0; i < (64 >> lv); i++) begin
+        for (int lv = 0; lv < 7; lv++) begin : l_lv
+            for (int i = 0; i < (64 >> lv); i++) begin : b_vl_vh
                 logic vl, vh;  logic [6:0] il, ih;
                 vl = v[2 * i];  vh = v[2 * i + 1];  il = ix[2 * i];  ih = ix[2 * i + 1];
                 ih[lv] = 1'b1;
@@ -1916,6 +1929,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                 else ix[i] = vl ? il : {ih[6:1], ih[0] && lv != 0};              // mutant 2: level-0 index bit dropped
 `endif
             end
+        end
         return ix[0];
     endfunction
     logic [1:0] quiet [3];
@@ -1939,7 +1953,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) begin clr <= '0; fp_hq <= '0; fs_hq <= '0; fp_hqd <= '0; fs_hqd <= '0; fp_z <= '0; fs_z <= '0; quiet <= '{2'd0, 2'd0, 2'd0}; end
         else if (go) begin clr <= 3'd3; fp_hq <= '0; fs_hq <= '0; fp_hqd <= '0; fs_hqd <= '0; fp_z <= '0; fs_z <= '0; quiet <= '{2'd0, 2'd0, 2'd0}; end
-        else begin
+        else begin : b_nh_nd
             logic [63:0] nh;  logic [7:0] nd;  logic [127:0] nz;
             if (clr != 3'd0) clr <= clr - 3'd1;
             nh = fp_hq; nd = fp_hqd; nz = fp_z;
@@ -1951,7 +1965,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
             fp_hq  <= nh | (u_hq & ~fs_hq);   fs_hq  <= fs_hq | u_hq;
             fp_hqd <= nd | (u_hqd & ~fs_hqd); fs_hqd <= fs_hqd | u_hqd;
             fp_z   <= nz | (u_z & ~fs_z);     fs_z   <= fs_z | u_z;
-            for (int bk = 0; bk < 3; bk++) begin
+            for (int bk = 0; bk < 3; bk++) begin : b_act
                 logic act_;
                 act_ = ((f_we || f_clr) && f_bank == 2'(bk)) || (bk == 0 ? u_hq != '0 : bk == 1 ? u_hqd != '0 : u_z != '0);
                 quiet[bk] <= act_ ? 2'd0 : (quiet[bk] == 2'd3 ? 2'd3 : quiet[bk] + 2'd1);
@@ -2046,7 +2060,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
             if (!rst_n) begin q_sren <= '0; q_swe <= '0; q_bren <= '0; q_bwe <= '0; q_mren <= 1'b0; q_imgwr <= 1'b0; end
             else begin
                 q_sren <= s_mren;  q_swe <= s_we;  q_mren <= m_ren;  q_imgwr <= img_wr;
-                for (int mp = 0; mp < 2; mp++) for (int m = 0; m < 4; m++) begin
+                for (int mp = 0; mp < 2; mp++) for (int m = 0; m < 4; m++) begin : l_m3
                     q_bren[4 * mp + m] <= m_ren && m_src == 2'(mp);  q_bwe[4 * mp + m] <= b_we[mp][m];
                 end
             end

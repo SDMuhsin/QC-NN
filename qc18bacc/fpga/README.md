@@ -9,8 +9,8 @@ copies or forks it; FPGA-specific files (memory mapping, constraints, build scri
 
 | file | contents |
 |---|---|
-| `run.sh` | single entry: `run.sh synth <dir> <part> [period]`, `run.sh impl <dir> <period>`, `run.sh srcs <dir>` (Vivado batch, logs / reports in `<dir>`); `run.sh rtlsim` / `run.sh sim` (equivalence, below) |
-| `flow.tcl` | non-project Vivado flow, out of context (no package pins): synth_design; opt (fanout replication above 512 loads) / place / phys_opt (AggressiveFanoutOpt) / route / post-route phys_opt; reports + `QB_FPGA_*` check lines; `netlist` step: functional simulation netlist of `synth.dcp` |
+| `run.sh` | single entry: `run.sh synth <dir> <part> [period]`, `run.sh impl <dir> <period>`, `run.sh power <dir> <dcp> <period> [saif]`, `run.sh srcs <dir>` (Vivado batch, logs / reports in `<dir>`); `run.sh rtlsim` / `run.sh sim` (equivalence, below); `saif_prep`: a bench SAIF as read_saif reads it (DUT instance check, time base scaled from the bench clock to `<period>`, fails on `(null)`-named entries) |
+| `flow.tcl` | non-project Vivado flow, out of context (no package pins): synth_design; opt (fanout replication above 512 loads) / place / phys_opt (AggressiveFanoutOpt) / route / post-route phys_opt; reports + `QB_FPGA_*` check lines; `netlist` step: functional simulation netlist of `synth.dcp`; `power` step: report_power vectorless and SAIF-annotated (`QB_FPGA_POWER` total / dynamic / static W, confidence, nets matched; `QB_FPGA_POWER_CONF` items below High with their reason) |
 | `qb_chip.f` | file list of top `qb_chip`: the ASIC chip build's RTL and defines (`../asic/tech/qb_chip_tech_r5e.f` + the chip defines of `../asic/flow/synth/run.sh chip`), memories from `mem/` |
 | `clk.xdc` | timing constraints, read unmanaged: the clock and the port paths (out of context: `set_max_delay -datapath_only` `QB_FPGA_IO` x period from every input / to every output port; no hold check at ports) |
 | `mem/qb_mem_fpga.sv` | `qbt_rfsp` / `qbt_rf2p` for the FPGA (as `asic/tech/qb_mem_tech.sv` for the ASIC): 1RW stores in block RAM (FC store in UltraRAM), the bit-masked 1R1W stores S / B in distributed RAM |
@@ -40,7 +40,9 @@ run.sh sim    <dir> <prog> <img>...   # <dir>/synth.dcp -> qb_chip_funcsim.v (wr
   (with 1 ns the GSR would swallow the first writes).
 * `QB_FPGA_SAIF=<file>` (vcs, at least 3 images): SAIF of the DUT instance `tb_qb_chip.dut` (instance names of the
   netlist's `qb_chip`) over the inference window of image 1, [go of image 1, go of image 2), by the bench's
-  `QBT_VSAIF` hook; the `QB_CHIP_VSAIF` line of `sim.log` gives the cycle window.
+  `QBT_VSAIF` hook; the `QB_CHIP_VSAIF` line of `sim.log` gives the cycle window.  `run.sh power` reads it through
+  `saif_prep`, which fails on a `(null)` name: Vivado names an unnamed scope with declarations `(null)` in the netlist,
+  so the shared RTL labels every such block (generate and procedural `begin : <label>`).
 
 Status (2026-12-02, xcvu9p f0 `synth.dcp`, image s0 val 60): `rtlsim` PASS (logits 100 / 100 equal `logits.txt`, 600 /
 600 tiles cycle-exact; in the gate-level mode QBT_GLS too: end +3780, PASS).  `sim` (VCS S-2021.09-SP1-1; compile

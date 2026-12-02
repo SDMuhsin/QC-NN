@@ -291,7 +291,7 @@ module qba_lb (
     logic [2047:0] lb [8];
     always_comb for (int s = 0; s < 8; s++) lbf[2048 * s +: 2048] = lb[s];
     always_ff @(posedge clk) begin
-        for (int s = 0; s < 8; s++) begin
+        for (int s = 0; s < 8; s++) begin : l_s
             logic [2047:0] nx;
             nx = lb[s];
             if (shq[0] && s + 1 < 8) nx = lb[(s + 1) % 8];

@@ -248,7 +248,7 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
             lv <= !(wh || wk0) && inf;
             lidx <= fc - 3'(s_fire);
             kq <= qsd.rak;
-            for (int i = 0; i < SQD; i++) begin
+            for (int i = 0; i < SQD; i++) begin : b_n_j
                 logic [16:0] n;  int j;
                 j = (!(wh || wk0) && s_fire) ? i + 1 : i;
                 if (j >= SQD) n = SQ[i];
@@ -317,7 +317,7 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
     logic        hitR;
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) hitR <= 1'b0;
-        else begin
+        else begin : b_eq
             dsc_t eq_;
             eq_ = dget(qe);
             hitR <= !go && e_pop && ((wh || wnt) ? e.rdk == ke : (einf && ec == 3'd1) ? eq_.rdk == ke : e2.rdk == ke);
@@ -435,7 +435,7 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
         dsnow = now == 16'd0;
         if (p_arr) begin
             if (e.u == 2'd0) begin cap = ce; ds = ce; de = ce; dsnow = ce == now; end
-            else begin
+            else begin : b_im_dr
                 logic [1:0] im;  logic [15:0] dr, rs, rw0, rwd;  logic g03, g13, g23;
                 dr  = e.u == 2'd2 ? 16'd32 : 16'd4;
                 rs  = hitR ? cm_de : rwH;
@@ -462,7 +462,7 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
             end
             t_arr_n = cap; last_v_n = 1'b1; last_pi_n = e.pi;
             if (ce < now && (e.u == 2'd0 || t_sh < now)) e_err = 1'b1;
-        end else if (p_ppu) begin
+        end else if (p_ppu) begin : b_c_dr
             logic c;  logic [15:0] dr, ov, rs, rwo, rwod;
             dr   = e.u == 2'd2 ? 16'd32 : 16'd4;
             ov   = e.first ? 16'(OVH) : 16'd0;
@@ -536,13 +536,13 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
         return h.rdv ? (hit ? gc : gh) : $signed(18'd0) <= $signed(n);
     endfunction
 `endif
-    always_comb begin
+    always_comb begin : b_ncd_sh0
         logic [17:0] ncd;
         logic sh0, sh1, ra0, ra1;
         ncd = e.u == 2'd2 ? NC32 : NC4;
         sh0 = a.u == 2'd0 || 18'(t_sh) <= NC;
 `ifdef QB_SEQ_TGO
-        begin
+        begin : b_s4_s32
             logic s4, s32;
 `ifdef QB_SEQ_DEP
             s4  = k_ce4 && $signed({2'b0, t_sh}) <= $signed(NC4) && $signed({2'b0, lane_f}) <= $signed(NC4) && rwle(NC4, e, hitR, cm_de, rwH);
@@ -649,7 +649,7 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
 
     // ---------------------------------------------------------------- load permissions (window + prefetch)
     logic [10:0] pnw_hq, pnw_hqd, pnw_z;                                 // executed S words per channel tile (registered)
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk) begin : b_zq
         logic [31:0] zq;
         for (int i = 0; i < 32; i++) zq[i] = |fs_z[4 * i +: 4];
         pnw_hq <= 11'($countones(fs_hq)); pnw_hqd <= 11'(2 * $countones(fs_hqd)); pnw_z <= 11'($countones(zq));
@@ -697,7 +697,7 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
 `else
             if (!rst_n) begin pf_i <= '0; pf_age <= '0; ppn_q <= '0; end
 `endif
-            else begin
+            else begin : b_q_pn
                 logic [95:0] q;
 `ifdef QB_SEQ_NXW
                 logic [1:0]  pn;
@@ -772,7 +772,7 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
         wire        ltw = h_we && h_sel == 4'd10;
         always_ff @(posedge clk or negedge rst_n)
             if (!rst_n) begin SA <= '0; SB <= '0; SC <= '0; for (int i = 0; i < 3; i++) SN[i] <= '0; end
-            else begin
+            else begin : b_nA_nB
                 logic [16:0] nA, nB, nC;
                 if (!go && p_fire[c]) begin
                     nA = snp(nx_w[0][20:11], SN[0], cm); nB = snp(nx_w[1][20:11], SN[1], cm); nC = snp(nx_w[2][20:11], SN[2], cm);
@@ -782,7 +782,7 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
                     nA = snp(wA[20:11], SA, cm); nB = snp(wB[20:11], SB, cm); nC = snp(wC[20:11], SC, cm);
                 end
                 SA <= {nA[16] && !go, nA[15:0]}; SB <= {nB[16] && !go, nB[15:0]}; SC <= {nC[16] && !go, nC[15:0]};
-                for (int i = 0; i < 3; i++) begin
+                for (int i = 0; i < 3; i++) begin : b_n
                     logic [16:0] n;
                     n = snp(nx_w[i][20:11], pf_id == 2'(i) ? tN : SN[i], cm);
                     SN[i] <= {n[16] && !go, n[15:0]};

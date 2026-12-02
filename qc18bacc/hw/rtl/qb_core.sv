@@ -54,7 +54,7 @@ module qbc_coldec #(parameter int KB = 36) (
         qbc_dec u_dec (.code(cd[8*j +: 8]), .pe(c[10*j +: 10]));
 `endif
     end
-    always_comb begin
+    always_comb begin : b_nn
         logic [4:0] nn [4];
         for (int g = 0; g < 4; g++) nn[g] = '0;
         for (int j = 0; j < KB; j++)
@@ -161,8 +161,8 @@ module qbc_pe_pop #(parameter int KB = 36) (
     localparam int NG = KB / 4;          // bytes per group (9)
     logic [2*NG-1:0] x [8][4];           // x[i][g][term]
     always_comb begin
-        for (int j = 0; j < KB; j++) begin
-            for (int n = 0; n < 2; n++) begin
+        for (int j = 0; j < KB; j++) begin : l_j
+            for (int n = 0; n < 2; n++) begin : l_n
                 logic [2:0]  k;
                 logic [1:0]  t;
                 logic [15:0] aa;
@@ -177,7 +177,7 @@ module qbc_pe_pop #(parameter int KB = 36) (
     end
     logic signed [9:0] s [8];
     always_comb begin
-        for (int i = 0; i < 8; i++) begin
+        for (int i = 0; i < 8; i++) begin : l_i
             logic [4:0] u [4];
             for (int g = 0; g < 4; g++) u[g] = 5'($countones(x[i][g]));
             if (stem) s[i] = 10'(u[0]) + 10'({u[1], 1'b0}) + 10'({u[2], 2'b0})
@@ -203,8 +203,8 @@ module qbc_pe_pop_u #(parameter int KB = 36) (
     localparam int NG = KB / 4;
     logic [2*NG-1:0] x [8][4];
     always_comb begin
-        for (int j = 0; j < KB; j++) begin
-            for (int n = 0; n < 2; n++) begin
+        for (int j = 0; j < KB; j++) begin : l_j
+            for (int n = 0; n < 2; n++) begin : b_k_t
                 logic [2:0]  k;
                 logic [1:0]  t;
                 logic [15:0] aa;
@@ -231,8 +231,8 @@ module qbc_pe_acc_u #(parameter int ACC_W = 20) (
     output logic [8*ACC_W-1:0]  acc
 );
     always_ff @(posedge clk) begin
-        for (int i = 0; i < 8; i++) begin
-            if (valid) begin
+        for (int i = 0; i < 8; i++) begin : l_i
+            if (valid) begin : b_ug_s
                 logic [4:0]       ug [4];
                 logic signed [9:0] s;
                 logic [ACC_W-1:0] sv, base;
@@ -260,7 +260,7 @@ module qbc_pe_acc #(parameter int ACC_W = 20) (
     output logic [8*ACC_W-1:0]  acc
 );
     always_ff @(posedge clk) begin
-        for (int i = 0; i < 8; i++) begin
+        for (int i = 0; i < 8; i++) begin : l_i
             if (valid) begin
                 logic [ACC_W-1:0] sv, base;
                 sv   = ACC_W'($signed(s[10*i +: 10])) << plane;   // sign-extended, then shifted (mod 2^ACC_W)
@@ -328,7 +328,7 @@ module qbcw_lane #(parameter int XW = 20, MW = 31, TW = 21, RW = 19, YW = 19, TP
     localparam int PWD = XW + MW;
     // S0: pre-processing + input registers
     logic signed [XW-1:0] xp, x0;
-    always_comb begin
+    always_comb begin : b_aa
         logic signed [XW+1:0] aa;
         aa = sgn ? -(XW+2)'(acc) : (XW+2)'(acc);
         aa = aa + (XW+2)'(bias);
@@ -362,7 +362,7 @@ module qbcw_lane #(parameter int XW = 20, MW = 31, TW = 21, RW = 19, YW = 19, TP
     logic        [1:0]    om2;
     logic signed [TW-1:0] t2;
     logic                 v2;
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk) begin : b_q_y
         logic signed [PWD-1:0] q;
         logic signed [PWD:0]   y;
         q = p1 >>> ((SHP != 0) ? sh1 : sh1 - 6'd1);
@@ -375,7 +375,7 @@ module qbcw_lane #(parameter int XW = 20, MW = 31, TW = 21, RW = 19, YW = 19, TP
     end
     // S3: + r, output modes, compare
     if (TP == 0) begin : g_s3
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk) begin : b_s_ys
         logic signed [YW:0]   s;
         logic signed [15:0]   ys;
         s = (YW+1)'(y2) + (YW+1)'(r2);
@@ -402,7 +402,7 @@ module qbcw_lane #(parameter int XW = 20, MW = 31, TW = 21, RW = 19, YW = 19, TP
             om3 <= om2; t3 <= t2;
             v3  <= rst_n ? v2 : 1'b0;
         end
-        always_ff @(posedge clk) begin
+        always_ff @(posedge clk) begin : b_hi_lo
             logic hi, lo;
             logic signed [15:0] ys;
             hi = s3 >  (YW+1)'(32767);
@@ -466,7 +466,7 @@ module qbc_pbank_w #(parameter int NCOL = 8) (
             for (int c = 0; c < NCOL; c++) for (int k = 0; k < 8; k++) rec[c][k] <= pw[79*(8*c+k) +: 79];
             cmn <= pw[NCOL*8*79 +: 3];
         end else if (rot) begin
-            for (int c = 0; c < NCOL; c++) begin
+            for (int c = 0; c < NCOL; c++) begin : l_c
 `ifdef QBC_MUT_ROT
                 rec[c][7] <= rec[c][0];                                                    // mutant: reversed
                 for (int k = 0; k < 7; k++) rec[c][k] <= rec[c][k+1];

@@ -28,7 +28,7 @@ module qbf_pre #(parameter int AW = 20, BW = 16, XW = 16, PC = 1) (   // sign ne
     output logic signed [XW-1:0] x
 );
     localparam int EW = (AW > BW ? AW : BW) + 2;
-    always_comb begin
+    always_comb begin : b_a_xb
         logic signed [EW-1:0] a, xb;
 `ifdef QBF_MUT_SGN
         a  = sgn ? ~EW'(acc) : EW'(acc);                        // mutant: one's complement negate
@@ -52,7 +52,7 @@ module qbf_res (                                                // p2 residual s
     input  logic        [1:0]  rmode,
     output logic signed [16:0] rs
 );
-    always_comb begin
+    always_comb begin : b_pr
         logic [15:0] pr;                                        // relu(sv), sv <= 65535 never needed beyond 16 b
         pr = sv[16] ? 16'd0 : sv[15:0];
         case (rmode)
@@ -117,7 +117,7 @@ module qbf_fin_a #(parameter int NP = 29, SHW = 4) (
     input  logic signed [16:0]     rs,
     output logic signed [18:0]     s
 );
-    always_comb begin
+    always_comb begin : b_q_yq
         logic signed [NP-1:0] q, yq;
         logic signed [17:0]   y18;
         q   = p >>> sh;
@@ -136,7 +136,7 @@ module qbf_fin_b #(parameter int TW = 16) (
 );
     localparam int CW = (TW > 16 ? TW : 16) + 1;
     localparam int KW = (CW > 19 ? CW : 19) + 1;
-    always_comb begin
+    always_comb begin : b_hi_lo
         logic hi, lo;
         logic signed [15:0] ys;
         hi = s >  19'sd32767;

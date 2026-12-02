@@ -284,7 +284,7 @@ module qb_act2 #(parameter int ACT_PIPE = 1) (
         if (!rst_n) begin selt <= '0; sel2t <= {16{11'd1}}; end
         else begin
             selt <= {16{s1t_sa | s1t_sb}};
-            if (|is_v) for (int b = 0; b < 16; b++) begin
+            if (|is_v) for (int b = 0; b < 16; b++) begin : l_b
                 sel2t[b] <= '0;
                 sel2t[b][is_cfg2[ic]] <= 1'b1;
             end
@@ -382,7 +382,7 @@ module qba2_ctx #(parameter int ACT_PIPE = 1) (
     always_ff @(posedge clk) begin wbm <= wbm_d; ibm <= ibm_d; end
     always_comb begin
         wbm_d = '0; ibm_d = '0;
-        for (int p = 0; p < 8; p++) begin
+        for (int p = 0; p < 8; p++) begin : l_p
             unique case (cfg)
                 4'd8: begin
                     wbm_d[8 * p +: 8] = f_hq[8 * p +: 8];
@@ -393,7 +393,7 @@ module qba2_ctx #(parameter int ACT_PIPE = 1) (
                     ibm_d[16 * p] = f_hqd[p];
                 end
                 default: begin
-                    for (int q = 0; q < 4; q++) begin
+                    for (int q = 0; q < 4; q++) begin : l_q
 `ifdef QBA2_MUT_FLAG
                         // mutant: slice flag of the neighbouring chunk (g ^ 1)
                         wbm_d[4 * p + q] = |{f_z[16 * p + 4 * q + 0], f_z[16 * p + 4 * q + 1], f_z[16 * p + 4 * q + 2], f_z[16 * p + 4 * q + 3]};
@@ -432,7 +432,7 @@ module qba2_ctx #(parameter int ACT_PIPE = 1) (
     endfunction
     logic [15:0] wnz, wone, lrnz, lrone;
     always_ff @(posedge clk)
-        for (int k = 0; k < 16; k++) begin wnz[k] <= |wbm_d[4 * k +: 4]; wone[k] <= one4l(wbm_d[4 * k +: 4]); end
+        for (int k = 0; k < 16; k++) begin : l_k wnz[k] <= |wbm_d[4 * k +: 4]; wone[k] <= one4l(wbm_d[4 * k +: 4]); end
     wire [15:0] lcnz  = lval ? lrnz  : wnz;
     wire [15:0] lcone = lval ? lrone : wone;
     logic [15:0] lpre, lsel, lnz_n, lone_n;  logic [3:0] lnib;  logic [5:0] lw;  logic [63:0] lnx;
@@ -448,7 +448,7 @@ module qba2_ctx #(parameter int ACT_PIPE = 1) (
 `else
         lw[1:0] = lnib[0] ? 2'd0 : lnib[1] ? 2'd1 : lnib[2] ? 2'd2 : 2'd3;
 `endif
-        for (int k = 0; k < 16; k++) begin
+        for (int k = 0; k < 16; k++) begin : b_n_c
             logic [3:0] n, c;
             n = lcur[4 * k +: 4];  c = n & (n - 4'd1);
             lnx[4 * k +: 4] = lsel[k] ? c : n;
@@ -526,7 +526,7 @@ module qba2_ctx #(parameter int ACT_PIPE = 1) (
                     lq <= lq + 2'd1;
                     if (lq == 2'd3) vl <= vl + 10'd1;
                 end
-            end else if (lgnt && int8) begin
+            end else if (lgnt && int8) begin : b_nx
                 logic [63:0] nx;
                 ev0  <= '{v: 1'b1, wr: 1'b1, s: 1'b1, zero: 1'b0, last: 1'b1, q: 2'd0, row: lcnt};
                 lcnt <= lcnt + 10'd1;
@@ -592,7 +592,7 @@ module qba2_ctx #(parameter int ACT_PIPE = 1) (
         return n == 4'd1 || n == 4'd2 || n == 4'd4 || n == 4'd8;
     endfunction
     always_ff @(posedge clk) begin
-        for (int k = 0; k < 32; k++) begin bnz[k] <= |ibm_d[4 * k +: 4]; bone[k] <= one4(ibm_d[4 * k +: 4]); end
+        for (int k = 0; k < 32; k++) begin : l_k2 bnz[k] <= |ibm_d[4 * k +: 4]; bone[k] <= one4(ibm_d[4 * k +: 4]); end
         bzero <= (ibm_d == '0);
     end
     wire [31:0] cnz  = ival ? rnz  : bnz;
@@ -609,9 +609,9 @@ module qba2_ctx #(parameter int ACT_PIPE = 1) (
     endfunction
     logic [3:0] bgnz, bglone, bgsing, rgnz, rglone, rgsing, rgnz_n, rglone_n, rgsing_n;
     always_ff @(posedge clk)
-        for (int g = 0; g < 4; g++) begin
+        for (int g = 0; g < 4; g++) begin : b_dnz_don
             logic [7:0] dnz, don;  logic [2:0] gs;
-            for (int k = 0; k < 8; k++) begin
+            for (int k = 0; k < 8; k++) begin : l_k3
                 dnz[k] = |ibm_d[32 * g + 4 * k +: 4];  don[k] = one4(ibm_d[32 * g + 4 * k +: 4]);
             end
             gs = gsum(dnz, don);
@@ -625,7 +625,7 @@ module qba2_ctx #(parameter int ACT_PIPE = 1) (
     logic [31:0] ipre, isel, rnz_n, rone_n;  logic [3:0] inib;  logic [6:0] iw;  logic [127:0] inx;
     always_comb begin
 `ifdef QB_ACT_CNT
-        for (int g = 0; g < 4; g++) begin                         // lowest word of the selected group
+        for (int g = 0; g < 4; g++) begin : b_pg                  // lowest word of the selected group
             logic [7:0] pg;
             pg = cnz[8 * g +: 8];
             for (int l = 0; l < 3; l++) pg = pg | (pg << (1 << l));
@@ -642,7 +642,7 @@ module qba2_ctx #(parameter int ACT_PIPE = 1) (
         inib = '0;  iw = '0;
         for (int k = 0; k < 32; k++) if (isel[k]) begin inib |= icur[4 * k +: 4]; iw[6:2] |= 5'(k); end
         iw[1:0] = inib[0] ? 2'd0 : inib[1] ? 2'd1 : inib[2] ? 2'd2 : 2'd3;
-        for (int k = 0; k < 32; k++) begin
+        for (int k = 0; k < 32; k++) begin : b_n_c2
             logic [3:0] n, c;
             n = icur[4 * k +: 4];  c = n & (n - 4'd1);                     // nibble with its lowest bit cleared
             inx[4 * k +: 4] = isel[k] ? c : n;
@@ -653,7 +653,7 @@ module qba2_ctx #(parameter int ACT_PIPE = 1) (
     wire izero  = bzero;                                           // no executed slice: one zero item per channel tile
 `ifdef QB_ACT_CNT
     always_comb
-        for (int g = 0; g < 4; g++) begin
+        for (int g = 0; g < 4; g++) begin : b_gs
             logic [2:0] gs;
             gs = gsum(rnz_n[8 * g +: 8], rone_n[8 * g +: 8]);
             rgnz_n[g] = gs[2];  rglone_n[g] = gs[1];  rgsing_n[g] = gs[0];
@@ -986,7 +986,7 @@ module qba2_lb (
     always_comb for (int s = 0; s < 8; s++) lbf[2048 * s +: 2048] = lb[s];
     always_comb wd = wzero ? 2048'd0 : ws ? sdq : {4{rdq}};
     always_ff @(posedge clk) begin
-        for (int s = 0; s < 8; s++) begin
+        for (int s = 0; s < 8; s++) begin : b_nx
             logic [2047:0] nx;
             nx = lb[s];
             if (shq[0] && s + 1 < 8) nx = lb[(s + 1) % 8];
@@ -1016,7 +1016,7 @@ module qba2_lb_r (
     always_comb for (int s = 0; s < 8; s++) lbf[2048 * s +: 2048] = lb[s];
     always_comb wd = wzero ? 2048'd0 : ws ? sdq : {4{rdq}};
     always_ff @(posedge clk) begin
-        for (int s = 0; s < 8; s++) begin
+        for (int s = 0; s < 8; s++) begin : l_s
             logic [2047:0] nx;
             nx = lb[s];
             if (shq[0] && s + 1 < 8) nx = lb[(s + 1) % 8];
