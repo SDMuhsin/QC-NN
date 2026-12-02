@@ -37,7 +37,7 @@
 // R4 hook (define QB_TECH, default off): synthesis / tech build of qb_chip (R3B = 1).  The R3a-only memories (pass
 // queues pq / tq / cq / fq / wq, load table lt, one-set-per-word params prm: ~0.7 Mb of flops, dead when R3B = 1) are
 // neither written nor read (reads tied to 0), the bench read-back dbg_sq (hierarchical into the S model) is 0, and the
-// behavioural qbt_rfsp / qbt_rf2p below are replaced by hw/tech/qb_mem_tech.sv (same ports, ARM macros).  R4 also
+// behavioural qbt_rfsp / qbt_rf2p below are replaced by asic/tech/qb_mem_tech.sv (same ports, ARM macros).  R4 also
 // renamed the functional taps used by qb_chip / qb_head: dbg_{fv,fpi,fct,fk,fy} -> wb_* (fused write-back bus),
 // dbg_{aeot,actx,apic0,apic1} -> ae_{eot,ctx,pic0,pic1} (act-supply tile ends).
 // R4b hooks (defines, defaults = R4): QB_SEQ_RT = 1 builds the retimed sequencer hw/rtl/qb_seq_rt.sv (same cycles;
@@ -2087,7 +2087,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
 endmodule
 
 // ================================================================================================ helpers
-// (QB_TECH: qbt_rf2p / qbt_rfsp come from hw/tech/qb_mem_tech.sv)
+// (QB_TECH: qbt_rf2p / qbt_rfsp come from asic/tech/qb_mem_tech.sv)
 module qbt_dreg #(parameter int W = 1) (input logic clk, input logic [W-1:0] d, output logic [W-1:0] q);
     always_ff @(posedge clk) q <= d;
 endmodule

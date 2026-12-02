@@ -19,7 +19,7 @@
 // R4: NLT = load-permission table depth (default 1024 as R3b); the R4 synthesis build sizes NT / NLT to the program
 // capacity (qb_top QB_SEQ_NT / QB_SEQ_NLT defines; the s0 / s1 programs have 616 tiles and 286 entries).
 // R4: DSCM = 1 (default 0) keeps the descriptor program in two single-port macros instead of the flop array
-// (qbt_rfsp 80 x NDM = sram_sp_adv 624 x 80 under QB_TECH, hw/tech/qb_mem_tech.sv), same cycle behaviour:
+// (qbt_rfsp 80 x NDM = sram_sp_adv 624 x 80 under QB_TECH, asic/tech/qb_mem_tech.sv), same cycle behaviour:
 //   end port (ke): read at the next ke (ke_n: go -> 0, commit -> ke + 1) in the cycle ke changes -> q = dsc[ke];
 //   start port (ks): the token order is static (chain ks0 -> nxa -> ...), so a 4-entry FIFO prefetches the chain one
 //   read per cycle (wrapping to ks0 after the last tile, i.e. ready for the next image) and a = its head = dsc[ks];
