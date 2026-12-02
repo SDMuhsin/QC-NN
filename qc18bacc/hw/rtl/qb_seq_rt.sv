@@ -118,8 +118,20 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
     logic [15:0]   stb [NT];
     logic [NT-1:0] svb;
     logic          cm_v;  logic [9:0] cm_k;  logic [15:0] cm_de;
-    function automatic logic [15:0] lst(input logic [9:0] k); return (cm_v && k == cm_k) ? cm_de : stb[k]; endfunction
-    function automatic logic        lsv(input logic [9:0] k); return svb[k] || (cm_v && k == cm_k); endfunction
+    // All functions of this module are pure (module state is passed as arguments, table entries are read at the call
+    // site): a function reading module variables is not re-evaluated by event-driven simulation of a continuous
+    // assign, and such a read was mis-synthesised in comb code (qb_prm).  cm = the pending table write (cw in the
+    // functions), bypassed at use.
+    typedef struct packed { logic v; logic [9:0] k; logic [15:0] de; } cmt_t;
+    cmt_t cm;
+    assign cm = {cm_v, cm_k, cm_de};
+    // stamp / valid of key k from its table entries t = stb[k] / v = svb[k]
+    function automatic logic [15:0] lst(input logic [9:0] k, input logic [15:0] t, input cmt_t cw);
+        return (cw.v && k == cw.k) ? cw.de : t;
+    endfunction
+    function automatic logic lsv(input logic [9:0] k, input logic v, input cmt_t cw);
+        return v || (cw.v && k == cw.k);
+    endfunction
     // npr = now of the next cycle unless go (local copy of qb_top's run / now: npr = run ? now + 1 : now)
     logic [15:0] npr;
     always_ff @(posedge clk or negedge rst_n)
@@ -127,8 +139,8 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
     wire [15:0] nowp = go ? 16'd0 : npr;                                // now of the next cycle
     // x + d <= npr, as a compare of the table output against npr - d (the subtraction runs beside the table read);
     // callers force not-ready under go (the valid bits are cleared at go)
-    function automatic logic le_n(input logic [15:0] x, input logic [5:0] d);
-        return $signed({2'b0, x}) <= $signed({2'b0, npr}) - $signed({12'd0, d});
+    function automatic logic le_n(input logic [15:0] x, input logic [5:0] d, input logic [15:0] np);   // np = npr
+        return $signed({2'b0, x}) <= $signed({2'b0, np}) - $signed({12'd0, d});
     endfunction
 
     // ---------------------------------------------------------------- engine state
@@ -201,16 +213,16 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
 `endif
     logic [7:0]  pc_hq, pc_hqd, pc_z;
     logic [17:0] NC, NC4, NC32;                                          // now + C, now + C - 4, now + C - 32 (head)
-    function automatic logic [7:0] cnof(input dsc_t x);
+    function automatic logic [7:0] cnof(input dsc_t x, input logic [7:0] hq, hqd, z);   // hq / hqd / z = pc_*
         unique case (x.i8)
-            2'd1: return pc_hq;
-            2'd2: return pc_hqd;
-            2'd3: return pc_z;
+            2'd1: return hq;
+            2'd2: return hqd;
+            2'd3: return z;
             default: return 8'(x.C);
         endcase
     endfunction
     // raw stamps (the latency is added / subtracted at use)
-    wire [15:0] rw_e  = lst(e.rdk),  rw_e2 = lst(e2.rdk);
+    wire [15:0] rw_e  = lst(e.rdk, stb[e.rdk], cm),  rw_e2 = lst(e2.rdk, stb[e2.rdk], cm);
 `ifdef QB_SEQ_TKS
     // R8a: stamp registers SQ[i] = {svb, stb}[rak of sqf[i]] of the table in this cycle (pending write cm bypassed at
     // use), kept by snooping the commits and shifting with the FIFO; an entry landing in the FIFO is looked up in the
@@ -223,11 +235,11 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
         assign sqd[i] = dget(sqf[i]);
     end
     wire  [16:0] tq = {svb[kq], stb[kq]};                                // the one table read (register address)
-    function automatic logic [16:0] snq(input logic [9:0] k, input logic [16:0] x);
+    function automatic logic [16:0] snq(input logic [9:0] k, input logic [16:0] x, input cmt_t cw);
 `ifdef QBS_MUT_TKS
         return x;                                                        // mutant: commits not snooped
 `else
-        return (cm_v && cm_k == k) ? {1'b1, cm_de} : x;
+        return (cw.v && cw.k == k) ? {1'b1, cw.de} : x;
 `endif
     endfunction
     always_ff @(posedge clk or negedge rst_n)
@@ -240,39 +252,39 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
                 logic [16:0] n;  int j;
                 j = (!(wh || wk0) && s_fire) ? i + 1 : i;
                 if (j >= SQD) n = SQ[i];
-                else if (lv && 3'(j) == lidx) n = snq(kq, tq);
-                else n = snq(sqd[j].rak, SQ[j]);
+                else if (lv && 3'(j) == lidx) n = snq(kq, tq, cm);
+                else n = snq(sqd[j].rak, SQ[j], cm);
                 SQ[i] <= {n[16] && !go, n[15:0]};
             end
         end
     wire        hq0 = cm_v && a.rak == cm_k,  hq1 = cm_v && a2.rak == cm_k;
     wire [15:0] ra_a  = hq0 ? cm_de : SQ[0][15:0],  ra_a2 = hq1 ? cm_de : SQ[1][15:0];
     wire        sv0 = SQ[0][16] || hq0,  sv1 = SQ[1][16] || hq1;
-    wire        rok_a   = !a.rav  || (!go && sv0 && le_n(ra_a,  6'(a.ral)));
-    wire        rok_a2  = !a2.rav || (!go && sv1 && le_n(ra_a2, 6'(a2.ral)));
-    wire        rokO_a  = !a.rav  || (!go && sv0 && le_n(ra_a,  6'(a.ral) + 6'(OVH)));
-    wire        rokO_a2 = !a2.rav || (!go && sv1 && le_n(ra_a2, 6'(a2.ral) + 6'(OVH)));
+    wire        rok_a   = !a.rav  || (!go && sv0 && le_n(ra_a, 6'(a.ral), npr));
+    wire        rok_a2  = !a2.rav || (!go && sv1 && le_n(ra_a2, 6'(a2.ral), npr));
+    wire        rokO_a  = !a.rav  || (!go && sv0 && le_n(ra_a, 6'(a.ral) + 6'(OVH), npr));
+    wire        rokO_a2 = !a2.rav || (!go && sv1 && le_n(ra_a2, 6'(a2.ral) + 6'(OVH), npr));
     wire        tk_err = inf && fc - 3'(s_fire) < 3'd2;                  // landing at index 0 / 1 (checked under run)
 `ifndef SYNTHESIS
 `ifndef QBS_NOCHK
-    wire [15:0] o_ra_a = lst(a.rak), o_ra_a2 = lst(a2.rak);
-    wire        o_rok_a  = !a.rav  || (!go && lsv(a.rak)  && le_n(o_ra_a,  6'(a.ral)));
-    wire        o_rok_a2 = !a2.rav || (!go && lsv(a2.rak) && le_n(o_ra_a2, 6'(a2.ral)));
-    wire        o_rokO_a  = !a.rav  || (!go && lsv(a.rak)  && le_n(o_ra_a,  6'(a.ral) + 6'(OVH)));
-    wire        o_rokO_a2 = !a2.rav || (!go && lsv(a2.rak) && le_n(o_ra_a2, 6'(a2.ral) + 6'(OVH)));
+    wire [15:0] o_ra_a = lst(a.rak, stb[a.rak], cm), o_ra_a2 = lst(a2.rak, stb[a2.rak], cm);
+    wire        o_rok_a  = !a.rav  || (!go && lsv(a.rak, svb[a.rak], cm)  && le_n(o_ra_a, 6'(a.ral), npr));
+    wire        o_rok_a2 = !a2.rav || (!go && lsv(a2.rak, svb[a2.rak], cm) && le_n(o_ra_a2, 6'(a2.ral), npr));
+    wire        o_rokO_a  = !a.rav  || (!go && lsv(a.rak, svb[a.rak], cm)  && le_n(o_ra_a, 6'(a.ral) + 6'(OVH), npr));
+    wire        o_rokO_a2 = !a2.rav || (!go && lsv(a2.rak, svb[a2.rak], cm) && le_n(o_ra_a2, 6'(a2.ral) + 6'(OVH), npr));
     always @(posedge clk) if (rst_n && run && ksv && (s_fire ? {rok_a2, rokO_a2, ra_a2} != {o_rok_a2, o_rokO_a2, o_ra_a2} :
                                                                {rok_a, rokO_a, ra_a} != {o_rok_a, o_rokO_a, o_ra_a}))
         $error("qb_seq_rt: registered token stamps differ (now %0d ks %0d fc %0d)", now, ks, fc);
 `endif
 `endif
 `else
-    wire [15:0] ra_a  = lst(a.rak),  ra_a2 = lst(a2.rak);
-    wire        rok_a   = !a.rav  || (!go && lsv(a.rak)  && le_n(ra_a,  6'(a.ral)));
-    wire        rok_a2  = !a2.rav || (!go && lsv(a2.rak) && le_n(ra_a2, 6'(a2.ral)));
-    wire        rokO_a  = !a.rav  || (!go && lsv(a.rak)  && le_n(ra_a,  6'(a.ral) + 6'(OVH)));
-    wire        rokO_a2 = !a2.rav || (!go && lsv(a2.rak) && le_n(ra_a2, 6'(a2.ral) + 6'(OVH)));
+    wire [15:0] ra_a  = lst(a.rak, stb[a.rak], cm),  ra_a2 = lst(a2.rak, stb[a2.rak], cm);
+    wire        rok_a   = !a.rav  || (!go && lsv(a.rak, svb[a.rak], cm)  && le_n(ra_a, 6'(a.ral), npr));
+    wire        rok_a2  = !a2.rav || (!go && lsv(a2.rak, svb[a2.rak], cm) && le_n(ra_a2, 6'(a2.ral), npr));
+    wire        rokO_a  = !a.rav  || (!go && lsv(a.rak, svb[a.rak], cm)  && le_n(ra_a, 6'(a.ral) + 6'(OVH), npr));
+    wire        rokO_a2 = !a2.rav || (!go && lsv(a2.rak, svb[a2.rak], cm) && le_n(ra_a2, 6'(a2.ral) + 6'(OVH), npr));
 `endif
-    wire [17:0] nc_a  = 18'(nowp) + 18'(cnof(a)),  nc_a2 = 18'(nowp) + 18'(cnof(a2));
+    wire [17:0] nc_a  = 18'(nowp) + 18'(cnof(a, pc_hq, pc_hqd, pc_z)),  nc_a2 = 18'(nowp) + 18'(cnof(a2, pc_hq, pc_hqd, pc_z));
     always_ff @(posedge clk) begin
         rwH <= e_pop ? rw_e2 : rw_e;
         raH <= s_fire ? ra_a2 : ra_a;
@@ -390,11 +402,12 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
     // values (ds, de) are sums of registers beside the compares; ds == now is compared per candidate (f_fire / w_fire).
     // Exact while stamp + rdl < 2^16 (checked in simulation; times are < 2^16 - 64 per image).
     logic dsnow;
-    function automatic logic gerw(input logic [15:0] x);                 // x >= rw
+    // x >= rw of end head h (stamp candidates sc = cm_de / sh = rwH, hit = hitR selects)
+    function automatic logic gerw(input logic [15:0] x, input dsc_t h, input logic hit, input logic [15:0] sc, sh);
         logic gc, gh;
-        gc = $signed({3'b0, x}) - $signed({3'b0, cm_de}) - $signed({14'b0, e.rdl}) >= 19'sd0;
-        gh = $signed({3'b0, x}) - $signed({3'b0, rwH}) - $signed({14'b0, e.rdl}) >= 19'sd0;
-        return !e.rdv || (hitR ? gc : gh);
+        gc = $signed({3'b0, x}) - $signed({3'b0, sc}) - $signed({14'b0, h.rdl}) >= 19'sd0;
+        gh = $signed({3'b0, x}) - $signed({3'b0, sh}) - $signed({14'b0, h.rdl}) >= 19'sd0;
+        return !h.rdv || (hit ? gc : gh);
     endfunction
     function automatic logic [1:0] amax4g(input logic g01, g02, g03, g12, g13, g23);
         if (g01 && g02 && g03) return 2'd0;
@@ -416,7 +429,7 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
 `ifdef QB_SEQ_CMH
         e_err = e_pop && e.rdv && !(svb[e.rdk] || hitR);
 `else
-        e_err = e_pop && e.rdv && !lsv(e.rdk);
+        e_err = e_pop && e.rdv && !lsv(e.rdk, svb[e.rdk], cm);
 `endif
 `ifdef QB_SEQ_DSP
         dsnow = now == 16'd0;
@@ -433,8 +446,8 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
                 rwd = !e.rdv ? dr : rs + 16'(e.rdl) + dr;
 `endif
                 cap = mx(ce, t_sh);
-                g03 = gerw(ce);  g13 = gerw(t_sh);
-                g23 = gerw(lane_u);
+                g03 = gerw(ce, e, hitR, cm_de, rwH);  g13 = gerw(t_sh, e, hitR, cm_de, rwH);
+                g23 = gerw(lane_u, e, hitR, cm_de, rwH);
                 im  = amax4g(ce >= t_sh, ce >= lane_u, g03, t_sh >= lane_u, g13, g23);
                 ds  = im == 2'd0 ? ce : im == 2'd1 ? t_sh : im == 2'd2 ? lane_u : rw0;
 `ifdef QB_SEQ_DEP
@@ -461,7 +474,7 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
             ds   = c ? rwo : ln;
             de   = c ? k_rwod : (e.u == 2'd2 ? k_lwd : k_lfd);
 `else
-            c    = !gerw(ln);                                            // rw > ln
+            c    = !gerw(ln, e, hitR, cm_de, rwH);                       // rw > ln
             ds   = c ? rwo : ln;
             de   = c ? rwod : ln + dr;
 `endif
@@ -516,11 +529,11 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
 `ifdef QB_SEQ_TGO
     // R8a round 2 (needs QB_SEQ_CMH): the drain-length select (e.u -> ncd / lane_u mux) moves behind the compares
     // (both drain lengths compared in parallel); stamp + rdl <= ncd as the sign of ncd - stamp - rdl
-    function automatic logic rwle(input logic [17:0] n);
+    function automatic logic rwle(input logic [17:0] n, input dsc_t h, input logic hit, input logic [15:0] sc, sh);   // as gerw
         logic gc, gh;
-        gc = $signed({n[17], n}) - $signed({3'b0, cm_de}) - $signed({14'b0, e.rdl}) >= 19'sd0;
-        gh = $signed({n[17], n}) - $signed({3'b0, rwH}) - $signed({14'b0, e.rdl}) >= 19'sd0;
-        return e.rdv ? (hitR ? gc : gh) : $signed(18'd0) <= $signed(n);
+        gc = $signed({n[17], n}) - $signed({3'b0, sc}) - $signed({14'b0, h.rdl}) >= 19'sd0;
+        gh = $signed({n[17], n}) - $signed({3'b0, sh}) - $signed({14'b0, h.rdl}) >= 19'sd0;
+        return h.rdv ? (hit ? gc : gh) : $signed(18'd0) <= $signed(n);
     endfunction
 `endif
     always_comb begin
@@ -532,13 +545,13 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
         begin
             logic s4, s32;
 `ifdef QB_SEQ_DEP
-            s4  = k_ce4 && $signed({2'b0, t_sh}) <= $signed(NC4) && $signed({2'b0, lane_f}) <= $signed(NC4) && rwle(NC4);
-            s32 = k_ce32 && $signed({2'b0, t_sh}) <= $signed(NC32) && $signed({2'b0, lane_w}) <= $signed(NC32) && rwle(NC32);
+            s4  = k_ce4 && $signed({2'b0, t_sh}) <= $signed(NC4) && $signed({2'b0, lane_f}) <= $signed(NC4) && rwle(NC4, e, hitR, cm_de, rwH);
+            s32 = k_ce32 && $signed({2'b0, t_sh}) <= $signed(NC32) && $signed({2'b0, lane_w}) <= $signed(NC32) && rwle(NC32, e, hitR, cm_de, rwH);
 `else
             s4  = $signed({2'b0, ce}) <= $signed(NC4) && $signed({2'b0, t_sh}) <= $signed(NC4) &&
-                  $signed({2'b0, lane_f}) <= $signed(NC4) && rwle(NC4);
+                  $signed({2'b0, lane_f}) <= $signed(NC4) && rwle(NC4, e, hitR, cm_de, rwH);
             s32 = $signed({2'b0, ce}) <= $signed(NC32) && $signed({2'b0, t_sh}) <= $signed(NC32) &&
-                  $signed({2'b0, lane_w}) <= $signed(NC32) && rwle(NC32);
+                  $signed({2'b0, lane_w}) <= $signed(NC32) && rwle(NC32, e, hitR, cm_de, rwH);
 `endif
 `ifdef QBS_MUT_TGO
             sh1 = a.u == 2'd0 || (e.u == 2'd0 ? 18'(t_sh) <= NC : e.u == 2'd2 ? s4 : s32);   // mutant: drain lengths swapped
@@ -641,12 +654,16 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
         for (int i = 0; i < 32; i++) zq[i] = |fs_z[4 * i +: 4];
         pnw_hq <= 11'($countones(fs_hq)); pnw_hqd <= 11'(2 * $countones(fs_hqd)); pnw_z <= 11'($countones(zq));
     end
-    function automatic logic [10:0] nwof(input logic [3:0] cf);
-        return cf == 4'd8 ? pnw_hq : cf == 4'd9 ? pnw_hqd : pnw_z;
+    function automatic logic [10:0] nwof(input logic [3:0] cf, input logic [10:0] hq, hqd, z);   // hq / hqd / z = pnw_*
+        return cf == 4'd8 ? hq : cf == 4'd9 ? hqd : z;
     endfunction
-    // readiness of entry w in the next cycle (commits up to this cycle - 1; see header)
-    function automatic logic rdn(input logic [LTW-1:0] w);
-        return !w[10] || (!go && lsv(w[20:11]) && le_n(lst(w[20:11]), 6'(w[25:21])));
+    // readiness of entry w in the next cycle (commits up to this cycle - 1; see header) from x = {svb, stb}[w[20:11]]
+    // (a table read, or a stamp register SX), the pending write cw = cm, g = go, np = npr
+    function automatic logic rdy(input logic [LTW-1:0] w, input logic [16:0] x, input cmt_t cw, input logic g,
+                                 input logic [15:0] np);
+        logic hit;
+        hit = cw.v && w[20:11] == cw.k;
+        return !w[10] || (!g && (x[16] || hit) && le_n(hit ? cw.de : x[15:0], 6'(w[25:21]), np));
     endfunction
     logic [15:0] lseq [2];
     logic [1:0]  cval, pf_ok;  logic [4:0] cpi [2];
@@ -740,20 +757,16 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
         // next-pass entries SN[i] re-read the cycle after each nx_w[i] write).  Readiness = compare after registers.
         logic [16:0]    SA, SB, SC, SN [3];
         logic [LTW-1:0] wD;  logic [9:0] lp4;                            // wD = lt[lp3] of this cycle, lp4 = lp3 + 1
-        function automatic logic [16:0] snp(input logic [9:0] k, input logic [16:0] x);   // x of the next cycle
+        function automatic logic [16:0] snp(input logic [9:0] k, input logic [16:0] x, input cmt_t cw);   // x of the next cycle
 `ifdef QBS_MUT_LPS
             return x;                                                    // mutant: commits not snooped
 `else
-            return (cm_v && cm_k == k) ? {1'b1, cm_de} : x;
+            return (cw.v && cw.k == k) ? {1'b1, cw.de} : x;
 `endif
         endfunction
-        function automatic logic rds(input logic [LTW-1:0] w, input logic [16:0] x);     // = rdn(w), x = SX
-            logic hit;
-            hit = cm_v && w[20:11] == cm_k;
-            return !w[10] || (!go && (x[16] || hit) && le_n(hit ? cm_de : x[15:0], 6'(w[25:21])));
-        endfunction
-        wire        r0 = p_fire[c] ? rds(nx_w[0], SN[0]) : rds(wA, SA), r1 = p_fire[c] ? rds(nx_w[1], SN[1]) : rds(wB, SB),
-                    r2 = rds(wC, SC);
+        wire        r0 = p_fire[c] ? rdy(nx_w[0], SN[0], cm, go, npr) : rdy(wA, SA, cm, go, npr),
+                    r1 = p_fire[c] ? rdy(nx_w[1], SN[1], cm, go, npr) : rdy(wB, SB, cm, go, npr),
+                    r2 = rdy(wC, SC, cm, go, npr);
         wire [9:0]  kD = wD[20:11];
         wire [16:0] tN = {svb[kN], stb[kN]}, tD = {svb[kD], stb[kD]};   // the 2 table reads (register addresses)
         wire        ltw = h_we && h_sel == 4'd10;
@@ -762,16 +775,16 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
             else begin
                 logic [16:0] nA, nB, nC;
                 if (!go && p_fire[c]) begin
-                    nA = snp(nx_w[0][20:11], SN[0]); nB = snp(nx_w[1][20:11], SN[1]); nC = snp(nx_w[2][20:11], SN[2]);
+                    nA = snp(nx_w[0][20:11], SN[0], cm); nB = snp(nx_w[1][20:11], SN[1], cm); nC = snp(nx_w[2][20:11], SN[2], cm);
                 end else if (!go && adv) begin
-                    nA = snp(wB[20:11], SB); nB = snp(wC[20:11], SC); nC = snp(kD, tD);
+                    nA = snp(wB[20:11], SB, cm); nB = snp(wC[20:11], SC, cm); nC = snp(kD, tD, cm);
                 end else begin
-                    nA = snp(wA[20:11], SA); nB = snp(wB[20:11], SB); nC = snp(wC[20:11], SC);
+                    nA = snp(wA[20:11], SA, cm); nB = snp(wB[20:11], SB, cm); nC = snp(wC[20:11], SC, cm);
                 end
                 SA <= {nA[16] && !go, nA[15:0]}; SB <= {nB[16] && !go, nB[15:0]}; SC <= {nC[16] && !go, nC[15:0]};
                 for (int i = 0; i < 3; i++) begin
                     logic [16:0] n;
-                    n = snp(nx_w[i][20:11], pf_id == 2'(i) ? tN : SN[i]);
+                    n = snp(nx_w[i][20:11], pf_id == 2'(i) ? tN : SN[i], cm);
                     SN[i] <= {n[16] && !go, n[15:0]};
                 end
             end
@@ -787,7 +800,10 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
             end else if (ltw && h_addr == lp3) wD <= h_d[LTW-1:0];
 `ifndef SYNTHESIS
 `ifndef QBS_NOCHK
-        wire r0o = rdn(p_fire[c] ? nx_w[0] : wA), r1o = rdn(p_fire[c] ? nx_w[1] : wB), r2o = rdn(wC);
+        wire [LTW-1:0] w0 = p_fire[c] ? nx_w[0] : wA, w1 = p_fire[c] ? nx_w[1] : wB;   // window entries 0 / 1 of the next cycle
+        wire r0o = rdy(w0, {svb[w0[20:11]], stb[w0[20:11]]}, cm, go, npr),
+             r1o = rdy(w1, {svb[w1[20:11]], stb[w1[20:11]]}, cm, go, npr),
+             r2o = rdy(wC, {svb[wC[20:11]], stb[wC[20:11]]}, cm, go, npr);
         always @(posedge clk) if (rst_n && !(p_fire[c] && !pf_ok[c]) && (cval[c] || p_fire[c]) &&
                                   ({r0, r1} != {r0o, r1o} || (!p_fire[c] && r2 != r2o)))
             $error("qb_seq_rt: registered load-permission stamps differ on context %0d (now %0d): %b / %b", c, now,
@@ -797,9 +813,12 @@ module qb_seq_rt #(parameter int NT = 1024, parameter int OVH = 12, parameter in
 `endif
 `endif
 `else
-        wire        r0 = rdn(p_fire[c] ? nx_w[0] : wA), r1 = rdn(p_fire[c] ? nx_w[1] : wB), r2 = rdn(wC);
+        wire [LTW-1:0] w0 = p_fire[c] ? nx_w[0] : wA, w1 = p_fire[c] ? nx_w[1] : wB;   // window entries 0 / 1 of the next cycle
+        wire        r0 = rdy(w0, {svb[w0[20:11]], stb[w0[20:11]]}, cm, go, npr),
+                    r1 = rdy(w1, {svb[w1[20:11]], stb[w1[20:11]]}, cm, go, npr),
+                    r2 = rdy(wC, {svb[wC[20:11]], stb[wC[20:11]]}, cm, go, npr);
 `endif
-        wire [10:0] nw = nwof(cfr), nwn = nwof(nx_cf);
+        wire [10:0] nw = nwof(cfr, pnw_hq, pnw_hqd, pnw_z), nwn = nwof(nx_cf, pnw_hq, pnw_hqd, pnw_z);
         wire [11:0] P0 = 12'(kA * nw), P1 = P0 + 12'(nw), P2 = P1 + 12'(nw);
         always_ff @(posedge clk or negedge rst_n)
             if (!rst_n) begin

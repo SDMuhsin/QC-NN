@@ -393,8 +393,10 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
                                        (h_sel == 4'd14 && 32'(h_addr) >= NFT)))
         $error("qb_prm: fetch-list write %0d beyond the list depth (h_sel %0d)", h_addr, h_sel);
 `endif
-    function automatic logic [24:0] fget(input int c, input logic [7:0] i);
-        return c == 0 ? flf[i] : c == 1 ? flw[i] : flt[i];
+    // fetch-list entry of consumer c from its three list reads f / w / t (pure: the lists are read at the call site; a
+    // function reading the module's lists was mis-synthesised when called from comb code)
+    function automatic logic [24:0] fsel(input int c, input logic [24:0] f, w, t);
+        return c == 0 ? f : c == 1 ? w : t;
     endfunction
     // ---- bank
     logic        b_ren;  logic [7:0] b_a;  logic [RW-1:0] b_q;
@@ -458,7 +460,7 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
     logic [24:0] fw3 [3];  logic [7:0] ba3 [3];
     always_comb
         for (int c = 0; c < 3; c++) begin
-            fw3[c] = fget(c, rf[c]);
+            fw3[c] = fsel(c, flf[rf[c]], flw[rf[c]], flt[rf[c]]);
 `ifdef QBP_MUT_BAR
             ba3[c] = fw3[c][16:9] + 8'(rowc[0]);                       // mutant: row offset of the fused consumer for all
 `else
@@ -486,7 +488,7 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
                 b_a  <= ba3[gsel];
                 p1_c <= gsel; p1_r <= rowc[gsel]; p1_b <= rf[gsel][0]; p1_t <= fw3[gsel][8:0];
 `else
-                w = fget(int'(gsel), rf[gsel]);
+                w = fsel(int'(gsel), flf[rf[gsel]], flw[rf[gsel]], flt[rf[gsel]]);
                 b_a  <= w[16:9] + 8'(rowc[gsel]);
                 p1_c <= gsel; p1_r <= rowc[gsel]; p1_b <= rf[gsel][0]; p1_t <= w[8:0];
 `endif
@@ -525,7 +527,7 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
             // early uses: free a staging register 2 cycles ahead of the set's last use
             for (int c = 0; c < 3; c++)
                 if (u_early[c]) begin
-                    w = fget(c, rfree[c]);
+                    w = fsel(c, flf[rfree[c]], flw[rfree[c]], flt[rfree[c]]);
                     if (uf[c] + 8'd1 == w[24:17]) begin uf[c] <= '0; rfree[c] <= rfree[c] + 8'd1; end
                     else uf[c] <= uf[c] + 8'd1;
                 end
@@ -536,7 +538,7 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
 `ifdef QB_PRM_NUR
                     w = {nuR[c], 17'd0};                                 // nuse of the set in use (register)
 `else
-                    w = fget(c, ruse[c]);
+                    w = fsel(c, flf[ruse[c]], flw[ruse[c]], flt[ruse[c]]);
 `endif
                     ok = c == 0 ? (vf[ruse[0][0]] && tgf[ruse[0][0]] == tag_f) : c == 1 ? (vw && tgw == tag_w) : (vt && tgt == tag_t);
                     if (!ok) err <= 1'b1;
@@ -561,11 +563,11 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
         if (!rst_n) for (int c = 0; c < 3; c++) begin nuR[c] <= '0; ru1[c] <= 8'd1; end
         else for (int c = 0; c < 3; c++) begin
             logic [24:0] w0, w1;
-            w0 = fget(c, 8'd0);
+            w0 = fsel(c, flf[0], flw[0], flt[0]);
 `ifdef QBP_MUT_NUR
-            w1 = fget(c, ruse[c]);                                       // mutant: retire re-reads the current set
+            w1 = fsel(c, flf[ruse[c]], flw[ruse[c]], flt[ruse[c]]);   // mutant: retire re-reads the current set
 `else
-            w1 = fget(c, ru1[c]);
+            w1 = fsel(c, flf[ru1[c]], flw[ru1[c]], flt[ru1[c]]);
 `endif
             if (go) begin nuR[c] <= nul(c, 8'd0, w0[24:17]); ru1[c] <= 8'd1; end
             else if (u_use[c] && uu[c] + 8'd1 == nuR[c]) begin nuR[c] <= nul(c, ru1[c], w1[24:17]); ru1[c] <= ru1[c] + 8'd1; end
@@ -575,7 +577,7 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
 `ifndef QBP_NOCHK
     always @(posedge clk) for (int c = 0; c < 3; c++) begin
         logic [24:0] wc;
-        wc = fget(c, ruse[c]);
+        wc = fsel(c, flf[ruse[c]], flw[ruse[c]], flt[ruse[c]]);
         if (rst_n && u_use[c] && nuR[c] != wc[24:17]) $error("qb_prm: registered nuse differs (consumer %0d)", c);
     end
 `endif
