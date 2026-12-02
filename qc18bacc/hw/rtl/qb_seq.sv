@@ -471,6 +471,9 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
     // request pipeline: x arbiter -> (b_a, tags) registers -> macro q in x + 2 -> staging write at end of x + 2
     logic       p1_v, p2_v;  logic [1:0] p1_c, p2_c;  logic [2:0] p1_r, p2_r;  logic p1_b, p2_b, p1_l, p2_l;
     logic [8:0] p1_t, p2_t;
+`ifdef QB_PRM_NUR
+    logic [7:0] nuR [3], ru1 [3];                       // declared ahead of its use in the block below
+`endif
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) begin
             p1_v <= 1'b0; p2_v <= 1'b0; b_ren <= 1'b0; err <= 1'b0; vf <= '0; vw <= 1'b0; vt <= 1'b0;
@@ -555,7 +558,6 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
 `ifdef QB_PRM_NUR
     // R8a round 2: nuR[c] = nuse field of fetch-list entry ruse[c] as a register (ru1 = ruse + 1 read at a retire,
     // list writes of this cycle bypassed): the last-use compare no longer waits for the 256-entry list read
-    logic [7:0] nuR [3], ru1 [3];
     function automatic logic [7:0] nul(input int c, input logic [7:0] i, input logic [7:0] v);   // next-cycle fl[i].nuse
         return (h_we && h_sel == 4'(12 + c) && h_addr[7:0] == i) ? h_d[24:17] : v;
     endfunction

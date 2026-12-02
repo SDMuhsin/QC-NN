@@ -852,9 +852,12 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                                   .a(hw_im[m] ? ha_im[m] : m_ra[6:0]), .wd(hd_im[m]), .q(i_q[m]));
     end
     always_ff @(posedge clk) begin m_src_q <= m_src; m_f_q <= fsw(m_ra[6:0]); end
-    always_comb
-        for (int m = 0; m < 4; m++)
-            m_q[128 * m +: 128] = m_src_q == 2'd2 ? i_q[m] : b_q[m_src_q[0]][(m + m_f_q) & 3];
+    // constant array indices only (the computed index (m + m_f_q) & 3 into b_q was mis-synthesised: word 1 ORed two words)
+    for (genvar m = 0; m < 4; m++) begin : g_mq
+        wire [127:0] bm0 = m_f_q ? b_q[0][(m + 1) % 4] : b_q[0][m];
+        wire [127:0] bm1 = m_f_q ? b_q[1][(m + 1) % 4] : b_q[1][m];
+        assign m_q[128 * m +: 128] = m_src_q == 2'd2 ? i_q[m] : m_src_q[0] ? bm1 : bm0;
+    end
 
     // ================================================================ core
     logic [16*36*8-1:0]   act_c;                      // R4: was 16*8*36*8 (zero-extended into the 4608-b port; DC LINK-3)
