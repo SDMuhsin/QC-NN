@@ -1,7 +1,7 @@
 # Non-project Vivado flow of qb_chip, out of context (no package pins); called by run.sh in the run directory.
 #   QB_FPGA_STEP   synth: sources (srcs.tcl: QB_DEFS, QB_SRCS) -> synth.dcp + rpt/synth_*
 #                  impl:  synth.dcp -> opt / place / phys_opt / route -> route.dcp + rpt/route_*
-#   QB_FPGA_PART   part (synth);  QB_FPGA_PERIOD  clock period, ns;  QB_FPGA_IO  port delay / period;  QB_FPGA_XDC  clk.xdc
+#   QB_FPGA_PART   part (synth);  QB_FPGA_PERIOD  clock period, ns;  QB_FPGA_IO  port path budget / period;  QB_FPGA_XDC  clk.xdc
 #   QB_FPGA_JOBS   threads
 # Every step ends with QB_FPGA_DONE <step> or exits non-zero.
 set step $::env(QB_FPGA_STEP)
@@ -31,6 +31,7 @@ switch $step {
         synth_design -top qb_chip -part $::env(QB_FPGA_PART) -mode out_of_context -verilog_define $QB_DEFS
         write_checkpoint -force synth.dcp
         qb_reports synth
+        report_high_fanout_nets -max_nets 30 -file rpt/synth_fanout.rpt
         report_ram_utilization -detail -file rpt/synth_ram.rpt
         qb_checks synth
     }

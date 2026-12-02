@@ -3,7 +3,7 @@
 #   qc18bacc/fpga/run.sh synth <dir> <part> [period]   synth_design of qb_chip.f on <part> -> <dir>/synth.dcp, rpt/synth_*
 #   qc18bacc/fpga/run.sh impl  <dir> <period>          opt / place / phys_opt / route of <dir>/synth.dcp -> route.dcp, rpt/route_*
 #   qc18bacc/fpga/run.sh srcs  <dir>                   only the resolved defines / sources (<dir>/srcs.tcl)
-# period in ns (synth default 10); port delays QB_FPGA_IO x period each side (default 0.3, clk.xdc).  Vivado:
+# period in ns (synth default 10); port path budget QB_FPGA_IO x period (default 0.5, clk.xdc).  Vivado:
 # QB_VIVADO_SETTINGS (settings64.sh, sourced when vivado is not on PATH); threads QB_FPGA_JOBS (default 8).
 # Log <dir>/<step>.log; exit non-zero without QB_FPGA_DONE.
 set -u
@@ -36,7 +36,7 @@ srcs() {
 }
 vivado_run() {   # vivado_run <dir> <step>
     command -v vivado > /dev/null || { set +u; . "${QB_VIVADO_SETTINGS:?vivado not on PATH and no QB_VIVADO_SETTINGS}"; set -u; }
-    cd "$1" && QB_FPGA_STEP=$2 QB_FPGA_XDC=$HERE/clk.xdc QB_FPGA_JOBS=${QB_FPGA_JOBS:-8} QB_FPGA_IO=${QB_FPGA_IO:-0.3} \
+    cd "$1" && QB_FPGA_STEP=$2 QB_FPGA_XDC=$HERE/clk.xdc QB_FPGA_JOBS=${QB_FPGA_JOBS:-8} QB_FPGA_IO=${QB_FPGA_IO:-0.5} \
         vivado -mode batch -nojournal -log "$2.log" -source "$HERE/flow.tcl" < /dev/null > /dev/null 2>&1
     grep -h '^QB_FPGA_' "$2.log"; grep -q "^QB_FPGA_DONE $2" "$2.log"
 }
