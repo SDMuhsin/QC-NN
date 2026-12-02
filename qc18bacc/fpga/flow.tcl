@@ -49,9 +49,17 @@ switch $step {
         report_route_status -file rpt/route_status.rpt
         report_drc -file rpt/route_drc.rpt
         report_methodology -file rpt/route_methodology.rpt
+        # unrouted = routable - fully routed + nets with gaps.  Out of context, the clock net clk is routed from the
+        # HD.CLK_SRC buffer site with placeholder gaps (route status PARTIAL): counted apart, by design, when so
         set rs [report_route_status -return_string]
-        regexp {nets with routing errors[^:]*:\s*(\d+)} $rs -> nerr
-        puts "QB_FPGA_ROUTE_ERRS [expr {[info exists nerr] ? $nerr : "?"}]"
+        foreach {k re} {nrt {routable nets[^:]*:\s*(\d+)} nfr {fully routed nets[^:]*:\s*(\d+)}
+                        ngap {explicit gaps[^:]*:\s*(\d+)} nerr {nets with routing errors[^:]*:\s*(\d+)}} {
+            set $k 0; regexp $re $rs -> $k
+        }
+        set ck [get_nets -of [get_ports clk]]
+        set ooc [expr {[get_property HD.CLK_SRC [get_ports clk]] ne "" && [get_property ROUTE_STATUS $ck] eq "PARTIAL"}]
+        puts "QB_FPGA_UNROUTED [expr {$nrt - $nfr + $ngap - $ooc}][expr {$ooc ? " (+1 OOC clock net clk by design)" : ""}]"
+        puts "QB_FPGA_ROUTE_ERRS $nerr"
         puts "QB_FPGA_DRC_ERRS [llength [get_drc_violations -quiet -filter {SEVERITY == Error}]]"
         qb_checks route
     }
