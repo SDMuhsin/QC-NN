@@ -1,0 +1,60 @@
+# Non-project Vivado flow of qb_chip, out of context (no package pins); called by run.sh in the run directory.
+#   QB_FPGA_STEP   synth: sources (srcs.tcl: QB_DEFS, QB_SRCS) -> synth.dcp + rpt/synth_*
+#                  impl:  synth.dcp -> opt / place / phys_opt / route -> route.dcp + rpt/route_*
+#   QB_FPGA_PART   part (synth);  QB_FPGA_PERIOD  clock period, ns;  QB_FPGA_IO  port delay / period;  QB_FPGA_XDC  clk.xdc
+#   QB_FPGA_JOBS   threads
+# Every step ends with QB_FPGA_DONE <step> or exits non-zero.
+set step $::env(QB_FPGA_STEP)
+set_param general.maxThreads $::env(QB_FPGA_JOBS)
+file mkdir rpt
+
+# summary lines of the checks the track requires (grep QB_FPGA_ in the log)
+proc qb_checks {tag} {
+    puts "QB_FPGA_LATCH $tag [llength [get_cells -quiet -hier -filter {PRIMITIVE_SUBGROUP == latch}]]"
+    puts "QB_FPGA_BBOX $tag [llength [get_cells -quiet -hier -filter {IS_BLACKBOX}]]"
+    puts "QB_FPGA_WNS $tag [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]"
+    puts "QB_FPGA_WHS $tag [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -hold]]"
+}
+proc qb_reports {tag} {
+    report_utilization -file rpt/${tag}_util.rpt
+    report_utilization -hierarchical -hierarchical_depth 4 -file rpt/${tag}_util_hier.rpt
+    report_timing_summary -max_paths 20 -file rpt/${tag}_timing.rpt
+    check_timing -verbose -file rpt/${tag}_check_timing.rpt
+    report_clocks -file rpt/${tag}_clocks.rpt
+}
+
+switch $step {
+    synth {
+        source srcs.tcl
+        read_verilog -sv $QB_SRCS
+        read_xdc -unmanaged $::env(QB_FPGA_XDC)
+        synth_design -top qb_chip -part $::env(QB_FPGA_PART) -mode out_of_context -verilog_define $QB_DEFS
+        write_checkpoint -force synth.dcp
+        qb_reports synth
+        report_ram_utilization -detail -file rpt/synth_ram.rpt
+        qb_checks synth
+    }
+    impl {
+        open_checkpoint synth.dcp
+        reset_timing                                     ;# the impl period / port delays replace those of synth
+        read_xdc -unmanaged $::env(QB_FPGA_XDC)
+        opt_design
+        place_design
+        phys_opt_design
+        write_checkpoint -force place.dcp
+        route_design
+        write_checkpoint -force route.dcp
+        report_design_analysis -congestion -file rpt/route_congestion.rpt
+        qb_reports route
+        report_route_status -file rpt/route_status.rpt
+        report_drc -file rpt/route_drc.rpt
+        report_methodology -file rpt/route_methodology.rpt
+        set rs [report_route_status -return_string]
+        regexp {nets with routing errors[^:]*:\s*(\d+)} $rs -> nerr
+        puts "QB_FPGA_ROUTE_ERRS [expr {[info exists nerr] ? $nerr : "?"}]"
+        puts "QB_FPGA_DRC_ERRS [llength [get_drc_violations -quiet -filter {SEVERITY == Error}]]"
+        qb_checks route
+    }
+    default { error "QB_FPGA_STEP: synth | impl" }
+}
+puts "QB_FPGA_DONE $step"
