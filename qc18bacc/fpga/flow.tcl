@@ -1,6 +1,7 @@
 # Non-project Vivado flow of qb_chip, out of context (no package pins); called by run.sh in the run directory.
 #   QB_FPGA_STEP   synth: sources (srcs.tcl: QB_DEFS, QB_SRCS) -> synth.dcp + rpt/synth_*
 #                  impl:  synth.dcp -> opt / place / phys_opt / route / phys_opt -> route.dcp + rpt/route_*
+#                  netlist: synth.dcp -> qb_chip_funcsim.v (functional simulation netlist, UNISIM primitives)
 #   QB_FPGA_PART   part (synth);  QB_FPGA_PERIOD  clock period, ns;  QB_FPGA_IO  port path budget / period;  QB_FPGA_XDC  clk.xdc
 #   QB_FPGA_JOBS   threads
 # Every step ends with QB_FPGA_DONE <step> or exits non-zero.
@@ -69,6 +70,10 @@ switch $step {
         puts "QB_FPGA_DRC_ERRS [llength [get_drc_violations -quiet -filter {SEVERITY == Error}]]"
         qb_checks route
     }
-    default { error "QB_FPGA_STEP: synth | impl" }
+    netlist {
+        open_checkpoint synth.dcp
+        write_verilog -mode funcsim -force qb_chip_funcsim.v
+    }
+    default { error "QB_FPGA_STEP: synth | impl | netlist" }
 }
 puts "QB_FPGA_DONE $step"
