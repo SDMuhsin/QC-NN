@@ -1,6 +1,6 @@
 # Non-project Vivado flow of qb_chip, out of context (no package pins); called by run.sh in the run directory.
 #   QB_FPGA_STEP   synth: sources (srcs.tcl: QB_DEFS, QB_SRCS) -> synth.dcp + rpt/synth_*
-#                  impl:  synth.dcp -> opt / place / phys_opt / route -> route.dcp + rpt/route_*
+#                  impl:  synth.dcp -> opt / place / phys_opt / route / phys_opt -> route.dcp + rpt/route_*
 #   QB_FPGA_PART   part (synth);  QB_FPGA_PERIOD  clock period, ns;  QB_FPGA_IO  port path budget / period;  QB_FPGA_XDC  clk.xdc
 #   QB_FPGA_JOBS   threads
 # Every step ends with QB_FPGA_DONE <step> or exits non-zero.
@@ -39,11 +39,16 @@ switch $step {
         open_checkpoint synth.dcp
         reset_timing                                     ;# the impl period / port delays replace those of synth
         read_xdc -unmanaged $::env(QB_FPGA_XDC)
-        opt_design
+        # Fanout: synthesis merges the RTL's identical broadcast registers into single drivers of 1K-34K loads, routed
+        # across SLRs.  opt_design -hier_fanout_limit replicates drivers above 512 loads along the load hierarchy
+        # (where it finds an eligible module: 47 clones on the f0 netlist); phys_opt AggressiveFanoutOpt after
+        # place; a post-route phys_opt on the routed critical paths
+        opt_design -hier_fanout_limit 512
         place_design
-        phys_opt_design
+        phys_opt_design -directive AggressiveFanoutOpt
         write_checkpoint -force place.dcp
         route_design
+        phys_opt_design
         write_checkpoint -force route.dcp
         report_design_analysis -congestion -file rpt/route_congestion.rpt
         qb_reports route

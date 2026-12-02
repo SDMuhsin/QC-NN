@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # qc18bacc FPGA track, single entry (Vivado non-project flow flow.tcl, out of context, top qb_chip):
 #   qc18bacc/fpga/run.sh synth <dir> <part> [period]   synth_design of qb_chip.f on <part> -> <dir>/synth.dcp, rpt/synth_*
-#   qc18bacc/fpga/run.sh impl  <dir> <period>          opt / place / phys_opt / route of <dir>/synth.dcp -> route.dcp, rpt/route_*
+#   qc18bacc/fpga/run.sh impl  <dir> <period>          opt / place / phys_opt / route / phys_opt of <dir>/synth.dcp -> route.dcp, rpt/route_*
 #   qc18bacc/fpga/run.sh srcs  <dir>                   only the resolved defines / sources (<dir>/srcs.tcl)
 # period in ns (synth default 10); port path budget QB_FPGA_IO x period (default 0.5, clk.xdc).  Vivado:
 # QB_VIVADO_SETTINGS (settings64.sh, sourced when vivado is not on PATH); threads QB_FPGA_JOBS (default 8).
