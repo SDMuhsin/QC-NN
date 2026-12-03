@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Image-to-logits streaming bench of qb_chip (R3c; Verilator 5.050 --binary) on vectors of export_top3.py:
 #   qc18bacc/hw/tb/run_tb_chip.sh build                       build in $QB_TB_WORK/qb_chip$QBT_TAG (QBT_DEFS: mutants)
-#   qc18bacc/hw/tb/run_tb_chip.sh run <prog dir> <imgdir>...  stream the images back to back (one program load)
+#   qc18bacc/hw/tb/run_tb_chip.sh run <prog dir> <imgdir>...  stream the images back to back (one program load); log <prog dir>/../
+#       sim_chip$QBT_TAG.log, logits <imgdir>/logits_rtl$QBT_TAG.txt; with QBT_OUT=<dir> both go to <dir> (sim_chip$QBT_TAG.log,
+#       logits_img<i>$QBT_TAG.txt: concurrent runs on one prog dir); exit status = the simulator's
 # R4: QBT_TECH=1 builds the macro-mapped RTL (asic/tech/qb_chip_tech.f defines + qb_mem_tech.sv) on the local pin models
 #     asic/tech/qb_mem_arm_beh.sv.  QBT_VFLAGS: extra Verilator flags (R4 power: --trace-saif with QBT_DEFS=+define+QBT_SAIF).
 set -eu
@@ -21,6 +23,9 @@ build) mkdir -p "$WORK"
        echo "QB_CHIP_BUILD_OK $WORK" ;;
 run)   shift; P=$1; shift; i=0; A=()
        for d in "$@"; do A+=("+dir$i=$d"); i=$((i + 1)); done
-       "$WORK/obj/sim" +prog="$P" +n=$i ${QBT_TAG:+"+tag=$QBT_TAG"} "${A[@]}" | tee "$P/../sim_chip${QBT_TAG:-}.log" | grep -E 'QB_CHIP|MISMATCH|Error|error|fatal' | head -60 ;;
+       L=${QBT_OUT:-$P/..}/sim_chip${QBT_TAG:-}.log; rc=0; rm -f "$L"
+       "$WORK/obj/sim" +prog="$P" +n=$i ${QBT_TAG:+"+tag=$QBT_TAG"} ${QBT_OUT:+"+out=$QBT_OUT"} "${A[@]}" > "$L" 2>&1 || rc=$?
+       grep -m 60 -E 'QB_CHIP|MISMATCH|Error|error|fatal' "$L" || true
+       exit $rc ;;
 *)     sed -n '2,4p' "$0"; exit 1 ;;
 esac

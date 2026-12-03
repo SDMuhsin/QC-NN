@@ -5,7 +5,9 @@
 // seen.  Checks:
 //   * logits (int32, all classes) vs logits.txt (IntBin2 integer logits), 4-state (an X / Z logit is an error, written
 //     as x); every class index 0..ncls-1 exactly once per image (idx_err: out of range, unknown or repeated), no logit
-//     after the last image (extra); writes <dir>/logits_rtl<+tag>.txt for the torch.equal check (export_top3.py --check);
+//     after the last image (extra); writes <dir>/logits_rtl<+tag>.txt for the torch.equal check (export_top3.py --check), or with
+//     +out=<out dir> <out dir>/logits_img<i><+tag>.txt; needs 1..MAXI images, every one completed (done = images), and a sched.txt
+//     with tile ends of every image;
 //   * every array tile end of every image cycle-exact vs that image's static-order model (sched.txt X);
 //   * no IMG read while the host may write IMG; err never set.
 // Reports per image: go cycle, interval to the next go, image cycles (RTL end, model M), head latency.
@@ -51,7 +53,7 @@ module tb_qb_chip;
     end
 `endif
 
-    string pdir, dir [MAXI], tag, otag;
+    string pdir, dir [MAXI], tag, otag, odir;
     int fp, rc, n, N, cnt, cyc;
     logic [5188:0] w;
     logic [511:0] img [MAXI][128];
@@ -145,6 +147,8 @@ module tb_qb_chip;
     initial begin
         if (!$value$plusargs("prog=%s", pdir)) $fatal(1, "need +prog=");
         if (!$value$plusargs("n=%d", N)) $fatal(1, "need +n=");
+        if (N < 1 || N > MAXI) $fatal(1, "+n=%0d: need 1..%0d images", N, MAXI);
+        if (!$value$plusargs("out=%s", odir)) odir = "";                  // logits of image i: <out>/logits_img<i><tag>.txt
         if (!$value$plusargs("tag=%s", otag)) otag = "";                  // logits_rtl<tag>.txt (mutant builds)
         for (int i = 0; i < N; i++) begin
             if (!$value$plusargs($sformatf("dir%0d=%%s", i), dir[i])) $fatal(1, "need +dir%0d=", i);
@@ -156,11 +160,13 @@ module tb_qb_chip;
             while ($fscanf(fp, "%d", xlg[i][ncls]) == 1) ncls++;
             $fclose(fp);
             nX[i] = 0; fp = $fopen({dir[i], "/sched.txt"}, "r");
+            if (fp == 0) $fatal(1, "cannot open %s/sched.txt", dir[i]);
             while ($fscanf(fp, "%s", tag) == 1) begin
                 if (tag == "X") begin rc = $fscanf(fp, "%d %d %d %d\n", X_pi[i][nX[i]], X_tp[i][nX[i]], X_ct[i][nX[i]], X_ce[i][nX[i]]); nX[i]++; end
                 else rc = $fscanf(fp, "%d %d\n", M[i], M0[i]);
             end
             $fclose(fp);
+            if (nX[i] == 0) $fatal(1, "%s/sched.txt has no tile end (X) lines", dir[i]);
             nlg[i] = 0; lg_err[i] = 0; idx_err[i] = 0; cyc_err[i] = 0; lg_last[i] = -1; pq0_c[i] = -1; fcd_c[i] = -1; end_c[i] = -1; go_c[i] = -1; free_c[i] = -1;
             for (int j = 0; j < 100; j++) begin rlg[i][j] = 'x; lg_seen[i][j] = 0; end
         end
@@ -282,10 +288,11 @@ module tb_qb_chip;
         // ---- report
         begin
             int tot, pass_all;
-            pass_all = (timeout == 0 && err === 1'b0 && img_rd_err == 0 && lg_xtra == 0);
+            pass_all = (lo_img == N && timeout == 0 && err === 1'b0 && img_rd_err == 0 && lg_xtra == 0);
             for (int i = 0; i < N; i++) begin
                 int ok;
-                fp = $fopen({dir[i], "/logits_rtl", otag, ".txt"}, "w");
+                fp = odir == "" ? $fopen({dir[i], "/logits_rtl", otag, ".txt"}, "w") : $fopen({odir, "/logits_img", $sformatf("%0d", i), otag, ".txt"}, "w");
+                if (fp == 0) $fatal(1, "cannot write the logits of image %0d", i);
                 for (int j = 0; j < ncls; j++) $fwrite(fp, "%0d ", rlg[i][j]);
                 $fwrite(fp, "\n"); $fclose(fp);
 `ifdef QBT_GLS
@@ -321,10 +328,10 @@ module tb_qb_chip;
             end
 `endif
 `ifndef QBT_GLS
-            $display("QB_CHIP_TB images %0d err %0d img_read_err %0d timeout %0d extra_logits %0d head_err %0d %s", N, err, img_rd_err,
+            $display("QB_CHIP_TB images %0d done %0d err %0d img_read_err %0d timeout %0d extra_logits %0d head_err %0d %s", N, lo_img, err, img_rd_err,
                      timeout, lg_xtra, dut.h_err, pass_all ? "PASS" : "FAIL");
 `else
-            $display("QB_CHIP_TB GLS images %0d err %0d timeout %0d extra_logits %0d (logits, intervals; no internal taps) %s", N, err,
+            $display("QB_CHIP_TB GLS images %0d done %0d err %0d timeout %0d extra_logits %0d (logits, intervals; no internal taps) %s", N, lo_img, err,
                      timeout, lg_xtra, pass_all ? "PASS" : "FAIL");
 `endif
         end

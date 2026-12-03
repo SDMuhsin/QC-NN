@@ -79,7 +79,7 @@ module qb_chip #(parameter int DIST = 2, parameter int AP = 1, parameter int HPW
 );
     // ---------------------------------------------------------------- reset synchroniser, h_go register
     localparam int RSYNC = 2;
-    logic [RSYNC-1:0] rs;
+    (* ASYNC_REG = "TRUE" *) logic [RSYNC-1:0] rs;                          // Vivado: synchroniser flops kept together, not retimed
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) rs <= '0; else rs <= {rs[RSYNC-2:0], 1'b1};
     wire  rst_s = rs[RSYNC-1];

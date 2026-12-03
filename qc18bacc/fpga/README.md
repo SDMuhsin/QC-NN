@@ -27,16 +27,19 @@ run.sh sim    <dir> <prog> <img>...   # <dir>/synth.dcp -> qb_chip_funcsim.v (wr
 
 * `rtlsim` builds with `run_tb_chip.sh` (defines of `<dir>/rtlsim/srcs.tcl` of the current tree, `mem/qb_mem_fpga.sv` as extra Verilator source; it
   checks that the script's `hw/rtl` list is the one of `srcs.tcl`); PASS = logits of every image equal `logits.txt`,
-  every tile end cycle-exact vs `sched.txt`; logits in `<img>/logits_rtl_fpga_rtl.txt`.
+  every tile end cycle-exact vs `sched.txt` (a missing `sched.txt` is an error); needs at least one image, the bench's exit status 0 and its PASS
+  line for as many images as given; refused when `<dir>` holds a `synth.dcp` of other sources.  All outputs are in `<dir>/rtlsim`
+  (`sim_chip_fpga_rtl.log`, `logits_img<i>_fpga_rtl.txt`): runs of other `<dir>`s on the same `prog` do not share them.
 * `sim` writes the netlist (once per `synth.dcp`: `qb_chip_funcsim.v.src`, md5 of the `synth.dcp` it came from), compiles
-  the bench with the defines of the `srcs.tcl` that `synth` read (`synth.dcp.src`: md5 of both; refused otherwise) and simulates bench + netlist + `glbl` on the UNISIM models of the
+  the bench with the defines of the `srcs.tcl` that `synth` read (`synth.dcp.src`: md5 of `synth.dcp` and of the sources = `srcs.tcl` text
+  + the content of every file it names; `sim`, `power` and `rtlsim` refuse other sources, e.g. another commit deployed to the same paths) and simulates bench + netlist + `glbl` on the UNISIM models of the
   Vivado install (`$XILINX_VIVADO/data/verilog/src`) in `<dir>/<simulator>`, simulator `QB_FPGA_SIM`:
   `vcs` (default; `QB_VCS_HOME`, licence from the environment, e.g. `SNPSLMD_LICENSE_FILE`): `vcs -full64 -sverilog
   -timescale=1us/1ps +define+<srcs.tcl defines>+QBT_GLS -y <unisims> +libext+.v -top tb_qb_chip -top glbl +nospecify
   +notimingcheck -j$QB_FPGA_JOBS $QB_FPGA_VCS`, then `simv`; `xsim`: `xvlog` / `xelab -L unisims_ver` (`QB_FPGA_XELAB`
   replaces the default `-mt off`).  The bench runs in its gate-level mode (`QBT_GLS`: ports only, no internal tile-end
   taps), so PASS = every logit of every image equal `logits.txt`, `err` never set, no timeout; logits in
-  `<img>/logits_rtl_fpga_net.txt`, log `<dir>/<simulator>/sim.log`.  The bench (no timescale of its own) gets a 1 us
+  `<dir>/<simulator>/logits_img<i>_fpga_net.txt`, log `<dir>/<simulator>/sim.log`.  The bench (no timescale of its own) gets a 1 us
   time unit, so glbl's 100 ns power-on GSR (register INIT values) ends long before its first clock edge and host write
   (with 1 ns the GSR would swallow the first writes).
 * `QB_FPGA_SAIF=<file>` (vcs, at least 3 images): SAIF of the DUT instance `tb_qb_chip.dut` (instance names of the
@@ -60,3 +63,6 @@ xcvu9p-flga2104-2-e (3 SLRs, commit 7afc591): 15 ns PASS (WNS +0.138), sim 3 / 3
 10-12 ns fail (12 ns -0.461): the core (about 525K LUT cells) exceeds one SLR (394K LUT), the PE array is split and its
 shadow-shift / activation buses need 11-12K SLLs per boundary.  xcvu23p at 15 ns: -0.330 (Vivado gates BUFGCE
 insertion and fanout replication on the post-place slack estimate, +0.50 at 15 ns; done at 10 ns).
+
+Tests of the shell logic (fake vivado / vcs / verilator; seeded faults must be refused, known-good cases accepted): `test_run.sh [<qc18bacc root>]`;
+with `QB_TEST_PROG` / `QB_TEST_IMG` (vectors of `export_top3.py`) also the real-bench cases.
