@@ -23,6 +23,9 @@
 // than h_go-relative before; tile ends relative to now unchanged).  st_idle / st_img_free fall in the cycle after h_go
 // as before (masked by go_q); the host-contract checks of h_go are evaluated one cycle later on registered copies
 // (h_go while !st_idle, which now includes h_go in the cycle after h_go; h_go within HL cycles of a host write).
+// DIST = 2 (FPGA Fmax step 1; was 1): the act distribution of qb_top is a 2-stage register tree (qb_rtree) ending in
+// one copy per PE column; D = 2 + AP + DIST grows by 1, so image end, head and logits come 1 cycle later (tile ends
+// relative to now unchanged).
 // Outputs are registers (lo_*, err, now) or one gate level of registers (st_idle, st_img_free, st_head_busy): kept.
 // h_we stays the clock enable of the narrow-port write register (about 170 loads).
 // R4b: define QB_HEAD_HP (default 0) selects qb_head's two-stage FC tree (same cycles).
@@ -57,7 +60,7 @@
 `else
 `define QB_HPW_V 0
 `endif
-module qb_chip #(parameter int DIST = 1, parameter int AP = 1, parameter int HPW = `QB_HPW_V) (
+module qb_chip #(parameter int DIST = 2, parameter int AP = 1, parameter int HPW = `QB_HPW_V) (
     input  logic          clk, rst_n,
     input  logic          h_we,
     input  logic [4:0]    h_sel,

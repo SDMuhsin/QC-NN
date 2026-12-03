@@ -385,11 +385,11 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         .a_tile, .err(a_err));
 
     // ================================================================ act distribution (DIST registered stages)
-    logic [4607:0] actd [DIST + 1];
-    assign actd[0] = a_act;
-    for (genvar k = 0; k < DIST; k++) begin : g_dist
-        qbt_dreg #(4608) u_d (.clk, .d(actd[k]), .q(actd[k + 1]));
-    end
+    // FPGA Fmax: a register tree (qb_rtree) of DIST stages from qb_act2's act to one copy per PE column (leaf c feeds
+    // only column c's 16 PEs; qb_core ACOL), so no stage spans the whole array.  Same latency as DIST plain stages.
+    localparam int ACOLS = 8;                            // qb_core COLS
+    logic [ACOLS*4608-1:0] act_c;
+    qb_rtree #(.W(4608), .N(ACOLS), .S(DIST)) u_dist (.clk, .rst_n, .d(a_act), .q(act_c));
 
     // ================================================================ weights: rf_sp 204 x 144, 16 lanes x 3 deep
     logic        w_req;
@@ -725,15 +725,25 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     assign rsh_err = 1'b0;
 `endif
     if (WBC) begin : g_srd_col                                      // R10a: 8:1 lane select per slot, no rotator
-        logic [1:0] s_cR_q [4];  logic [3:0] s_cJ_q;  logic s_hqd_q;
-        always_ff @(posedge clk) begin s_cR_q <= s_cR;  s_cJ_q <= s_cJ;  s_hqd_q <= s_hqd; end
-        always_comb
-            for (int G = 0; G < 4; G++) for (int cc = 0; cc < 4; cc++)
-                if (s_hqd_q)                                                 // HQD: slot (2 cth + j, cc), chunk oy <-
-                    for (int oy = 0; oy < 4; oy++)                           // row 2 + (oy ^ pl)[0], bits 64 cth + 32 oy[1]
-                        s_q[128 * (4 * G + cc) + 32 * oy +: 32] =
-                            s_mq[16 + 8 * (oy % 2 ^ int'(s_cR_q[0][0])) + 4 * (G % 2) + cc][64 * (G / 2) + 32 * (oy / 2) +: 32];
-                else s_q[128 * (4 * G + cc) +: 128] = s_mq[8 * s_cR_q[G] + 4 * s_cJ_q[G] + cc];
+        // FPGA Fmax: the slot selects of the data cycle as a register tree (qb_rtree, one stage, the same register
+        // stage as before): one copy per slot (G, cc), each driving only its slot's 128-b mux; constant-index muxes
+        for (genvar G = 0; G < 4; G++) begin : g_G
+            logic [4*5-1:0] sl;                                            // per cc {hqd, cR[0][0], cR[G], cJ[G]}
+            qb_rtree #(.W(5), .N(4), .S(1)) u_st (.clk, .rst_n, .d({s_hqd, s_cR[0][0], s_cR[G], s_cJ[G]}), .q(sl));
+            for (genvar cc = 0; cc < 4; cc++) begin : g_cc
+                wire [4:0]   sc = sl[5 * cc +: 5];                         // lane 8 cR + 4 cJ + cc
+                wire [127:0] m0 = sc[0] ? s_mq[4 + cc] : s_mq[cc], m1 = sc[0] ? s_mq[12 + cc] : s_mq[8 + cc];
+                wire [127:0] m2 = sc[0] ? s_mq[20 + cc] : s_mq[16 + cc], m3 = sc[0] ? s_mq[28 + cc] : s_mq[24 + cc];
+                wire [127:0] mb = sc[2] ? (sc[1] ? m3 : m2) : (sc[1] ? m1 : m0);
+                for (genvar oy = 0; oy < 4; oy++) begin : g_oy             // HQD: slot (2 cth + j, cc), chunk oy <-
+                    // row 2 + (oy ^ pl)[0] (lane L0 for pl[0] = 0, L1 for 1), bits 64 cth + 32 oy[1]
+                    localparam int B = 64 * (G / 2) + 32 * (oy / 2), L0 = 16 + 8 * (oy % 2) + 4 * (G % 2) + cc;
+                    localparam int L1 = 16 + 8 * (1 - oy % 2) + 4 * (G % 2) + cc;
+                    wire [31:0] hd = sc[3] ? s_mq[L1][B +: 32] : s_mq[L0][B +: 32];
+                    assign s_q[128 * (4 * G + cc) + 32 * oy +: 32] = sc[4] ? hd : mb[32 * oy +: 32];
+                end
+            end
+        end
 `ifdef QBT_CHK_WBC
         // sim-only checker: shadow S in the old (rotated) layout, written by the default requests sw_* one cycle later,
         // read like the old S port; T(s_q) must equal the old s_q on every act S read
@@ -788,31 +798,36 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         always_comb for (int l = 0; l < 16; l++) s_q[128 * l +: 128] = s_mq[16 * s_grp_q + ((l + s_rot_q) & 15)];
     end
     // ---- reader output registers -> s_rd (fused) / w_r (wide)
+    // FPGA Fmax: the data-cycle controls (valid, lane-group select; stage 3 of their delay lines) are register trees
+    // (qb_rtree, one stage, loaded from stage 2): one copy per (q, column), each gating only its own 8 / 1 lanes.
     logic [4095:0] rq_r;
-    logic [1:0]    f_pg1 [4], f_pg2 [4], f_pg3 [4];
-    logic          k0_1, k0_2, k0_3;
-    logic [2:0]    fv_p, wv_p;                                // reader valid, delayed to the data cycle
+    logic [1:0]    f_pg1 [4], f_pg2 [4];
+    logic          k0_1, k0_2;
+    logic [1:0]    fv_p, wv_p;                                // reader valid, delayed (data cycle: the tree leaves)
     always_ff @(posedge clk) begin
-        fv_p <= {fv_p[1:0], f_rv};
-        wv_p <= {wv_p[1:0], wrd.v && wrd.kind == 3'd7};
+        fv_p <= {fv_p[0], f_rv};
+        wv_p <= {wv_p[0], wrd.v && wrd.kind == 3'd7};
         for (int l = 0; l < 32; l++) rq_r[128 * l +: 128] <= s_mq[l];
-        f_pg1 <= f_pg; f_pg2 <= f_pg1; f_pg3 <= f_pg2;
-        k0_1 <= wrd.k[0]; k0_2 <= k0_1; k0_3 <= k0_2;
+        f_pg1 <= f_pg; f_pg2 <= f_pg1;
+        k0_1 <= wrd.k[0]; k0_2 <= k0_1;
     end
     logic [NLF*17-1:0] s_rd;
     logic [NLW*19-1:0] w_r;
-    always_comb begin
-        for (int q = 0; q < 4; q++)
-            for (int col = 0; col < 8; col++)
-                for (int i = 0; i < 8; i++)
-                    s_rd[17 * (64 * q + 8 * col + i) +: 17] = fv_p[2] ? 17'($signed(rq_r[128 * (8 * f_pg3[q] + col) + 16 * i +: 16]))
-                                                                      : 17'd0;
-        for (int q = 0; q < 4; q++) begin : l_q5
-            for (int col = 0; col < 8; col++) begin : b_lw
-                logic [127:0] lw;
-                lw = rq_r[128 * (8 * k0_3 + 2 * q + col / 4) +: 128];
-                w_r[19 * (8 * q + col) +: 19] = wv_p[2] ? {lw[32 * (col % 4) + 16 +: 3], lw[32 * (col % 4) +: 16]} : 19'd0;
+    for (genvar q = 0; q < 4; q++) begin : g_rd
+        logic [8*3-1:0] fl;                                   // per column {fv, f_pg[q]} of the data cycle
+        logic [8*2-1:0] wl;                                   // per column {wv, k0} of the data cycle
+        qb_rtree #(.W(3), .N(8), .S(1)) u_ft (.clk, .rst_n, .d({fv_p[1], f_pg2[q]}), .q(fl));
+        qb_rtree #(.W(2), .N(8), .S(1)) u_wt (.clk, .rst_n, .d({wv_p[1], k0_2}), .q(wl));
+        for (genvar col = 0; col < 8; col++) begin : g_col
+            wire [2:0]   fc = fl[3 * col +: 3];
+            wire [1:0]   wc = wl[2 * col +: 2];
+            wire [127:0] fw = fc[1] ? (fc[0] ? rq_r[128 * (24 + col) +: 128] : rq_r[128 * (16 + col) +: 128])
+                                    : (fc[0] ? rq_r[128 * (8 + col) +: 128] : rq_r[128 * col +: 128]);
+            wire [127:0] lw = wc[0] ? rq_r[128 * (8 + 2 * q + col / 4) +: 128] : rq_r[128 * (2 * q + col / 4) +: 128];
+            for (genvar i = 0; i < 8; i++) begin : g_i
+                assign s_rd[17 * (64 * q + 8 * col + i) +: 17] = fc[2] ? 17'($signed(fw[16 * i +: 16])) : 17'd0;
             end
+            assign w_r[19 * (8 * q + col) +: 19] = wc[1] ? {lw[32 * (col % 4) + 16 +: 3], lw[32 * (col % 4) +: 16]} : 19'd0;
         end
     end
 
@@ -862,16 +877,14 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     end
 
     // ================================================================ core
-    logic [16*36*8-1:0]   act_c;                      // R4: was 16*8*36*8 (zero-extended into the 4608-b port; DC LINK-3)
     logic [1023:0]        b2;
     logic                 b2_vld, f_vld_o, w_vld_o;
     logic [NLF*17-1:0]    f_y;
     logic [NLF-1:0]       f_b;
     logic [NLW*19-1:0]    w_y;
     logic [NLW-1:0]       w_b;
-    assign act_c = actd[DIST];
     logic [1087:0] t2_c;  logic [5188:0] pf_c;  logic [5058:0] pw_c;
-    qb_core #(.CREG(1), .WTP(1), .FTP(1), .PPOP(1), .BRG(2)) u_core (
+    qb_core #(.CREG(1), .WTP(1), .FTP(1), .PPOP(1), .BRG(2), .ACOL(1)) u_core (
         .clk, .rst_n, .cd(cdp[D - 4]), .ctl, .act(act_c), .t2(t2_c), .b2, .b2_vld, .f_vld, .f_src, .f_sh, .p_ld,
         .pf(pf_c), .s_rd, .f_vld_o, .f_y, .f_b, .w_vld, .w_sh, .w_ld, .pw(pw_c), .w_r, .w_vld_o, .w_y, .w_b);
 
@@ -1274,17 +1287,18 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     // registers; same macro-write cycle, same values).  f_vld_o / w_vld_o equal fo.v / wo.v (else err), so WBQ gates
     // with the registered tags only.  The slice flags stay at the request cycle (wq_* below).
     stp_t              fob, wob;
+`ifdef QBT_MUT_WBQ
+    localparam int FOBI = D + 7;                                         // mutant: tags not delayed with the data
+`else
+    localparam int FOBI = D + 8;                                         // WBQ: fob = fdl[FOBI]
+`endif
     logic              fvw, wvw;
     logic [NLF*17-1:0] fyw;
     logic [NLW*19-1:0] wyw;
     if (WBQ) begin : g_wbq
         logic [NLF*17-1:0] fyq;  logic [NLW*19-1:0] wyq;
         always_ff @(posedge clk) begin fyq <= f_y; wyq <= w_y; end
-`ifdef QBT_MUT_WBQ
-        assign fob = fdl[D + 7];                                         // mutant: tags not delayed with the data
-`else
-        assign fob = fdl[D + 8];
-`endif
+        assign fob = fdl[FOBI];
         assign wob = wdl[D + 9];
         assign fvw = fob.v;  assign wvw = wob.v;  assign fyw = fyq;  assign wyw = wyq;
     end else begin : g_nwbq
@@ -1793,18 +1807,29 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                     end
                 end
         end
-        always_ff @(posedge clk) begin
-            if (hjob) begin
-                for (int c = 0; c < 8; c++) for (int pl = 0; pl < 8; pl++) begin : l_pl
-                    for (int q = 0; q < 4; q++) for (int i = 0; i < 8; i++)
-                        ha[c][pl][32 * fob.k[1:0] + 8 * q + i] <= fyw[17 * (64 * q + 8 * c + i) + pl];
-                    if (!fob.k[1]) for (int qq = 0; qq < 2; qq++) for (int i = 0; i < 8; i++)
-                        if (fob.ct[0]) hdo[c][pl][8 * (2 * fob.k[0] + qq) + i] <= fyw[17 * (64 * (2 * qq) + 8 * c + i) + pl];
-                        else           hde[c][pl][8 * (2 * fob.k[0] + qq) + i] <= fyw[17 * (64 * (2 * qq) + 8 * c + i) + pl];
-                    if (fob.k[1:0] == 2'd0 && !fob.ct[0]) hds[c][pl] <= hde[c][pl];
-                    if (fob.k[1:0] == 2'd0) hs0[c][pl] <= ha[c][pl][31:0];
-                end
+        // FPGA Fmax: the HQ buffer write controls {hjob, fob.k[1:0], fob.ct[0]} as a register tree (qb_rtree, HTS
+        // stages from fdl[FOBI - HTS], async reset as fdl): leaf 8 c + pl = fdl[FOBI] for buffer (c, pl) only
+        localparam int HTS = 2;
+        logic [64*4-1:0] hcl;
+        stp_t            fhe;
+        assign fhe = fdl[FOBI - HTS];
+        qb_rtree #(.W(4), .N(64), .S(HTS), .RST(1)) u_hc (.clk, .rst_n, .d({fhe.v && fhe.hm, fhe.k[1:0], fhe.ct[0]}), .q(hcl));
+        for (genvar c = 0; c < 8; c++) begin : g_hc
+            for (genvar pl = 0; pl < 8; pl++) begin : g_hpl
+                wire [3:0] hl = hcl[4 * (8 * c + pl) +: 4];               // {hjob, k[1:0], ct[0]}
+                always_ff @(posedge clk)
+                    if (hl[3]) begin
+                        for (int q = 0; q < 4; q++) for (int i = 0; i < 8; i++)
+                            ha[c][pl][32 * hl[2:1] + 8 * q + i] <= fyw[17 * (64 * q + 8 * c + i) + pl];
+                        if (!hl[2]) for (int qq = 0; qq < 2; qq++) for (int i = 0; i < 8; i++)
+                            if (hl[0]) hdo[c][pl][8 * (2 * hl[1] + qq) + i] <= fyw[17 * (64 * (2 * qq) + 8 * c + i) + pl];
+                            else       hde[c][pl][8 * (2 * hl[1] + qq) + i] <= fyw[17 * (64 * (2 * qq) + 8 * c + i) + pl];
+                        if (hl[2:1] == 2'd0 && !hl[0]) hds[c][pl] <= hde[c][pl];
+                        if (hl[2:1] == 2'd0) hs0[c][pl] <= ha[c][pl][31:0];
+                    end
             end
+        end
+        always_ff @(posedge clk) begin
             if (zjob)
                 for (int c = 0; c < 8; c++) for (int pl = 0; pl < 8; pl++) for (int q = 0; q < 4; q++)
                     zb[c][pl][8 * q + 7 - wob.k[2:0]] <= wyw[19 * (8 * q + c) + pl];

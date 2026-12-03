@@ -3,6 +3,7 @@
 // qb_seq sized to the network program (616 tiles, 286 load-permission entries; R3b default 1024 / 1024).
 // Paths relative to this file.  Top: qb_chip.
 +define+QB_TECH+QB_SEQ_NT=640+QB_SEQ_NLT=320+QB_SEQ_DSCM=1
+../../hw/rtl/qb_rtree.sv
 ../../hw/rtl/qb_lane_f.sv
 ../../hw/rtl/qb_dec.sv
 ../../hw/rtl/qb_core.sv

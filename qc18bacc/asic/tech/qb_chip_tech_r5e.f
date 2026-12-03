@@ -4,6 +4,7 @@
 // use 156 / 24 / 106), S read rotation as a log rotator (QB_TOP_SROT), head FC tree in two stages (QB_HEAD_HP).
 // Paths relative to this file.  Top: qb_chip.
 +define+QB_TECH+QB_SEQ_NT=640+QB_SEQ_NLT=320+QB_SEQ_DSCM=1+QB_SEQ_RT=1+QB_SEQ_LSW=10+QB_PRM_NFF=160+QB_PRM_NFW=32+QB_PRM_NFT=112+QB_TOP_SROT=1+QB_HEAD_HP=1+QB_TOP_WBR=1+QB_HEAD_FW=128
+../../hw/rtl/qb_rtree.sv
 ../../hw/rtl/qb_lane_f.sv
 ../../hw/rtl/qb_dec.sv
 ../../hw/rtl/qb_core.sv

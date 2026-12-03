@@ -585,7 +585,28 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
 `endif
 `endif
 `endif
-    assign pf = stg_f[ruse[0][0]];
+    // FPGA Fmax: the fused staging select ruse[0][0] as a register tree (qb_rtree, one stage = ruse's own register,
+    // loaded with its next-state value, async reset as ruse): copy j selects only pf[PFS j +: PFS] (constant slices)
+    localparam int NPC = 24, PFS = RW * 4 / NPC;       // 24 x 216 b (a third of a column slot of COL)
+    initial if (PFS * NPC != RW * 4) $fatal(1, "qb_prm: NPC must divide the fused set width");
+    logic       ret0;                                  // consumer 0 retires its set this cycle (ruse[0] + 1)
+    logic [NPC-1:0] rsl;
+    always_comb begin : b_ret0
+        logic [24:0] w;
+`ifdef QB_PRM_NUR
+        w = {nuR[0], 17'd0};
+`else
+        w = fsel(0, flf[ruse[0]], flw[ruse[0]], flt[ruse[0]]);
+`endif
+        ret0 = u_use[0] && uu[0] + 8'd1 == w[24:17];
+    end
+    qb_rtree #(.W(1), .N(NPC), .S(1), .RST(1)) u_rus (.clk, .rst_n, .d(!go && (ruse[0][0] ^ ret0)), .q(rsl));
+`ifndef SYNTHESIS
+    always_ff @(posedge clk) if (rst_n && rsl != {NPC{ruse[0][0]}}) $error("qb_prm: ruse copies differ");
+`endif
+    for (genvar j = 0; j < NPC; j++) begin : g_pf
+        assign pf[PFS * j +: PFS] = rsl[j] ? stg_f[1][PFS * j +: PFS] : stg_f[0][PFS * j +: PFS];
+    end
     if (COL) begin : g_col
         for (genvar c = 0; c < 8; c++) begin : g_c
             assign pw[632 * c +: 632] = stg_w[CS * c +: 632];
