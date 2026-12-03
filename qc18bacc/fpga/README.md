@@ -42,9 +42,16 @@ run.sh sim    <dir> <prog> <img>...   # <dir>/synth.dcp -> qb_chip_funcsim.v (wr
   netlist's `qb_chip`) over the inference window of image 1, [go of image 1, go of image 2), by the bench's
   `QBT_VSAIF` hook; the `QB_CHIP_VSAIF` line of `sim.log` gives the cycle window.  Only a PASS run leaves it, with
   `<file>.ok` (the PASS line, md5 of `synth.dcp` and of the SAIF); `run.sh power` refuses a SAIF without a matching
-  `.ok` (same SAIF, `synth.dcp` next to its dcp) and reads it through `saif_prep`, which fails on a `(null)` name: Vivado names an unnamed scope with declarations `(null)` in the netlist,
+  `.ok` (same SAIF, `synth.dcp` next to its dcp), and a dcp other than a fully routed `route.dcp` of `impl` from that
+  `synth.dcp` (`route.dcp.src`: md5 of both; `synth` deletes a stale `place.dcp` / `route.dcp`), and reads it through `saif_prep`, which fails on a `(null)` name: Vivado names an unnamed scope with declarations `(null)` in the netlist,
   so the shared RTL labels every such block (generate and procedural `begin : <label>`).
 
-Status (2026-12-02, xcvu9p, s0 images, val 60 first): netlist `sim` (VCS) PASS on 3 / 3 images, 100 / 100 logits each,
-ends +3780 / +3748 / +3788 = `rtlsim` (commits d0ffab8 / 9ef4b2d); `impl` at 15 ns PASS on d0ffab8 (WNS +0.169, WHS
-+0.010; 0 unrouted, 0 routing errors, 0 DRC errors); SAIF power of the current commit pending.
+Status (2026-12-03, commit 7afc591, xcvu9p-flga2104-2-e, one from-scratch run; s0 images, val 60 first):
+* `impl` at 15 ns (66.7 MHz) PASS: WNS +0.138, WHS +0.010; 0 unrouted (+ the OOC clock net), 0 routing errors, 0 DRC
+  errors, 0 latches; check_timing: 0 unconstrained endpoints (168 inputs with a max-only port budget, by design).
+* `sim` (VCS netlist of that `synth.dcp`) PASS on 3 / 3 images: 100 / 100 logits each, idx_err 0, extra 0; ends
+  +3780 / +3748 / +3788 = `rtlsim`.
+* `power` on that `route.dcp`, 15 ns: vectorless 10.659 W (dynamic 8.064, static 2.595; Medium); SAIF of image val 0
+  (cycles 3780..7528) **8.363 W** (dynamic 5.806, static 2.558), confidence **High**, design nets matched 95 %
+  (1101389 / 1160181): the unmatched design nets are internal nets of LUTRAM macros (58768 of 58792: SPO / DPO of
+  RAMnnX1S / RAMnnX1D, one primitive in the functional netlist), annotated by Vivado propagation.

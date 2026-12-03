@@ -2,7 +2,7 @@
 #   QB_FPGA_STEP   synth: sources (srcs.tcl: QB_DEFS, QB_SRCS) -> synth.dcp + rpt/synth_*
 #                  impl:  synth.dcp -> opt / place / phys_opt / route / phys_opt -> route.dcp + rpt/route_*
 #                  netlist: synth.dcp -> qb_chip_funcsim.v (functional simulation netlist, UNISIM primitives)
-#                  power: QB_FPGA_DCP (route.dcp) -> report_power vectorless, rpt/power_vectorless.rpt; with QB_FPGA_SAIF
+#                  power: QB_FPGA_DCP (route.dcp, must be fully routed) -> report_power vectorless, rpt/power_vectorless.rpt; with QB_FPGA_SAIF
 #                         (saif_prep of run.sh) read_saif -strip_path QB_FPGA_SAIF_STRIP -> rpt/power_saif*
 #   QB_FPGA_PART   part (synth);  QB_FPGA_PERIOD  clock period, ns;  QB_FPGA_IO  port path budget / period;  QB_FPGA_XDC  clk.xdc
 #   QB_FPGA_JOBS   threads
@@ -32,6 +32,19 @@ proc qb_reports {tag} {
     report_timing_summary -max_paths 20 -file rpt/${tag}_timing.rpt
     check_timing -verbose -file rpt/${tag}_check_timing.rpt
     report_clocks -file rpt/${tag}_clocks.rpt
+}
+# qb_route: {unrouted ooc errors} of the loaded design (report_route_status).  unrouted = routable - fully routed + nets
+# with gaps.  Out of context, the clock net clk is routed from the HD.CLK_SRC buffer site with placeholder gaps (route
+# status PARTIAL): counted apart (ooc 1), by design, when so
+proc qb_route {} {
+    set rs [report_route_status -return_string]
+    foreach {k re} {nrt {routable nets[^:]*:\s*(\d+)} nfr {fully routed nets[^:]*:\s*(\d+)}
+                    ngap {explicit gaps[^:]*:\s*(\d+)} nerr {nets with routing errors[^:]*:\s*(\d+)}} {
+        set $k [qb_re $re $rs "$k: $re"]
+    }
+    set ck [get_nets -of [get_ports clk]]
+    set ooc [expr {[get_property HD.CLK_SRC [get_ports clk]] ne "" && [get_property ROUTE_STATUS $ck] eq "PARTIAL"}]
+    return [list [expr {$nrt - $nfr + $ngap - $ooc}] $ooc $nerr]
 }
 # report_power -> rpt/power_<mode>.rpt, the summary line and one line per confidence item below High (with its reason);
 # nets matched: SAIF mode only (vectorless: -)
@@ -81,16 +94,8 @@ switch $step {
         report_route_status -file rpt/route_status.rpt
         report_drc -file rpt/route_drc.rpt
         report_methodology -file rpt/route_methodology.rpt
-        # unrouted = routable - fully routed + nets with gaps.  Out of context, the clock net clk is routed from the
-        # HD.CLK_SRC buffer site with placeholder gaps (route status PARTIAL): counted apart, by design, when so
-        set rs [report_route_status -return_string]
-        foreach {k re} {nrt {routable nets[^:]*:\s*(\d+)} nfr {fully routed nets[^:]*:\s*(\d+)}
-                        ngap {explicit gaps[^:]*:\s*(\d+)} nerr {nets with routing errors[^:]*:\s*(\d+)}} {
-            set $k [qb_re $re $rs "$k: $re"]
-        }
-        set ck [get_nets -of [get_ports clk]]
-        set ooc [expr {[get_property HD.CLK_SRC [get_ports clk]] ne "" && [get_property ROUTE_STATUS $ck] eq "PARTIAL"}]
-        puts "QB_FPGA_UNROUTED [expr {$nrt - $nfr + $ngap - $ooc}][expr {$ooc ? " (+1 OOC clock net clk by design)" : ""}]"
+        lassign [qb_route] nun ooc nerr
+        puts "QB_FPGA_UNROUTED $nun[expr {$ooc ? " (+1 OOC clock net clk by design)" : ""}]"
         puts "QB_FPGA_ROUTE_ERRS $nerr"
         puts "QB_FPGA_DRC_ERRS [llength [get_drc_violations -quiet -filter {SEVERITY == Error}]]"
         qb_checks route
@@ -103,6 +108,8 @@ switch $step {
         open_checkpoint $::env(QB_FPGA_DCP)
         set p [get_property PERIOD [get_clocks clk]]
         if {abs($p - $::env(QB_FPGA_PERIOD)) > 1e-6} { error "QB_FPGA_PERIOD $::env(QB_FPGA_PERIOD) != clk period $p of the dcp" }
+        lassign [qb_route] nun ooc nerr
+        if {$nun != 0 || $nerr != 0} { error "QB_FPGA: $::env(QB_FPGA_DCP) not fully routed: $nun unrouted, $nerr nets with routing errors" }
         qb_power vectorless
         if {$::env(QB_FPGA_SAIF) ne ""} {
             read_saif -strip_path $::env(QB_FPGA_SAIF_STRIP) -out_file rpt/power_saif_unmatched.txt $::env(QB_FPGA_SAIF)
