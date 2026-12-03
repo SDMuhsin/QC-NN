@@ -3,8 +3,9 @@
 // Host model: loads the program, FC rows, head config and image 0, gives h_go; loads image i + 1 into IMG as soon as
 // st_img_free rises during image i (one 512-b line per cycle), gives h_go for image i + 1 in the first cycle st_idle is
 // seen.  Checks:
-//   * logits (int32, all classes) vs logits.txt (IntBin2 integer logits); writes <dir>/logits_rtl<+tag>.txt for the
-//     torch.equal check (export_top3.py --check);
+//   * logits (int32, all classes) vs logits.txt (IntBin2 integer logits), 4-state (an X / Z logit is an error, written
+//     as x); every class index 0..ncls-1 exactly once per image (idx_err: out of range, unknown or repeated), no logit
+//     after the last image (extra); writes <dir>/logits_rtl<+tag>.txt for the torch.equal check (export_top3.py --check);
 //   * every array tile end of every image cycle-exact vs that image's static-order model (sched.txt X);
 //   * no IMG read while the host may write IMG; err never set.
 // Reports per image: go cycle, interval to the next go, image cycles (RTL end, model M), head latency.
@@ -50,7 +51,9 @@ module tb_qb_chip;
     int fp, rc, n, N, cnt, cyc;
     logic [5188:0] w;
     logic [511:0] img [MAXI][128];
-    int xlg [MAXI][100], rlg [MAXI][100], nlg [MAXI], lg_last [MAXI], ncls;
+    int xlg [MAXI][100], nlg [MAXI], lg_last [MAXI], ncls, idx_err [MAXI], lg_xtra;
+    integer rlg [MAXI][100];                                             // 4-state: an X logit is written as x
+    bit lg_seen [MAXI][100];
     int go_c [MAXI], end_c [MAXI], end_now [MAXI], M [MAXI], M0 [MAXI];
     int X_pi [MAXI][1024], X_tp [MAXI][1024], X_ct [MAXI][1024], X_ce [MAXI][1024], nX [MAXI];
     int ce_rtl [NP][64][8], cyc_err [MAXI], lg_err [MAXI], img_rd_err, cur, ld_img, ld_line, lo_img, timeout;
@@ -154,8 +157,8 @@ module tb_qb_chip;
                 else rc = $fscanf(fp, "%d %d\n", M[i], M0[i]);
             end
             $fclose(fp);
-            nlg[i] = 0; lg_err[i] = 0; cyc_err[i] = 0; lg_last[i] = -1; pq0_c[i] = -1; fcd_c[i] = -1; end_c[i] = -1; go_c[i] = -1; free_c[i] = -1;
-            for (int j = 0; j < 100; j++) rlg[i][j] = 'x;
+            nlg[i] = 0; lg_err[i] = 0; idx_err[i] = 0; cyc_err[i] = 0; lg_last[i] = -1; pq0_c[i] = -1; fcd_c[i] = -1; end_c[i] = -1; go_c[i] = -1; free_c[i] = -1;
+            for (int j = 0; j < 100; j++) begin rlg[i][j] = 'x; lg_seen[i][j] = 0; end
         end
         tick(); tick(); rst_n = 1; tick();
         // ---- program load (once)
@@ -173,7 +176,7 @@ module tb_qb_chip;
 `endif
         // ---- stream
         nfcd = 0;
-        cur = 0; ld_img = 1; ld_line = 0; lo_img = 0; img_rd_err = 0; timeout = 0;
+        cur = 0; ld_img = 1; ld_line = 0; lo_img = 0; img_rd_err = 0; timeout = 0; lg_xtra = 0;
         for (cyc = 0; ; cyc++) begin
             #1;
 `ifdef QBT_WBSTAT
@@ -243,15 +246,22 @@ module tb_qb_chip;
             if (cur > 0 && pq0_c[cur - 1] < 0 && free_c[cur - 1] >= 0 && dut.u_head.pq_wr) pq0_c[cur - 1] = cyc;   // after its stem: not the previous pool tail
             if (dut.u_head.f_done && nfcd < N) begin fcd_c[nfcd] = cyc; nfcd++; end
 `endif
-            // logits
+            // logits: each class index once and in range, the value 4-state equal (X / Z = error)
             if (lo_vld === 1'b1) begin
-                if (lo_img >= N) $display("MISMATCH extra logit at cycle %0d", cyc);
+                if (lo_img >= N) begin lg_xtra++; $display("MISMATCH extra logit at cycle %0d", cyc); end
                 else begin
-                    rlg[lo_img][lo_idx] = $signed(lo_val);
-                    if ($signed(lo_val) != xlg[lo_img][lo_idx]) begin
-                        lg_err[lo_img]++;
-                        if (lg_err[lo_img] <= 3) $display("MISMATCH img %0d class %0d logit %0d exp %0d", lo_img, lo_idx,
-                                                          $signed(lo_val), xlg[lo_img][lo_idx]);
+                    if ($isunknown(lo_idx) || int'(lo_idx) >= ncls || lg_seen[lo_img][lo_idx]) begin
+                        idx_err[lo_img]++;
+                        if (idx_err[lo_img] <= 3) $display("MISMATCH img %0d class index %0d %0s at cycle %0d", lo_img, lo_idx,
+                                                           ($isunknown(lo_idx) || int'(lo_idx) >= ncls) ? "out of range" : "repeated", cyc);
+                    end else begin
+                        lg_seen[lo_img][lo_idx] = 1;
+                        rlg[lo_img][lo_idx] = $signed(lo_val);
+                        if ($isunknown(lo_val) || $signed(lo_val) != xlg[lo_img][lo_idx]) begin
+                            lg_err[lo_img]++;
+                            if (lg_err[lo_img] <= 3) $display("MISMATCH img %0d class %0d logit %0d exp %0d", lo_img, lo_idx,
+                                                              $signed(lo_val), xlg[lo_img][lo_idx]);
+                        end
                     end
                     nlg[lo_img]++;
                     if (nlg[lo_img] == ncls) begin lg_last[lo_img] = cyc; lo_img++; end
@@ -264,7 +274,7 @@ module tb_qb_chip;
         // ---- report
         begin
             int tot, pass_all;
-            pass_all = (timeout == 0 && err == 0 && img_rd_err == 0);
+            pass_all = (timeout == 0 && err === 1'b0 && img_rd_err == 0 && lg_xtra == 0);
             for (int i = 0; i < N; i++) begin
                 int ok;
                 fp = $fopen({dir[i], "/logits_rtl", otag, ".txt"}, "w");
@@ -273,11 +283,11 @@ module tb_qb_chip;
 `ifdef QBT_GLS
                 cyc_err[i] = 0;                                  // GLS: no internal taps (tile ends not checked)
 `endif
-                ok = (lg_err[i] == 0 && nlg[i] == ncls && cyc_err[i] == 0);
+                ok = (lg_err[i] == 0 && idx_err[i] == 0 && nlg[i] == ncls && cyc_err[i] == 0);
                 pass_all &= ok;
-                $display("QB_CHIP img %0d %s go %0d img_free +%0d end +%0d (rtl_end %0d model %0d delta %0d) interval %0s logits %0d/%0d err %0d tiles %0d cycle_mismatch %0d last_logit +%0d (after end +%0d) %s",
+                $display("QB_CHIP img %0d %s go %0d img_free +%0d end +%0d (rtl_end %0d model %0d delta %0d) interval %0s logits %0d/%0d err %0d idx_err %0d tiles %0d cycle_mismatch %0d last_logit +%0d (after end +%0d) %s",
                          i, dir[i], go_c[i], free_c[i] - go_c[i], end_c[i] - go_c[i], end_now[i] + 1, M[i], end_now[i] + 1 - M[i],
-                         (i + 1 < N) ? $sformatf("%0d", go_c[i + 1] - go_c[i]) : "-", nlg[i], ncls, lg_err[i], nX[i], cyc_err[i],
+                         (i + 1 < N) ? $sformatf("%0d", go_c[i + 1] - go_c[i]) : "-", nlg[i], ncls, lg_err[i], idx_err[i], nX[i], cyc_err[i],
                          lg_last[i] - go_c[i], lg_last[i] - end_c[i], ok ? "PASS" : "FAIL");
             end
 `ifdef QB_HPW
@@ -303,11 +313,11 @@ module tb_qb_chip;
             end
 `endif
 `ifndef QBT_GLS
-            $display("QB_CHIP_TB images %0d err %0d img_read_err %0d timeout %0d head_err %0d %s", N, err, img_rd_err, timeout,
-                     dut.h_err, pass_all ? "PASS" : "FAIL");
+            $display("QB_CHIP_TB images %0d err %0d img_read_err %0d timeout %0d extra_logits %0d head_err %0d %s", N, err, img_rd_err,
+                     timeout, lg_xtra, dut.h_err, pass_all ? "PASS" : "FAIL");
 `else
-            $display("QB_CHIP_TB GLS images %0d err %0d timeout %0d (logits, intervals; no internal taps) %s", N, err, timeout,
-                     pass_all ? "PASS" : "FAIL");
+            $display("QB_CHIP_TB GLS images %0d err %0d timeout %0d extra_logits %0d (logits, intervals; no internal taps) %s", N, err,
+                     timeout, lg_xtra, pass_all ? "PASS" : "FAIL");
 `endif
         end
         $finish;

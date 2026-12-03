@@ -40,13 +40,11 @@ run.sh sim    <dir> <prog> <img>...   # <dir>/synth.dcp -> qb_chip_funcsim.v (wr
   (with 1 ns the GSR would swallow the first writes).
 * `QB_FPGA_SAIF=<file>` (vcs, at least 3 images): SAIF of the DUT instance `tb_qb_chip.dut` (instance names of the
   netlist's `qb_chip`) over the inference window of image 1, [go of image 1, go of image 2), by the bench's
-  `QBT_VSAIF` hook; the `QB_CHIP_VSAIF` line of `sim.log` gives the cycle window.  `run.sh power` reads it through
-  `saif_prep`, which fails on a `(null)` name: Vivado names an unnamed scope with declarations `(null)` in the netlist,
+  `QBT_VSAIF` hook; the `QB_CHIP_VSAIF` line of `sim.log` gives the cycle window.  Only a PASS run leaves it, with
+  `<file>.ok` (the PASS line, md5 of `synth.dcp` and of the SAIF); `run.sh power` refuses a SAIF without a matching
+  `.ok` (same SAIF, `synth.dcp` next to its dcp) and reads it through `saif_prep`, which fails on a `(null)` name: Vivado names an unnamed scope with declarations `(null)` in the netlist,
   so the shared RTL labels every such block (generate and procedural `begin : <label>`).
 
-Status (2026-12-02, xcvu9p f0 `synth.dcp`, image s0 val 60): `rtlsim` PASS (logits 100 / 100 equal `logits.txt`, 600 /
-600 tiles cycle-exact; in the gate-level mode QBT_GLS too: end +3780, PASS).  `sim` (VCS S-2021.09-SP1-1; compile
-4 min, run 4 min per image, 1.2 GB): FAIL, logits 0 / 100 equal and the same for images val 60 and val 0, `err` set,
-end +4108 (RTL +3780); the first error input is qb_prm's `err` (cycle 72 after go).  Not the use of `nuR` before its
-declaration in `hw/rtl/qb_seq.sv` (Synth 8-6901): a re-synthesis with the declaration moved up fails identically.
-xsim: xelab 2024.2 ends with SIGSEGV on this netlist (364 MB, about 1M primitives) before it links the snapshot.
+Status (2026-12-02, xcvu9p, s0 images, val 60 first): netlist `sim` (VCS) PASS on 3 / 3 images, 100 / 100 logits each,
+ends +3780 / +3748 / +3788 = `rtlsim` (commits d0ffab8 / 9ef4b2d); `impl` at 15 ns PASS on d0ffab8 (WNS +0.169, WHS
++0.010; 0 unrouted, 0 routing errors, 0 DRC errors); SAIF power of the current commit pending.

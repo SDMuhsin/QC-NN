@@ -11,12 +11,20 @@ set step $::env(QB_FPGA_STEP)
 set_param general.maxThreads $::env(QB_FPGA_JOBS)
 file mkdir rpt
 
-# summary lines of the checks the track requires (grep QB_FPGA_ in the log)
+# summary lines of the checks the track requires (grep QB_FPGA_ in the log); every value parsed from a report or
+# queried must be found (qb_re / no timing path: error, never a default)
+proc qb_re {re s what} {
+    if {![regexp $re $s -> v]} { error "QB_FPGA: no '$what' in the report" }
+    return $v
+}
 proc qb_checks {tag} {
     puts "QB_FPGA_LATCH $tag [llength [get_cells -quiet -hier -filter {PRIMITIVE_SUBGROUP == latch}]]"
     puts "QB_FPGA_BBOX $tag [llength [get_cells -quiet -hier -filter {IS_BLACKBOX}]]"
-    puts "QB_FPGA_WNS $tag [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]"
-    puts "QB_FPGA_WHS $tag [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -hold]]"
+    foreach {k d} {WNS setup WHS hold} {
+        set v [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -$d]]
+        if {![string is double -strict $v]} { error "QB_FPGA: no $d timing path (slack '$v')" }
+        puts "QB_FPGA_$k $tag $v"
+    }
 }
 proc qb_reports {tag} {
     report_utilization -file rpt/${tag}_util.rpt
@@ -25,14 +33,15 @@ proc qb_reports {tag} {
     check_timing -verbose -file rpt/${tag}_check_timing.rpt
     report_clocks -file rpt/${tag}_clocks.rpt
 }
-# report_power -> rpt/power_<mode>.rpt, the summary line and one line per confidence item below High (with its reason)
+# report_power -> rpt/power_<mode>.rpt, the summary line and one line per confidence item below High (with its reason);
+# nets matched: SAIF mode only (vectorless: -)
 proc qb_power {mode} {
     set r [report_power -return_string]
     set f [open rpt/power_${mode}.rpt w]; puts -nonewline $f $r; close $f
     foreach {k re} {tot {Total On-Chip Power \(W\)\s*\|\s*(\S+)} dyn {\| Dynamic \(W\)\s*\|\s*(\S+)}
                     sta {Device Static \(W\)\s*\|\s*(\S+)} conf {\| Confidence Level\s*\|\s*(\S+)}
                     mat {Design Nets Matched\s*\|[^(|]*\((\d+/\d+)\)}} {
-        set $k -; regexp $re $r -> $k
+        if {$k eq "mat" && $mode ne "saif"} { set $k - } else { set $k [qb_re $re $r "$k: $re"] }
     }
     puts "QB_FPGA_POWER mode=$mode total=$tot dynamic=$dyn static=$sta confidence=$conf matched=$mat"
     foreach {- item lvl why} [regexp -all -inline -line {^\|\s*(\w[^|]*?)\s*\|\s*(Low|Medium)\s*\|\s*([^|\s][^|]*?)\s*\|} $r] {
@@ -77,7 +86,7 @@ switch $step {
         set rs [report_route_status -return_string]
         foreach {k re} {nrt {routable nets[^:]*:\s*(\d+)} nfr {fully routed nets[^:]*:\s*(\d+)}
                         ngap {explicit gaps[^:]*:\s*(\d+)} nerr {nets with routing errors[^:]*:\s*(\d+)}} {
-            set $k 0; regexp $re $rs -> $k
+            set $k [qb_re $re $rs "$k: $re"]
         }
         set ck [get_nets -of [get_ports clk]]
         set ooc [expr {[get_property HD.CLK_SRC [get_ports clk]] ne "" && [get_property ROUTE_STATUS $ck] eq "PARTIAL"}]
