@@ -71,7 +71,9 @@ switch $step {
         source srcs.tcl
         read_verilog -sv $QB_SRCS
         read_xdc -unmanaged $::env(QB_FPGA_XDC)
-        synth_design -top qb_chip -part $::env(QB_FPGA_PART) -mode out_of_context -verilog_define $QB_DEFS
+        # keep the RTL's per-PE / per-group register copies (merged otherwise into one driver of up to 34K loads)
+        synth_design -top qb_chip -part $::env(QB_FPGA_PART) -mode out_of_context -verilog_define $QB_DEFS \
+            -keep_equivalent_registers
         write_checkpoint -force synth.dcp
         qb_reports synth
         report_high_fanout_nets -max_nets 30 -file rpt/synth_fanout.rpt

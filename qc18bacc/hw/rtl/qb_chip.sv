@@ -16,6 +16,15 @@
 //   lo_vld / lo_idx / lo_val: logits stream, one int32 class logit per valid (IntBin2 logit = lo_val x fscale[idx],
 //            host side); the head of image i delivers during image i + 1.
 //   err: sticky (qb_top checks, head conflicts, host contract: h_go while busy, IMG write while not free).
+// Port registers (FPGA Fmax): rst_n enters through a reset synchroniser of RSYNC = 2 flops (asserts asynchronously,
+// de-asserts on the 2nd clock edge after rst_n rises; the internal reset rst_s keeps the RTL's mixed async / sync use),
+// so the first host write may be given in the RSYNC-th cycle after rst_n rises (hw/tb/tb_qb_chip.sv PORT_RST).  h_go
+// is registered once (go_q): the engine starts 1 cycle after h_go (image end, head latency and logits 1 cycle later
+// than h_go-relative before; tile ends relative to now unchanged).  st_idle / st_img_free fall in the cycle after h_go
+// as before (masked by go_q); the host-contract checks of h_go are evaluated one cycle later on registered copies
+// (h_go while !st_idle, which now includes h_go in the cycle after h_go; h_go within HL cycles of a host write).
+// Outputs are registers (lo_*, err, now) or one gate level of registers (st_idle, st_img_free, st_head_busy): kept.
+// h_we stays the clock enable of the narrow-port write register (about 170 loads).
 // R4b: define QB_HEAD_HP (default 0) selects qb_head's two-stage FC tree (same cycles).
 `ifndef QB_HEAD_HP
 `define QB_HEAD_HP 0
@@ -39,7 +48,7 @@
 // + h_lane[4:0], one macro word per write: h_sel 0 weight row h_addr, lane 0..15 (144 b each; 16 writes per row),
 // h_sel 1 params bank row, lane 0..8 (144 b; 9 writes), h_sel 2 IMG line, lane 0..3 (128 b; 4 writes), every other
 // select one write as before (<= 128 b, lane 0).  W >= 144, QB_HEAD_FW = 128.  The write inputs pass one IO register
-// stage here (h_go does not: h_go / st_* / image timing are unchanged); weights / IMG / params then go through
+// stage here (h_go its own port register, above); weights / IMG / params then go through
 // registered per-group stages in qb_top / qb_prm (qb_top header).  A write lands at most HL = 10 cycles after it is
 // given; h_go within HL cycles of a host write sets err.  The IMG contract (write only while st_img_free) is unchanged;
 // an IMG write landing in a stem IMG read cycle sets err (qb_top).
@@ -65,6 +74,16 @@ module qb_chip #(parameter int DIST = 1, parameter int AP = 1, parameter int HPW
     output logic          err,
     output logic [15:0]   now
 );
+    // ---------------------------------------------------------------- reset synchroniser, h_go register
+    localparam int RSYNC = 2;
+    logic [RSYNC-1:0] rs;
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) rs <= '0; else rs <= {rs[RSYNC-2:0], 1'b1};
+    wire  rst_s = rs[RSYNC-1];
+    logic go_q, nidle_q;                                                 // h_go; !st_idle of the h_go cycle
+    always_ff @(posedge clk or negedge rst_s)
+        if (!rst_s) begin go_q <= 1'b0; nidle_q <= 1'b0; end else begin go_q <= h_go; nidle_q <= !st_idle; end
+
     // ---------------------------------------------------------------- host port (R6a: narrow port IO register)
     logic          i_we, hp_err;
     logic [4:0]    i_sel;
@@ -80,16 +99,17 @@ module qb_chip #(parameter int DIST = 1, parameter int AP = 1, parameter int HPW
 `else
         wire [4:0] lane = 5'd0;
 `endif
-        always_ff @(posedge clk or negedge rst_n)
-            if (!rst_n) begin i_we <= 1'b0; hcnt <= 4'(HL); end
+        always_ff @(posedge clk or negedge rst_s)
+            if (!rst_s) begin i_we <= 1'b0; hcnt <= 4'(HL); end
             else begin
                 i_we <= h_we;
                 hcnt <= h_we ? 4'd0 : (hcnt == 4'(HL) ? hcnt : hcnt + 4'd1);
             end
         always_ff @(posedge clk) if (h_we) begin i_sel <= h_sel; i_addr <= h_addr; q_d <= h_data; q_l <= lane; end
         assign i_data = 5189'({q_l, q_d});
-        always_ff @(posedge clk or negedge rst_n)
-            if (!rst_n) hp_err <= 1'b0; else hp_err <= hp_err | (h_go && (h_we || hcnt < 4'(HL - 1)));
+        // h_go(t) && (h_we(t) || hcnt(t) < HL - 1), one cycle later: go_q && hcnt < HL
+        always_ff @(posedge clk or negedge rst_s)
+            if (!rst_s) hp_err <= 1'b0; else hp_err <= hp_err | (go_q && hcnt < 4'(HL));
     end
     // ---------------------------------------------------------------- head configuration
     logic [30:0] c_m0;  logic [5:0] c_sh;  logic [4:0] c_last, c_stem;  logic [7:0] c_nfo, c_nst;
@@ -121,7 +141,7 @@ module qb_chip #(parameter int DIST = 1, parameter int AP = 1, parameter int HPW
     localparam bit HS = 1'b1;
 `endif
     qb_top #(.DIST(DIST), .AP(AP), .R3B(1), .HSEL(HS), .HPW(HPW)) u_top (
-        .clk, .rst_n, .go(h_go), .h_we(i_we && !i_sel[4]), .h_sel(i_sel[3:0]), .h_addr(i_addr[9:0]), .h_data(i_data), .now,
+        .clk, .rst_n(rst_s), .go(go_q), .h_we(i_we && !i_sel[4]), .h_sel(i_sel[3:0]), .h_addr(i_addr[9:0]), .h_data(i_data), .now,
         .err(t_err), .wb_fv, .dbg_wv, .dbg_bv, .wb_fpi, .dbg_wpi, .dbg_bpi, .dbg_ftp, .wb_fct, .wb_fk, .wb_fy,
         .dbg_fb, .dbg_wy, .dbg_wb, .dbg_b2, .dbg_av, .ae_ctx, .ae_eot, .dbg_af, .dbg_aneg, .dbg_astem, .dbg_ag3n,
         .dbg_apl, .dbg_act_ct, .dbg_ach, .dbg_atile, .dbg_act, .ae_pic0, .ae_pic1, .dbg_sa(8'd0), .dbg_sq);
@@ -131,9 +151,9 @@ module qb_chip #(parameter int DIST = 1, parameter int AP = 1, parameter int HPW
     logic [7:0] nfo, nst;
     wire        last_fo = wb_fv && wb_fpi == c_last;
     wire        stem_eot = ae_eot && (ae_ctx ? ae_pic1 : ae_pic0) == c_stem;
-    always_ff @(posedge clk or negedge rst_n)
-        if (!rst_n) begin busy <= 1'b0; img_free <= 1'b1; nfo <= '0; nst <= '0; end
-        else if (h_go) begin busy <= 1'b1; img_free <= 1'b0; nfo <= '0; nst <= '0; end
+    always_ff @(posedge clk or negedge rst_s)
+        if (!rst_s) begin busy <= 1'b0; img_free <= 1'b1; nfo <= '0; nst <= '0; end
+        else if (go_q) begin busy <= 1'b1; img_free <= 1'b0; nfo <= '0; nst <= '0; end
         else begin
             if (busy && last_fo) begin
                 if (nfo + 8'd1 == c_nfo) begin busy <= 1'b0; nfo <= '0; end else nfo <= nfo + 8'd1;
@@ -147,8 +167,8 @@ module qb_chip #(parameter int DIST = 1, parameter int AP = 1, parameter int HPW
             img_free <= 1'b1;                                            // mutant: IMG reported free during the stem
 `endif
         end
-    assign st_idle = !busy;
-    assign st_img_free = img_free || !busy;
+    assign st_idle = !busy && !go_q;
+    assign st_img_free = (img_free || !busy) && !go_q;
 
     // ---------------------------------------------------------------- head
     logic h_err, pool_done, fc_busy;
@@ -166,11 +186,11 @@ module qb_chip #(parameter int DIST = 1, parameter int AP = 1, parameter int HPW
         assign fc_a  = i_addr;
     end
     qb_head #(.HP(`QB_HEAD_HP), .FW(FW), .PCOL(`QB_HEAD_PCOL), .IREG(`QB_HEAD_IREG)) u_head (
-        .clk, .rst_n, .fc_we, .h_addr(fc_a), .h_d(i_data[FW-1:0]), .c_m0, .c_sh, .c_last, .c_ncls,
+        .clk, .rst_n(rst_s), .fc_we, .h_addr(fc_a), .h_d(i_data[FW-1:0]), .c_m0, .c_sh, .c_last, .c_ncls,
         .c_nrows, .f_v(wb_fv), .f_pi(wb_fpi), .f_ct(wb_fct), .f_k(wb_fk), .f_y(wb_fy), .lo_vld, .lo_idx, .lo_val,
         .pool_done, .fc_busy, .busy(st_head_busy), .err(h_err));
 
-    always_ff @(posedge clk or negedge rst_n)
-        if (!rst_n) err <= 1'b0;
-        else err <= err | t_err | h_err | hp_err | (h_go && busy) | (h_we && h_sel == 5'd2 && !st_img_free);
+    always_ff @(posedge clk or negedge rst_s)
+        if (!rst_s) err <= 1'b0;
+        else err <= err | t_err | h_err | hp_err | (go_q && nidle_q) | (h_we && h_sel == 5'd2 && !st_img_free);
 endmodule
