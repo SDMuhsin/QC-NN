@@ -11,13 +11,17 @@ set step $::env(QB_FPGA_STEP)
 set_param general.maxThreads $::env(QB_FPGA_JOBS)
 file mkdir rpt
 
-# summary lines of the checks the track requires (grep QB_FPGA_ in the log); every value parsed from a report or
-# queried must be found (qb_re / no timing path: error, never a default)
+# summary lines of the checks the track requires (grep QB_FPGA_ in the log; the route ones gate impl: run.sh impl_gate);
+# every value parsed from a report or queried must be found (qb_re / no timing path: error, never a default)
 proc qb_re {re s what} {
     if {![regexp $re $s -> v]} { error "QB_FPGA: no '$what' in the report" }
     return $v
 }
 proc qb_checks {tag} {
+    set f [open rpt/${tag}_check_timing.rpt]; set ct [read $f]; close $f
+    set l "QB_FPGA_CHECK_TIMING $tag"
+    foreach k {no_clock unconstrained_internal_endpoints} { append l " $k [qb_re "checking $k \\((\\d+)\\)" $ct $k]" }
+    puts $l
     puts "QB_FPGA_LATCH $tag [llength [get_cells -quiet -hier -filter {PRIMITIVE_SUBGROUP == latch}]]"
     puts "QB_FPGA_BBOX $tag [llength [get_cells -quiet -hier -filter {IS_BLACKBOX}]]"
     foreach {k d} {WNS setup WHS hold} {

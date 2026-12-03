@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 # qc18bacc FPGA track, single entry (Vivado non-project flow flow.tcl, out of context, top qb_chip):
-#   qc18bacc/fpga/run.sh synth <dir> <part> [period]   synth_design of qb_chip.f on <part> -> <dir>/synth.dcp, rpt/synth_*
+#   qc18bacc/fpga/run.sh synth <dir> <part> [period]   synth_design of qb_chip.f on <part> -> <dir>/synth.dcp, rpt/synth_*,
+#                                                      synth.dcp.src (md5 of the srcs.tcl read and of synth.dcp)
 #                                                      (a stale place.dcp / route.dcp of <dir> is deleted)
 #   qc18bacc/fpga/run.sh impl  <dir> <period>          opt / place / phys_opt / route / phys_opt of <dir>/synth.dcp -> route.dcp,
-#                                                      rpt/route_*, route.dcp.src (md5 of the synth.dcp read and of route.dcp)
+#                                                      rpt/route_*; QB_FPGA_IMPL_PASS | QB_FPGA_IMPL_FAIL <reasons> (impl_gate);
+#                                                      on PASS only route.dcp.src (md5 of the synth.dcp read and of route.dcp)
 #   qc18bacc/fpga/run.sh power <dir> <dcp> <period> [saif]  report_power of <dcp> (a fully routed route.dcp of impl with
 #                                                      its .src: dcp_ok; clock <period>): vectorless,
 #                                                      + SAIF-annotated with <saif> (of a PASS sim of the synth.dcp next
 #                                                      to <dcp>: <saif>.ok; -> <dir>/power.saif, saif_prep) -> rpt/power_*
 #   qc18bacc/fpga/run.sh srcs  <dir>                   only the resolved defines / sources (<dir>/srcs.tcl)
 #   qc18bacc/fpga/run.sh rtlsim <dir> <prog> <img>...   reference: image-to-logits bench hw/tb/run_tb_chip.sh (Verilator) on
-#                                                      the RTL of qb_chip.f -> <dir>/qb_chip_fpga_rtl, logits_rtl_fpga_rtl.txt
+#                                                      the RTL of qb_chip.f (<dir>/rtlsim/srcs.tcl of the current tree)
+#                                                      -> <dir>/qb_chip_fpga_rtl, logits_rtl_fpga_rtl.txt
 #   qc18bacc/fpga/run.sh sim   <dir> <prog> <img>...   the same bench (gate-level mode QBT_GLS) on the functional simulation
-#                                                      netlist of <dir>/synth.dcp (UNISIM) -> <dir>/<sim>, logits_rtl_fpga_net.txt
+#                                                      netlist of <dir>/synth.dcp (UNISIM; defines of the srcs.tcl synth read)
+#                                                      -> <dir>/<sim>, logits_rtl_fpga_net.txt
 # period in ns (synth default 10); port path budget QB_FPGA_IO x period (default 0.5, clk.xdc).  SAIF: the DUT
 # instance path QB_FPGA_SAIF_STRIP (default tb_qb_chip/dut, the instance of hw/tb/tb_qb_chip.sv).  Vivado:
 # QB_VIVADO_SETTINGS (settings64.sh, sourced when vivado is not on PATH); threads QB_FPGA_JOBS (default 8).  sim:
@@ -56,10 +60,13 @@ srcs() {
 #    DURATION are scaled by <period> / bench period: a unit conversion (the per-cycle activity of a zero-delay run does
 #    not depend on the period; TC / IG are counts, unscaled).  The bench period must be a whole number of TIMESCALE
 #    units, and every net's T0 + T1 + TX + TZ must equal DURATION after scaling (within the rounding of its terms)
+#  - <out> is written to a temporary file next to it and moved into place on a pass; <out> must not be <saif>.  The
+#    SAIF's parentheses must balance (escaped \( \) excluded) and its last one must close the top-level form
 #  - no "(null)" names: Vivado names unnamed scopes so in the netlist and VCS writes them escaped (\(null\)), a syntax
 #    error of read_saif (Power 33-52); the RTL labels every block with declarations, a remaining one fails here
 saif_prep() {
-    local top ts tsu d tc f
+    local top ts tsu d tc f t
+    [ "$(realpath -m "$1")" != "$(realpath -m "$4")" ] || { echo "QB_FPGA_FAIL: saif_prep input and output are the same file $1"; return 1; }
     read -r top ts tsu d tc < <(head -c 65536 "$1" | awk '
         /\(TIMESCALE / { gsub(/[()"]/, ""); ts = $2 " " $3 } /\(DURATION / { gsub(/[()]/, ""); d = $2 }
         /\(INSTANCE / { sub(/.*\(INSTANCE +/, ""); p = p (p == "" ? "" : "/") $1; next }
@@ -72,7 +79,8 @@ saif_prep() {
         if (bu != int(bu)) { printf "QB_FPGA_FAIL: SAIF bench clock period 2 DURATION / TC = 2 x %s / %s, not a whole number of TIMESCALE units %s %s\n", d, tc, ts, u; exit 2 }
         printf "%s %s %.17g\n", bu, bp, p / bp }'); case $? in 0) ;; 2) echo "$f"; return 1 ;;
         *) echo "QB_FPGA_FAIL: SAIF $1 without TIMESCALE / DURATION / DUT clk toggle count"; return 1 ;; esac
-    awk -v bu="${f%% *}" -v bp="$(cut -d' ' -f2 <<< "$f")" -v f="${f##* }" -v ts="$ts $tsu" -v src="$1" -v out="$4" '
+    t=$(mktemp "$(dirname "$4")/.saif_prep.XXXXXX") || return 1
+    awk -v bu="${f%% *}" -v bp="$(cut -d' ' -f2 <<< "$f")" -v f="${f##* }" -v ts="$ts $tsu" -v src="$1" -v out="$t" '
         function sc(s,  r, k, a, v) {                    # s with its (T0|T1|TX|TZ|TB|DURATION n) values scaled by f
             r = ""
             while (match(s, /\((T0|T1|TX|TZ|TB|DURATION) [0-9.]+\)/)) {
@@ -84,17 +92,28 @@ saif_prep() {
         function chk() {                                 # the net before: T0 + T1 + TX + TZ = DURATION (scaled)
             if (nt && (sum - D > (nt + 1) / 2 || D - sum > (nt + 1) / 2)) { if (!bad++) bn = l0 ": " sum " != " D }
             if (nt) nn0++; sum = nt = 0 }
+        function par(s,  i, c, t) {                      # depth dp of the unescaped parentheses; top: the top-level form closed
+            t = top; if (t && s ~ /[^ \t\r]/) { if (!pb) pb = NR ": text after the top-level close" }
+            gsub(/\\[()]/, "", s); gsub(/[^()]/, "", s)
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1); dp += c == "(" ? 1 : -1
+                if (top || dp < 0) { if (!pb) pb = NR ": unbalanced" } else if (dp == 0) top = 1 }
+            if (top && !t && $0 !~ /(^|[^\\])\)[ \t\r]*$/) { if (!pb) pb = NR ": text after the top-level close" }
+        }
         /\(null\\?\)/ { nn++ }
-        { print sc($0) > out }
+        { par($0); print sc($0) > out }
         END { chk()
+              if (pb || !top) { printf "QB_FPGA_FAIL: SAIF %s: parentheses do not balance to one top-level form (%s)\n", src, pb ? "line " pb : "depth " dp " at the end: truncated"; exit 1 }
               if (nn) { printf "QB_FPGA_FAIL: SAIF %s: %d lines with (null)-named entries (unnamed RTL scopes)\n", src, nn; exit 1 }
               if (bad || !nn0) { printf "QB_FPGA_FAIL: SAIF %s: %d of %d nets with scaled T0 + T1 + TX + TZ != DURATION (first: the net at line %s)\n", src, bad, nn0, bn; exit 1 }
-              printf "QB_FPGA_SAIF bench clock period %s x %s = %s ns, time scale %s, %d nets T0 + T1 + TX + TZ = DURATION, 0 (null) names\n", bu, ts, bp, f, nn0 }' "$1" || { rm -f "$4"; return 1; }
+              printf "QB_FPGA_SAIF bench clock period %s x %s = %s ns, time scale %s, %d nets T0 + T1 + TX + TZ = DURATION, 0 (null) names, balanced\n", bu, ts, bp, f, nn0 }' "$1" &&
+        mv -f "$t" "$4" || { rm -f "$t" "$4"; return 1; }
 }
 # vivado_run <dir> <step>: the step's log and primary outputs are deleted first; pass = Vivado exit status 0 and
 # QB_FPGA_DONE <step> in the log of this run
 vivado_run() {
-    local rc o; case $2 in synth) o='synth.dcp place.dcp route.dcp route.dcp.src' ;; impl) o='place.dcp route.dcp route.dcp.src' ;; netlist) o=qb_chip_funcsim.v ;; power) o='rpt/power_*' ;; esac
+    local rc o; case $2 in synth) o='synth.dcp synth.dcp.src place.dcp route.dcp route.dcp.src' ;; impl) o='place.dcp route.dcp route.dcp.src' ;;
+        netlist) o='qb_chip_funcsim.v qb_chip_funcsim.v.src' ;; power) o='rpt/power_*' ;; esac
     vivado_env
     cd "$1" && rm -f "$2.log" ${o:-} || return 1
     QB_FPGA_STEP=$2 QB_FPGA_XDC=$HERE/clk.xdc QB_FPGA_JOBS=${QB_FPGA_JOBS:-8} QB_FPGA_IO=${QB_FPGA_IO:-0.5} \
@@ -109,24 +128,34 @@ vivado_env() { command -v vivado > /dev/null || { set +u; . "${QB_VIVADO_SETTING
 vcs_env() { [ -z "${QB_VCS_HOME:-}" ] || { export VCS_HOME=$QB_VCS_HOME; PATH=$VCS_HOME/bin:$PATH; }; vcs -ID > /dev/null 2>&1 || { echo "QB_FPGA_FAIL: no Synopsys vcs (QB_VCS_HOME)"; return 1; }; }
 defs() { sed -n 's/^set QB_DEFS {\(.*\)}$/\1/p' "$1/srcs.tcl"; }
 # rtlsim <dir> <prog> <img>...: the shared bench script builds the hw/rtl sources itself (its list must be the hw/rtl part
-# of srcs.tcl: checked), the FPGA memories are added as extra Verilator sources, the defines are those of srcs.tcl
+# of srcs.tcl: checked), the FPGA memories are added as extra Verilator sources, the defines are those of srcs.tcl.
+# Its srcs.tcl is <dir>/rtlsim/srcs.tcl of the current tree (<dir>/srcs.tcl belongs to synth.dcp: synth.dcp.src)
 rtlsim() {
-    local d=$1 s x=() nr; shift
-    srcs "$d" || return 1
-    for s in $(sed -n 's/^set QB_SRCS {\(.*\)}$/\1/p' "$d/srcs.tcl"); do
+    local d=$1 r=$1/rtlsim s x=() nr; shift
+    mkdir -p "$r" && srcs "$r" || return 1
+    for s in $(sed -n 's/^set QB_SRCS {\(.*\)}$/\1/p' "$r/srcs.tcl"); do
         case $s in
         */hw/rtl/*) grep -q "\"\$RTL/$(basename "$s")\"" "$TB/run_tb_chip.sh" || { echo "QB_FPGA_FAIL: run_tb_chip.sh does not build $s"; return 1; } ;;
         *)          x+=("$s") ;;
         esac
     done
     nr=$(grep -o '"\$RTL/[A-Za-z0-9_]*\.sv"' "$TB/run_tb_chip.sh" | sort -u | wc -l)
-    [ "$nr" = "$(grep -o '/hw/rtl/[A-Za-z0-9_]*\.sv' "$d/srcs.tcl" | sort -u | wc -l)" ] || { echo "QB_FPGA_FAIL: run_tb_chip.sh builds $nr hw/rtl sources, srcs.tcl names others"; return 1; }
+    [ "$nr" = "$(grep -o '/hw/rtl/[A-Za-z0-9_]*\.sv' "$r/srcs.tcl" | sort -u | wc -l)" ] || { echo "QB_FPGA_FAIL: run_tb_chip.sh builds $nr hw/rtl sources, srcs.tcl names others"; return 1; }
     export QB_TB_WORK=$d QBT_TAG=_fpga_rtl
-    QBT_DEFS="+define+$(defs "$d" | xargs | tr ' ' '+')" QBT_VFLAGS="${x[*]}" "$TB/run_tb_chip.sh" build || return 1
+    QBT_DEFS="+define+$(defs "$r" | xargs | tr ' ' '+')" QBT_VFLAGS="${x[*]}" "$TB/run_tb_chip.sh" build || return 1
     "$TB/run_tb_chip.sh" run "$@"
     grep -q '^QB_CHIP_TB .* PASS$' "$1/../sim_chip_fpga_rtl.log"
 }
-# sim <dir> <prog> <img>...: netlist step (when synth.dcp is newer than the netlist), then the bench in its gate-level mode
+# netlist <dir>: the netlist step of <dir>/synth.dcp; on a pass qb_chip_funcsim.v.src gets the md5 of the synth.dcp read
+netlist() {
+    local m
+    m=$(md5sum < "$1/synth.dcp" | cut -c1-32) && vivado_run "$1" netlist || return 1
+    [ "$(md5sum < "$1/synth.dcp" | cut -c1-32)" = "$m" ] || { echo "QB_FPGA_FAIL: $1/synth.dcp changed during netlist"; return 1; }
+    echo "synth.dcp $m" > "$1/qb_chip_funcsim.v.src"
+}
+# sim <dir> <prog> <img>...: netlist step (unless qb_chip_funcsim.v.src names the md5 of the current synth.dcp), the
+# defines of the srcs.tcl synth read (synth.dcp.src: the md5 of <dir>/srcs.tcl and of synth.dcp must match; a missing
+# srcs.tcl is regenerated from the tree, an existing one never), then the bench in its gate-level mode
 # (QBT_GLS: ports only, no internal taps) on netlist + glbl + the UNISIM models of the Vivado install, simulator
 # QB_FPGA_SIM (vcs: default; xsim) in <dir>/<simulator>.  The bench has no timescale; it gets 1 us (clock period 10 us),
 # so glbl's power-on GSR (100 ns, register INIT values) ends long before its first edge / host write (at 5 us / 30 us;
@@ -134,17 +163,22 @@ rtlsim() {
 # QB_FPGA_SAIF=<file> (vcs, >= 3 images): SAIF of the DUT instance (names of the netlist's qb_chip) over the inference
 # window of image 1, [go of image 1, go of image 2), via the bench's QBT_VSAIF hook (QB_CHIP_VSAIF line in sim.log).
 # It and <file>.ok are deleted first; on a PASS run (simulator exit status 0 and the bench's PASS line) <file>.ok gets
-# the PASS line and the md5 of synth.dcp and of the SAIF (checked by power: saif_ok), otherwise no SAIF is left.
+# the PASS line, the md5 of the synth.dcp of the netlist (qb_chip_funcsim.v.src) and of the SAIF (checked by power:
+# saif_ok), otherwise no SAIF is left.
 sim() {
-    local d=$1 p i=0 a=() x s=${QB_FPGA_SIM:-vcs} m=() sv= rc; shift
+    local d=$1 p i=0 a=() x s=${QB_FPGA_SIM:-vcs} m=() sv= rc n; shift
     [ $# -ge 2 ] || { echo "QB_FPGA_FAIL: sim <dir> <prog> <img>..."; return 1; }
     if [ -n "${QB_FPGA_SAIF:-}" ] && { [ "$s" != vcs ] || [ $# -lt 4 ]; }; then echo "QB_FPGA_FAIL: QB_FPGA_SAIF needs vcs and 3 images"; return 1; fi
     if [ -n "${QB_FPGA_SAIF:-}" ]; then sv=$(realpath -m "$QB_FPGA_SAIF") && rm -f "$sv" "$sv.ok" || return 1; fi
     for x in "$@"; do x=$(realpath -e "$x") || return 1; m+=("$x"); done     # the simulator runs in <dir>/<sim>
     p=${m[0]}; set -- "${m[@]:1}"
-    [ -f "$d/synth.dcp" ] || { echo "QB_FPGA_FAIL: no $d/synth.dcp"; return 1; }
+    [ -f "$d/synth.dcp" ] && n=$(md5sum < "$d/synth.dcp" | cut -c1-32) || { echo "QB_FPGA_FAIL: no $d/synth.dcp"; return 1; }
+    [ "$(sed -n 's/^synth.dcp //p' "$d/synth.dcp.src" 2> /dev/null)" = "$n" ] || { echo "QB_FPGA_FAIL: $d/synth.dcp.src does not name $d/synth.dcp"; return 1; }
     [ -f "$d/srcs.tcl" ] || srcs "$d" || return 1
-    if [ ! "$d/qb_chip_funcsim.v" -nt "$d/synth.dcp" ]; then vivado_run "$d" netlist || return 1; fi
+    [ "$(sed -n 's/^srcs.tcl //p' "$d/synth.dcp.src")" = "$(md5sum < "$d/srcs.tcl" | cut -c1-32)" ] ||
+        { echo "QB_FPGA_FAIL: $d/srcs.tcl is not the one $d/synth.dcp was synthesised from ($d/synth.dcp.src)"; return 1; }
+    if [ ! -f "$d/qb_chip_funcsim.v" ] || [ "$(sed -n 's/^synth.dcp //p' "$d/qb_chip_funcsim.v.src" 2> /dev/null)" != "$n" ]; then netlist "$d" || return 1; fi
+    n=$(sed -n 's/^synth.dcp //p' "$d/qb_chip_funcsim.v.src")
     vivado_env
     mkdir -p "$d/$s" && cd "$d/$s" && rm -f sim.log || return 1
     case $s in
@@ -171,7 +205,7 @@ sim() {
     fi
     [ -z "$sv" ] && return 0
     [ -s "$sv" ] || { echo "QB_FPGA_FAIL: no SAIF $sv"; return 1; }
-    { grep '^QB_CHIP_TB GLS .* PASS$' sim.log; echo "synth.dcp $(md5sum < "$d/synth.dcp" | cut -c1-32)"
+    { grep '^QB_CHIP_TB GLS .* PASS$' sim.log; echo "synth.dcp $n"
       echo "saif $(md5sum < "$sv" | cut -c1-32)"; } > "$sv.ok"
 }
 # saif_ok <saif> <dcp>: <saif> is the SAIF of a PASS sim run of the synth.dcp next to <dcp> (<saif>.ok of sim)
@@ -182,13 +216,36 @@ saif_ok() {
     [ "$(sed -n 's/^synth.dcp //p' "$k")" = "$(md5sum < "$(dirname "$2")/synth.dcp" | cut -c1-32)" ] ||
         { echo "QB_FPGA_FAIL: $k: the simulated synth.dcp is not $(dirname "$2")/synth.dcp"; return 1; }
 }
-# impl <dir>: the impl step of <dir>/synth.dcp; on a pass <dir>/route.dcp.src gets the md5 of the synth.dcp read and of
-# route.dcp (checked by power: dcp_ok)
+# synth <dir>: srcs.tcl of the tree, the synth step; on a pass <dir>/synth.dcp.src gets the md5 of the srcs.tcl read and
+# of synth.dcp (checked by sim)
+synth() {
+    local m
+    srcs "$1" && m=$(md5sum < "$1/srcs.tcl" | cut -c1-32) && vivado_run "$1" synth || return 1
+    [ "$(md5sum < "$1/srcs.tcl" | cut -c1-32)" = "$m" ] || { echo "QB_FPGA_FAIL: $1/srcs.tcl changed during synth"; return 1; }
+    { echo "srcs.tcl $m"; echo "synth.dcp $(md5sum < "$1/synth.dcp" | cut -c1-32)"; } > "$1/synth.dcp.src"
+}
+# impl_gate <log>: the route checks of the impl log (QB_FPGA_* lines of flow.tcl, each required): route WNS / WHS >= 0,
+# 0 unrouted (the OOC clock net apart), routing errors, DRC errors, latches, black boxes, check_timing no_clock and
+# unconstrained_internal_endpoints -> QB_FPGA_IMPL_PASS | QB_FPGA_IMPL_FAIL <reasons>; status 0 on PASS only
+impl_gate() {
+    awk '$1 == "QB_FPGA_UNROUTED" { s["unrouted"] = $2 } $1 == "QB_FPGA_ROUTE_ERRS" { s["route_errs"] = $2 }
+        $1 == "QB_FPGA_DRC_ERRS" { s["drc_errs"] = $2 }
+        $2 == "route" && $1 ~ /^QB_FPGA_(LATCH|BBOX|WNS|WHS)$/ { s[tolower(substr($1, 9))] = $3 }
+        $1 == "QB_FPGA_CHECK_TIMING" && $2 == "route" { for (i = 3; i < NF; i += 2) s[$i] = $(i + 1) }
+        END { n = split("unrouted route_errs drc_errs latch bbox no_clock unconstrained_internal_endpoints wns whs", k, " ")
+              for (i = 1; i <= n; i++)
+                  if (!(k[i] in s)) r = r " " k[i] "=missing"
+                  else if (s[k[i]] !~ /^[-+]?[0-9]+(\.[0-9]*)?$/ || (i < n - 1 ? s[k[i]] != 0 : s[k[i]] < 0)) r = r " " k[i] "=" s[k[i]]
+              print r == "" ? "QB_FPGA_IMPL_PASS" : "QB_FPGA_IMPL_FAIL" r; exit r != "" }' "$1"
+}
+# impl <dir>: the impl step of <dir>/synth.dcp and its gate (impl_gate, after all reports / QB_FPGA lines); on a PASS
+# <dir>/route.dcp.src gets the md5 of the synth.dcp read and of route.dcp (checked by power: dcp_ok)
 impl() {
     local m
     [ -f "$1/synth.dcp" ] && m=$(md5sum < "$1/synth.dcp" | cut -c1-32) || { echo "QB_FPGA_FAIL: no $1/synth.dcp"; return 1; }
     vivado_run "$1" impl || return 1
     [ "$(md5sum < "$1/synth.dcp" | cut -c1-32)" = "$m" ] || { echo "QB_FPGA_FAIL: $1/synth.dcp changed during impl"; return 1; }
+    impl_gate "$1/impl.log" || return 1
     { echo "synth.dcp $m"; echo "route.dcp $(md5sum < "$1/route.dcp" | cut -c1-32)"; } > "$1/route.dcp.src"
 }
 # dcp_ok <dcp>: <dcp> is the route.dcp of a passed impl run of the synth.dcp next to it (<dcp>.src of impl)
@@ -203,7 +260,7 @@ step=${1:-}; dir=${2:-}
 [ -n "$dir" ] && mkdir -p "$dir" && dir=$(cd "$dir" && pwd) || { sed -n '2,20p' "$0"; exit 1; }
 case $step in
 srcs)  srcs "$dir" ;;
-synth) srcs "$dir" && QB_FPGA_PART=${3:?part} QB_FPGA_PERIOD=${4:-10} vivado_run "$dir" synth ;;
+synth) QB_FPGA_PART=${3:?part} QB_FPGA_PERIOD=${4:-10} synth "$dir" ;;
 impl)  QB_FPGA_PERIOD=${3:?period} impl "$dir" ;;
 power) saif=${5:+$dir/power.saif}; strip=${QB_FPGA_SAIF_STRIP:-tb_qb_chip/dut}
        dcp_ok "${3:?dcp}" && { [ -z "$saif" ] || { saif_ok "$5" "${3:?dcp}" && saif_prep "$5" "$strip" "${4:?period}" "$saif"; }; } &&
