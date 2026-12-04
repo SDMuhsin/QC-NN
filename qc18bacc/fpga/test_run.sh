@@ -19,9 +19,12 @@ case $QB_FPGA_STEP in
 synth)   echo synth > synth.dcp; echo r > rpt/synth_x.rpt ;;
 impl)    echo route > route.dcp; echo r > rpt/route_timing.rpt
          printf '%s\n' 'QB_FPGA_UNROUTED 0' 'QB_FPGA_ROUTE_ERRS 0' 'QB_FPGA_DRC_ERRS 0' 'QB_FPGA_LATCH route 0' 'QB_FPGA_BBOX route 0' \
-             'QB_FPGA_WNS route 0.1' 'QB_FPGA_WHS route 0.1' 'QB_FPGA_CHECK_TIMING route no_clock 0 unconstrained_internal_endpoints 0' > "$log" ;;
+             'QB_FPGA_WNS route 0.1' 'QB_FPGA_WHS route 0.1' "QB_FPGA_WPWS route ${STUB_WPWS:-4.3}" \
+             "QB_FPGA_CHECK_TIMING route no_clock 0 unconstrained_internal_endpoints 0 loops 0 latch_loops 0 multiple_clock 0 no_input_delay 0 no_output_delay 0 partial_input_delay 168 partial_output_delay 0 ${STUB_CT:-}" > "$log" ;;
 netlist) echo v > qb_chip_funcsim.v ;;
-power)   echo p > rpt/power_x.rpt ;;
+power)   echo p > rpt/power_x.rpt
+         { echo 'QB_FPGA_POWER mode=vectorless total=1 dynamic=1 static=1 confidence=Medium matched=-'
+           [ -z "$QB_FPGA_SAIF" ] || echo "QB_FPGA_POWER mode=saif total=1 dynamic=1 static=1 confidence=${STUB_CONF:-High} matched=${STUB_MATCH:-95/100}"; } > "$log" ;;
 esac
 echo "QB_FPGA_DONE $QB_FPGA_STEP" >> "$log"
 EOF
@@ -30,7 +33,7 @@ cat > "$T/bin/vcs" << 'EOF'
 [ "$1" = -ID ] && exit 0
 cat > simv << 'EOS'
 #!/usr/bin/env bash
-for a; do case $a in +n=*) n=${a#+n=} ;; +out=*) out=${a#+out=} ;; +tag=*) tag=${a#+tag=} ;; -l) ;; esac; done
+for a; do case $a in +n=*) n=${a#+n=} ;; +out=*) out=${a#+out=} ;; +tag=*) tag=${a#+tag=} ;; +vsaif=*) cp "$STUB_SAIF" "${a#+vsaif=}" ;; -l) ;; esac; done
 echo "QB_CHIP_TB GLS images $n done $n err 0 timeout 0 extra_logits 0 PASS" > sim.log
 for ((i = 0; i < n; i++)); do echo 1 > "${out:-.}/logits_img$i$tag.txt"; done
 EOS
@@ -113,6 +116,64 @@ t "L8 good: impl"                    0 "$RUN" impl "$D" 10
 touch "$D/power.saif"
 t "L8 good: vectorless power"        0 "$RUN" power "$D" "$D/route.dcp" 10
 t "L8 vectorless power deletes a stale power.saif" 0 absent "$D/power.saif"
+
+# ---- F20 B1: impl needs a synth of the sources of this tree
+D=$T/f1
+t "F20 B1 good: synth"                0 "$RUN" synth "$D" xcstub 10
+t "F20 B1 good: impl, same sources"   0 "$RUN" impl "$D" 10
+echo '// deployed commit B' >> "$Q/hw/rtl/qb_chip.sv"
+t "F20 B1 seeded: impl, sources deployed after synth" 1 "$RUN" impl "$D" 10
+cp "$T/qb_chip.sv.good" "$Q/hw/rtl/qb_chip.sv"
+t "F20 B1 good: impl, sources restored" 0 "$RUN" impl "$D" 10
+
+# ---- F20 B2: a run.sh of another tree compares ITS sources (not the paths in <dir>/srcs.tcl)
+rm -rf "$T/tree2"; cp -a "$T/tree" "$T/tree2"; echo '// tree 2' >> "$T/tree2/qc18bacc/hw/rtl/qb_chip.sv"; RUN2=$T/tree2/qc18bacc/fpga/run.sh
+t "F20 B2 seeded: tree 2 sim on the dir of tree 1"   1 "$RUN2" sim "$D" $(img)
+t "F20 B2 seeded: tree 2 impl on the dir of tree 1"  1 "$RUN2" impl "$D" 10
+t "F20 B2 seeded: tree 2 power on the dir of tree 1" 1 "$RUN2" power "$D" "$D/route.dcp" 10
+t "F20 B2 good: tree 1 sim"                          0 "$RUN" sim "$D" $(img)
+t "F20 B2 good: tree 1 power"                        0 "$RUN" power "$D" "$D/route.dcp" 10
+
+# ---- F20 L1: stale outputs
+D=$T/f3; mkdir -p "$D/vcs" "$D/xsim" "$D/rtlsim" "$D/rpt"
+touch "$D/vcs/sim.log" "$D/vcs/logits_img0_fpga_net.txt" "$D/xsim/sim.log" "$D/rtlsim/sim_chip_fpga_rtl.log" "$D/rtlsim/logits_img0_fpga_rtl.txt" \
+      "$D/qb_chip_funcsim.v" "$D/qb_chip_funcsim.v.src" "$D/keep.txt"
+t "F20 L1 good: synth"                0 "$RUN" synth "$D" xcstub 10
+t "F20 L1 synth deletes the sim / rtlsim outputs" 0 absent "$D/vcs" "$D/xsim" "$D/rtlsim/sim_chip_fpga_rtl.log" "$D/rtlsim/logits_img0_fpga_rtl.txt" "$D/qb_chip_funcsim.v" "$D/qb_chip_funcsim.v.src"
+t "F20 L1 good: synth keeps other files" 0 present "$D/keep.txt"
+touch "$D/power.log" "$D/rpt/power_old.rpt" "$D/power.saif"
+t "F20 L1 good: impl"                 0 "$RUN" impl "$D" 10
+t "F20 L1 impl deletes the power outputs of the previous route" 0 absent "$D/power.log" "$D/rpt/power_old.rpt" "$D/power.saif"
+t "F20 L1 good: impl keeps synth outputs" 0 present "$D/synth.dcp" "$D/srcs.tcl" "$D/keep.txt"
+
+# ---- F20 L2: the impl gate covers the other check_timing categories and the pulse width
+D=$T/f4
+t "F20 L2 good: synth"                0 "$RUN" synth "$D" xcstub 10
+for c in loops latch_loops multiple_clock no_input_delay no_output_delay partial_output_delay; do
+    t "F20 L2 seeded: check_timing $c 3" 1 env STUB_CT="$c 3" "$RUN" impl "$D" 10
+done
+t "F20 L2 seeded: WPWS -0.1"          1 env STUB_WPWS=-0.1 "$RUN" impl "$D" 10
+t "F20 L2 good: all 0, partial_input_delay 168, WPWS +4.3" 0 "$RUN" impl "$D" 10
+
+# ---- F20 L3: SAIF power needs confidence High and >= 90 % of the nets matched; vectorless is not gated
+D=$T/f5; S=$T/f5.saif; export STUB_SAIF=$T/f5.in.saif
+printf '%s\n' '(SAIFILE' '(DIRECTION "backward")' '(TIMESCALE 1 us)' '(DURATION 100)' '(INSTANCE tb_qb_chip' ' (INSTANCE dut' '  (NET' '   (clk' '    (T0 50) (T1 50) (TX 0) (TZ 0) (TB 0) (TC 10) (IG 0)' '   )' '  )' ' )' ')' ')' > "$STUB_SAIF"
+t "F20 L3 good: synth"                0 "$RUN" synth "$D" xcstub 10
+t "F20 L3 good: impl"                 0 "$RUN" impl "$D" 10
+t "F20 L3 good: sim with SAIF"        0 env QB_FPGA_SAIF="$S" "$RUN" sim "$D" $(img)
+t "F20 L3 good: SAIF power, High 95 %" 0 "$RUN" power "$D" "$D/route.dcp" 10 "$S"
+t "F20 L3 seeded: SAIF power, confidence Medium" 1 env STUB_CONF=Medium "$RUN" power "$D" "$D/route.dcp" 10 "$S"
+t "F20 L3 seeded: SAIF power, 89 % matched"      1 env STUB_MATCH=89/100 "$RUN" power "$D" "$D/route.dcp" 10 "$S"
+t "F20 L3 failed gate prints no QB_FPGA_DONE power" 1 bash -c "STUB_CONF=Low '$RUN' power '$D' '$D/route.dcp' 10 '$S' | grep -q '^QB_FPGA_DONE power'"
+t "F20 L3 good: vectorless power, not gated"      0 env STUB_CONF=Low "$RUN" power "$D" "$D/route.dcp" 10
+
+# ---- F20 L4: rtlsim refuses a synth.dcp without synth.dcp.src
+D=$T/f6
+t "F20 L4 good: synth"                0 "$RUN" synth "$D" xcstub 10
+rm "$D/synth.dcp.src"
+t "F20 L4 seeded: rtlsim, synth.dcp without synth.dcp.src" 1 "$RUN" rtlsim "$D" $(img)
+rm "$D/synth.dcp"
+t "F20 L4 good: rtlsim, neither synth.dcp nor its .src" 0 "$RUN" rtlsim "$D" $(img)
 
 # ---- B2 / L4 of the real bench (Verilator, real vectors): the same image streamed 3 times
 if [ -n "${QB_TEST_PROG:-}" ] && [ -x "${QB_TEST_VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}" ]; then

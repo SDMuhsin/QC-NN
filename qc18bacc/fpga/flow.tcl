@@ -17,13 +17,24 @@ proc qb_re {re s what} {
     if {![regexp $re $s -> v]} { error "QB_FPGA: no '$what' in the report" }
     return $v
 }
+# WPWS (worst pulse width slack) of the Design Timing Summary of rpt/<tag>_timing.rpt: the 9th number of the row below the
+# WNS(ns) header and its rule
+proc qb_wpws {tag} {
+    set f [open rpt/${tag}_timing.rpt]; set t [read $f]; close $f
+    set l [split $t \n]; set i [lsearch -glob $l {*WNS(ns)*WPWS(ns)*}]
+    set v [lindex [lindex $l [expr {$i + 2}]] 8]
+    if {$i < 0 || ![string is double -strict $v]} { error "QB_FPGA: no WPWS in the Design Timing Summary of rpt/${tag}_timing.rpt" }
+    return $v
+}
 proc qb_checks {tag} {
     set f [open rpt/${tag}_check_timing.rpt]; set ct [read $f]; close $f
     set l "QB_FPGA_CHECK_TIMING $tag"
-    foreach k {no_clock unconstrained_internal_endpoints} { append l " $k [qb_re "checking $k \\((\\d+)\\)" $ct $k]" }
+    foreach k {no_clock unconstrained_internal_endpoints loops latch_loops multiple_clock no_input_delay no_output_delay
+               partial_input_delay partial_output_delay} { append l " $k [qb_re "checking $k \\((\\d+)\\)" $ct $k]" }
     puts $l
     puts "QB_FPGA_LATCH $tag [llength [get_cells -quiet -hier -filter {PRIMITIVE_SUBGROUP == latch}]]"
     puts "QB_FPGA_BBOX $tag [llength [get_cells -quiet -hier -filter {IS_BLACKBOX}]]"
+    puts "QB_FPGA_WPWS $tag [qb_wpws $tag]"
     foreach {k d} {WNS setup WHS hold} {
         set v [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -$d]]
         if {![string is double -strict $v]} { error "QB_FPGA: no $d timing path (slack '$v')" }
