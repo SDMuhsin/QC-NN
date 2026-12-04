@@ -426,14 +426,13 @@ endmodule
 // one cycle after the load (used at e + 1), so back-to-back drains / hm jobs never overwrite a late operand.
 //   pf record (per channel, 81 b): {T[15:0], h[15:0], sel[3:0], m[27:0], bias[15:0], sgn};  common (5 b):
 //   {omode[1:0], rmode[1:0], relu} at pf[64*81 +: 5]
-// lmode: NLM equal copies (FPGA Fmax: copy j serves one lane group, e.g. one column), all loaded together.
-module qbc_pbank_f #(parameter int NC = 64, MW = 28, NLM = 1) (
+module qbc_pbank_f #(parameter int NC = 64, MW = 28) (
     input  logic                     clk, ld,
     input  logic [NC*(37+MW+16)+4:0] pf,
     output logic [NC*(1+16+MW)-1:0]  early,      // per channel {m, bias, sgn}
     output logic                     relu,
     output logic [NC*36-1:0]         late,       // per channel {T, h, sel}
-    output logic [NLM*4-1:0]         lmode       // copy j at [4 j +: 4]: {omode, rmode}
+    output logic [3:0]               lmode       // {omode, rmode}
 );
     localparam int RW = 37 + MW + 16;   // 81 at MW 28
     localparam int EW = 1 + 16 + MW;
@@ -442,10 +441,11 @@ module qbc_pbank_f #(parameter int NC = 64, MW = 28, NLM = 1) (
     always_ff @(posedge clk) begin
         if (ld) p0 <= pf;
         ld1 <= ld;
-        if (ld1)
+        if (ld1) begin
             for (int ch = 0; ch < NC; ch++) late[36*ch +: 36] <= p0[RW*ch + EW +: 36];
+            lmode <= p0[NC*RW+1 +: 4];
+        end
     end
-    qb_rtree #(.W(4), .N(NLM), .S(1)) u_lm (.clk, .rst_n(1'b1), .d(ld1 ? p0[NC*RW+1 +: 4] : lmode[3:0]), .q(lmode));
     always_comb begin
         for (int ch = 0; ch < NC; ch++) early[EW*ch +: EW] = p0[RW*ch +: EW];
         relu = p0[NC*RW];
@@ -500,16 +500,13 @@ module qb_core #(
     parameter int BRG  = 8,                  // PE rows per broadcast register (8, 4 or 2; ROWS a multiple of BRG):
                                              // duplicated BRs, logic / latency unchanged
     // results/r5d.md option (0 = as built):
-    parameter int WSHP = 0,                  // 1: wide lane shift amount sh - 1 precomputed into S1 (latency unchanged)
-    // FPGA Fmax option (0 = as built):
-    parameter bit ACOL = 0                   // 1: act port = one copy of the ROWS x KB bytes per column (column c's
-                                             //   PEs read copy c only: the caller's register tree ends at the column)
+    parameter int WSHP = 0                   // 1: wide lane shift amount sh - 1 precomputed into S1 (latency unchanged)
 ) (
     input  logic                         clk, rst_n,
     // array side
     input  logic [COLS*KB*8-1:0]         cd,         // cycle n-1
     input  logic [9:0]                   ctl,        // cycle n-1: {cmp, cap, g3n, stem, neg, plane[2:0], first, valid}
-    input  logic [(ACOL ? COLS : 1)*ROWS*KB*8-1:0] act,   // cycle n (ACOL: copy c at [ROWS KB 8 c +: ROWS KB 8])
+    input  logic [ROWS*KB*8-1:0]         act,        // cycle n
     input  logic [COLS*8*17-1:0]         t2,         // cycle n+1
     output logic [ROWS*COLS*8-1:0]       b2,
     output logic                         b2_vld,
@@ -595,7 +592,7 @@ module qb_core #(
                 assign up = '0;
                 assign shi = '0;
             end
-            qbc_pe #(KB, AW, (CREG != 0) ? 1 : 0, PPOP) u_pe (.clk, .rst_n, .a(act[(ACOL ? ROWS*KB*8*c : 0) + KB*8*r +: KB*8]), .c(cbr[r/BRG][c]), .nnw(nbr[r/BRG][c]),
+            qbc_pe #(KB, AW, (CREG != 0) ? 1 : 0, PPOP) u_pe (.clk, .rst_n, .a(act[KB*8*r +: KB*8]), .c(cbr[r/BRG][c]), .nnw(nbr[r/BRG][c]),
                                    .ctl(kbr[r/BRG][c]), .t2(tbr[r/BRG][c]), .fsh(fsh_g[r/BRG]), .wsh(wsh_g[r/BRG]), .up,
                                    .sh_in(shi), .shd(shd[r][c]), .sh_out(sho[r][c]), .b2(b2c[COLS*8*r + 8*c +: 8]));
         end
@@ -620,8 +617,8 @@ module qb_core #(
     logic [COLS*8*EW-1:0] fe;
     logic [COLS*8*36-1:0] fl;
     logic                 frelu;
-    logic [COLS*4-1:0]    flm;                      // lmode, one copy per column
-    qbc_pbank_f #(COLS*8, MWF, COLS) u_pbf (.clk, .ld(p_ld), .pf, .early(fe), .relu(frelu), .late(fl), .lmode(flm));
+    logic [3:0]           flm;
+    qbc_pbank_f #(COLS*8, MWF) u_pbf (.clk, .ld(p_ld), .pf, .early(fe), .relu(frelu), .late(fl), .lmode(flm));
     logic [NLF-1:0] fvo;
     for (genvar q = 0; q < 4; q++) begin : g_fq
         for (genvar c = 0; c < COLS; c++) begin : g_fc
@@ -635,7 +632,7 @@ module qb_core #(
                 qbf_lane #(.AW(AW), .BW(16), .XW(16), .MW(MWF), .TW(16), .SHW(4), .SB(17), .PC(0), .FP(FTP)) u_lf (
                     .clk, .rst_n, .vld(fv_q), .relu(frelu), .acc(x), .sgn(fe[EW*CH]),
                     .bias(fe[EW*CH+1 +: 16]), .lo(16'sd0), .hi(16'sd0), .m(fe[EW*CH+17 +: MWF]),
-                    .sh(fl[36*CH +: 4]), .h(fl[36*CH+4 +: 16]), .sv, .rmode(flm[4*c +: 2]), .omode(flm[4*c+2 +: 2]),
+                    .sh(fl[36*CH +: 4]), .h(fl[36*CH+4 +: 16]), .sv, .rmode(flm[1:0]), .omode(flm[3:2]),
                     .t(fl[36*CH+20 +: 16]), .vld_o(fvo[L]), .y_o(f_y[17*L +: 17]), .b_o(f_b[L]));
             end
         end

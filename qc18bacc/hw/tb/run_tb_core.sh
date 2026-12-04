@@ -9,7 +9,7 @@ WORK=${QB_TB_WORK:-/tmp/${USER:-$(id -un)}/qc18bacc/tb}/qb_core${QBC_TAG:-}
 case "$1" in
 build) mkdir -p "$WORK"
        "$VL" --binary -j 16 -O2 -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC --Mdir "$WORK/obj" -o sim ${QBC_DEFS:-} \
-           --top-module tb_qb_core "$RTL/qb_rtree.sv" "$RTL/qb_lane_f.sv" "$RTL/qb_dec.sv" "$RTL/qb_core.sv" "$HERE/tb_qb_core.sv" \
+           --top-module tb_qb_core "$RTL/qb_lane_f.sv" "$RTL/qb_dec.sv" "$RTL/qb_core.sv" "$HERE/tb_qb_core.sv" \
            > "$WORK/build.log" 2>&1 || { tail -30 "$WORK/build.log"; exit 1; }
        echo "QB_CORE_BUILD_OK $WORK" ;;
 run)   shift; for d in "$@"; do "$WORK/obj/sim" +dir="$d" | tee "$d/sim${QBC_TAG:-}.log" | grep -E 'QB_CORE|MISMATCH|Error|error' ; done ;;

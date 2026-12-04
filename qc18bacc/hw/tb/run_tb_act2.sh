@@ -9,7 +9,7 @@ WORK=${QB_TB_WORK:-/tmp/${USER:-$(id -un)}/qc18bacc/tb}/qb_act2${QBA_TAG:-}
 case "$1" in
 build) mkdir -p "$WORK"
        "$VL" --binary -j 16 -O2 -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC --Mdir "$WORK/obj" -o sim ${QBA_DEFS:-} \
-           --top-module tb_qb_act2 "$RTL/qb_rtree.sv" "$RTL/qb_act_net.sv" "$RTL/qb_act.sv" "$RTL/qb_act2_net.sv" "$RTL/qb_act2.sv" \
+           --top-module tb_qb_act2 "$RTL/qb_act_net.sv" "$RTL/qb_act.sv" "$RTL/qb_act2_net.sv" "$RTL/qb_act2.sv" \
            "$HERE/tb_qb_act2.sv" > "$WORK/build.log" 2>&1 || { tail -30 "$WORK/build.log"; exit 1; }
        echo "QB_ACT2_BUILD_OK $WORK" ;;
 run)   shift; for d in "$@"; do "$WORK/obj/sim" +dir="$d" | tee "$d/sim_act2${QBA_TAG:-}.log" | grep -E 'QB_ACT2|MISMATCH|Error|error' ; done ;;

@@ -27,7 +27,7 @@ set -euo pipefail
 #                   rgr.f qb_lane.sv (in qb.f).  A file a list adds must be added here (DC fails on a missing file).
 R=qc18bacc/hw/rtl
 PATHS="qc18bacc/asic/flow flow/tsmc65 $R/qb_blk.f $R/qb.f $R/qb_col_blk.sv $R/qb_pe.sv $R/qb_pe_cfg.sv $R/qb_lane.sv $R/qb_lane_s.sv
- $R/qb_rtree.sv $R/qb_lane_f.sv $R/qb_dec.sv $R/qb_core.sv $R/qb_col.sv $R/qb_act_net.sv $R/qb_act.sv $R/qb_act2_net.sv $R/qb_act2.sv"
+ $R/qb_lane_f.sv $R/qb_dec.sv $R/qb_core.sv $R/qb_col.sv $R/qb_act_net.sv $R/qb_act.sv $R/qb_act2_net.sv $R/qb_act2.sv"
 die() { echo "DEPLOY_FAIL $*" >&2; exit 1; }
 [ "${1:-}" != --paths ] || { echo "$PATHS"; exit 0; }
 [ $# = 2 ] || die "usage: deploy.sh <commit | tree-ish> <host>:<dir> | --paths"
