@@ -12,12 +12,13 @@ Q=$T/tree/qc18bacc; RUN=$Q/fpga/run.sh; V=$T/v; nbad=0
 
 cat > "$T/bin/vivado" << 'EOF'
 #!/usr/bin/env bash
+[ "$1" = -version ] && { echo "Vivado v${STUB_VIVADO_VER:-2024.2} (64-bit)"; exit 0; }
 while [ $# -gt 0 ]; do [ "$1" = -log ] && log=$2; shift; done
 mkdir -p rpt
 if [ "${STUB_FAIL:-}" = "$QB_FPGA_STEP" ]; then echo partial > rpt/route_new.rpt; exit 1; fi
 case $QB_FPGA_STEP in
-synth)   echo synth > synth.dcp; echo r > rpt/synth_x.rpt ;;
-impl)    echo route > route.dcp; echo r > rpt/route_timing.rpt
+synth)   echo "synth $QB_FPGA_PART" > synth.dcp; echo r > rpt/synth_x.rpt ;;
+impl)    echo "route ${STUB_ROUTE:-1}" > route.dcp; echo r > rpt/route_timing.rpt
          printf '%s\n' 'QB_FPGA_UNROUTED 0' 'QB_FPGA_ROUTE_ERRS 0' 'QB_FPGA_DRC_ERRS 0' 'QB_FPGA_LATCH route 0' 'QB_FPGA_BBOX route 0' \
              'QB_FPGA_WNS route 0.1' 'QB_FPGA_WHS route 0.1' "QB_FPGA_WPWS route ${STUB_WPWS:-4.3}" \
              "QB_FPGA_CHECK_TIMING route no_clock 0 unconstrained_internal_endpoints 0 loops 0 latch_loops 0 multiple_clock 0 no_input_delay 0 no_output_delay 0 partial_input_delay 168 partial_output_delay 0 ${STUB_CT:-}" > "$log" ;;
@@ -132,6 +133,7 @@ t "F20 B2 seeded: tree 2 sim on the dir of tree 1"   1 "$RUN2" sim "$D" $(img)
 t "F20 B2 seeded: tree 2 impl on the dir of tree 1"  1 "$RUN2" impl "$D" 10
 t "F20 B2 seeded: tree 2 power on the dir of tree 1" 1 "$RUN2" power "$D" "$D/route.dcp" 10
 t "F20 B2 good: tree 1 sim"                          0 "$RUN" sim "$D" $(img)
+t "F20 B2 good: tree 1 impl (the refused impl deleted the route)" 0 "$RUN" impl "$D" 10
 t "F20 B2 good: tree 1 power"                        0 "$RUN" power "$D" "$D/route.dcp" 10
 
 # ---- F20 L1: stale outputs
@@ -174,6 +176,70 @@ rm "$D/synth.dcp.src"
 t "F20 L4 seeded: rtlsim, synth.dcp without synth.dcp.src" 1 "$RUN" rtlsim "$D" $(img)
 rm "$D/synth.dcp"
 t "F20 L4 good: rtlsim, neither synth.dcp nor its .src" 0 "$RUN" rtlsim "$D" $(img)
+
+# ---- F21: one provenance key (content of every tree file the flow / bench read, part, period, Vivado version, tree path)
+D=$T/k1; S=$T/k1.saif
+good_run() {     # synth (unless $1 = -), impl, sim with SAIF, SAIF power, check on $D
+    [ "${1:-}" = - ] || t "F21 good: synth"   0 "$RUN" synth "$D" xcstub 10
+    t "F21 good: impl"                        0 "$RUN" impl "$D" 10
+    t "F21 good: sim with SAIF"               0 env QB_FPGA_SAIF="$S" "$RUN" sim "$D" $(img)
+    t "F21 good: SAIF power"                  0 "$RUN" power "$D" "$D/route.dcp" 10 "$S"
+    t "F21 good: check of every record"       0 "$RUN" check "$D"
+}
+good_run
+for f in fpga/flow.tcl fpga/clk.xdc hw/tb/tb_qb_chip.sv asic/flow/synth/run.sh asic/tech/qb_chip_tech_r5e.f; do
+    cp "$Q/$f" "$T/keep"; case $f in *.sv|*.f) echo '// changed' ;; *) echo '# changed' ;; esac >> "$Q/$f"
+    t "F21 seeded: $f changed after synth: check"  1 "$RUN" check "$D"
+    t "F21 seeded: $f changed after synth: sim"    1 "$RUN" sim "$D" $(img)
+    t "F21 refused sim leaves no sim.log / logits" 0 absent "$D/vcs/sim.log" "$D/vcs/logits_img0_fpga_net.txt"
+    t "F21 seeded: $f changed after synth: power"  1 "$RUN" power "$D" "$D/route.dcp" 10 "$S"
+    t "F21 refused power leaves no power evidence" 0 absent "$D/power.log" "$D/power.src" "$D/rpt/power_x.rpt"
+    t "F21 seeded: $f changed after synth: impl"   1 "$RUN" impl "$D" 10
+    cp "$T/keep" "$Q/$f"
+    good_run -
+done
+echo x > "$Q/unrelated.txt"
+t "F21 good: a tree file the flow does not read changed: check" 0 "$RUN" check "$D"
+t "F21 seeded: Vivado version changed: impl"  1 env STUB_VIVADO_VER=2025.1 "$RUN" impl "$D" 10
+good_run -
+t "F21 seeded: Vivado version changed: sim"   1 env STUB_VIVADO_VER=2025.1 "$RUN" sim "$D" $(img)
+t "F21 seeded: Vivado version changed: power" 1 env STUB_VIVADO_VER=2025.1 "$RUN" power "$D" "$D/route.dcp" 10 "$S"
+good_run -
+sed -i 's/^part xcstub$/part xcother/' "$D/synth.dcp.src"
+t "F21 seeded: synth.dcp.src claims another part: sim"  1 "$RUN" sim "$D" $(img)
+t "F21 seeded: synth.dcp.src claims another part: impl" 1 "$RUN" impl "$D" 10
+good_run
+sed -i 's/^period 10$/period 12/' "$D/route.dcp.src"
+t "F21 seeded: route.dcp.src claims another period: power" 1 "$RUN" power "$D" "$D/route.dcp" 10
+good_run
+mkdir -p "$T/k1.keep"; cp -r "$D/power.log" "$D/power.src" "$D/rpt" "$T/k1.keep/"
+t "F21 good: re-impl (new route.dcp)"          0 env STUB_ROUTE=2 "$RUN" impl "$D" 10
+t "F21 re-impl deletes the power evidence of the old route" 0 absent "$D/power.log" "$D/power.src" "$D/rpt/power_x.rpt"
+cp -r "$T/k1.keep/"* "$D/"
+t "F21 seeded: power evidence of the old route restored: check" 1 "$RUN" check "$D"
+rm -rf "$T/tree3"; cp -a "$T/tree" "$T/tree3"
+t "F21 seeded: identical tree at another path: sim" 1 "$T/tree3/qc18bacc/fpga/run.sh" sim "$D" $(img)
+t "F21 seeded: srcs over the srcs.tcl of a synth record" 1 "$RUN" srcs "$D"
+t "F21 seeded: <dir> inside the tree"           1 "$RUN" rtlsim "$Q/fpga/run1" $(img)
+rm -rf "$Q/fpga/run1"
+# production layout: synth in s, its three files copied to i (impl) and sim (GLS), SAIF + .ok staged, power in p
+P=$T/k3; mkdir -p "$P/i" "$P/sim" "$P/stage"
+t "F21 good: prod synth in s"                    0 "$RUN" synth "$P/s" xcstub 10
+cp "$P/s/synth.dcp" "$P/s/synth.dcp.src" "$P/s/srcs.tcl" "$P/i/"; cp "$P/s/synth.dcp" "$P/s/synth.dcp.src" "$P/s/srcs.tcl" "$P/sim/"
+t "F21 good: prod impl in i (copied synth files)" 0 "$RUN" impl "$P/i" 10
+t "F21 good: prod sim with SAIF in sim (copied)" 0 env QB_FPGA_SAIF="$P/sim/k3.saif" "$RUN" sim "$P/sim" $(img)
+cp "$P/sim/k3.saif" "$P/sim/k3.saif.ok" "$P/stage/"
+t "F21 good: prod power in p, dcp i/route.dcp, staged SAIF" 0 "$RUN" power "$P/p" "$P/i/route.dcp" 10 "$P/stage/k3.saif"
+for x in s i sim p; do t "F21 good: prod check $x" 0 "$RUN" check "$P/$x"; done
+echo other > "$P/i/synth.dcp"
+t "F21 seeded: another synth.dcp next to the original record: impl" 1 "$RUN" impl "$P/i" 10
+D=$T/k2
+t "F21 good: synth"                           0 "$RUN" synth "$D" xcstub 10
+t "F21 good: rtlsim"                            0 "$RUN" rtlsim "$D" $(img)
+echo '// deployed commit B' >> "$Q/hw/rtl/qb_chip.sv"
+t "F21 seeded: rtlsim, source changed after synth" 1 "$RUN" rtlsim "$D" $(img)
+t "F21 refused rtlsim leaves no PASS log / logits" 0 absent "$D/rtlsim/sim_chip_fpga_rtl.log" "$D/rtlsim/logits_img0_fpga_rtl.txt"
+cp "$T/qb_chip.sv.good" "$Q/hw/rtl/qb_chip.sv"
 
 # ---- B2 / L4 of the real bench (Verilator, real vectors): the same image streamed 3 times
 if [ -n "${QB_TEST_PROG:-}" ] && [ -x "${QB_TEST_VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}" ]; then
