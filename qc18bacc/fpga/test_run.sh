@@ -2,13 +2,15 @@
 # Seeded-fault and known-good tests of the shell logic of run.sh and hw/tb/run_tb_chip.sh (fake vivado / vcs / verilator):
 #   qc18bacc/fpga/test_run.sh [<qc18bacc root>]     default: the root of this script; another root (e.g. an older commit) runs
 #                                                   the same cases against it: its seeded cases must fail there
-# With QB_TEST_PROG=<prog dir> QB_TEST_IMG=<image dir> (vectors of export_top3.py) and Verilator also the real bench cases.
+# With QB_TEST_PROG=<prog dir> QB_TEST_IMGS="<image dir> <image dir> <image dir>" (>= 3 distinct images; vectors of export_top3.py)
+# and Verilator also the real bench cases.
 # Prints "ok" / "BAD" per case (expected exit status accept / refuse), exit status 0 = all ok.  Work dir: QB_TEST_WORK or mktemp.
 set -u
 ROOT=$(cd "${1:-$(dirname "$0")/..}" && pwd)
 T=${QB_TEST_WORK:-$(mktemp -d)}; mkdir -p "$T/bin" "$T/tree/qc18bacc/asic/flow/synth" "$T/v/prog" "$T/v/img0" "$T/v/img1" "$T/v/img2"
 cp -r "$ROOT/fpga" "$ROOT/hw" "$T/tree/qc18bacc/" && cp -r "$ROOT/asic/tech" "$T/tree/qc18bacc/asic/" && cp "$ROOT/asic/flow/synth/run.sh" "$T/tree/qc18bacc/asic/flow/synth/" || exit 1
 Q=$T/tree/qc18bacc; RUN=$Q/fpga/run.sh; V=$T/v; nbad=0
+for i in 0 1 2; do echo "image $i" > "$V/img$i/img.txt"; done        # distinct images (run.sh refuses equal img.txt)
 
 cat > "$T/bin/vivado" << 'EOF'
 #!/usr/bin/env bash
@@ -21,7 +23,7 @@ synth)   echo "synth $QB_FPGA_PART" > synth.dcp; echo r > rpt/synth_x.rpt ;;
 impl)    echo "route ${STUB_ROUTE:-1}" > route.dcp; echo r > rpt/route_timing.rpt
          printf '%s\n' 'QB_FPGA_UNROUTED 0' 'QB_FPGA_ROUTE_ERRS 0' 'QB_FPGA_DRC_ERRS 0' 'QB_FPGA_LATCH route 0' 'QB_FPGA_BBOX route 0' \
              'QB_FPGA_WNS route 0.1' 'QB_FPGA_WHS route 0.1' "QB_FPGA_WPWS route ${STUB_WPWS:-4.3}" \
-             "QB_FPGA_CHECK_TIMING route no_clock 0 unconstrained_internal_endpoints 0 loops 0 latch_loops 0 multiple_clock 0 no_input_delay 0 no_output_delay 0 partial_input_delay 168 partial_output_delay 0 ${STUB_CT:-}" > "$log" ;;
+             "QB_FPGA_CHECK_TIMING route no_clock 0 constant_clock 0 pulse_width_clock 0 unconstrained_internal_endpoints 0 loops 0 latch_loops 0 multiple_clock 0 generated_clocks 0 no_input_delay 0 no_output_delay 0 partial_input_delay 168 partial_output_delay 0 ${STUB_CT:-}" > "$log" ;;
 netlist) echo v > qb_chip_funcsim.v ;;
 power)   echo p > rpt/power_x.rpt
          { echo 'QB_FPGA_POWER mode=vectorless total=1 dynamic=1 static=1 confidence=Medium matched=-'
@@ -94,6 +96,17 @@ t "B2 seeded: PASS line, 1 of 3 images done"  1 env STUB_SIM=short "$RUN" rtlsim
 t "L10 seeded: PASS line, exit status 1"      1 env STUB_SIM=rc1 "$RUN" rtlsim "$D" $(img)
 t "L10 good: 20000 log lines (head / SIGPIPE)" 0 env STUB_SIM=many "$RUN" rtlsim "$D" $(img)
 
+# ---- F22 B1: equal images hide a lost image reload (the buffer keeps image i - 1): refused
+D=$T/f22b1; mkdir -p "$V/dup" "$V/noimg"; cp "$V/img0/img.txt" "$V/dup/img.txt"
+t "F22 B1 good: synth"                                     0 "$RUN" synth "$D" xcstub 10
+t "F22 B1 seeded: rtlsim, img0 and a dir with the same img.txt" 1 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/dup"
+t "F22 B1 seeded: rtlsim, the same dir twice"                    1 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/img0"
+t "F22 B1 seeded: rtlsim, a dir without img.txt"                 1 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/noimg"
+t "F22 B1 good: rtlsim, 3 distinct images"                       0 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/img2"
+t "F22 B1 seeded: sim, equal img.txt"                            1 "$RUN" sim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/dup"
+t "F22 B1 good: sim, 3 distinct images"                          0 "$RUN" sim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/img2"
+t "F22 B1 seeded: sim with SAIF, equal img.txt"                  1 env QB_FPGA_SAIF="$D/b1.saif" "$RUN" sim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/dup"
+
 # ---- B3: outputs under <dir> only; the legacy call (no QBT_OUT) keeps the prog / image locations
 D=$T/b3
 t "B3 seeded: another run overwrites prog/../sim_chip_fpga_rtl.log" 1 env STUB_SIM=race STUB_RACE_LOG="$V/sim_chip_fpga_rtl.log" "$RUN" rtlsim "$D" $(img)
@@ -156,6 +169,11 @@ for c in loops latch_loops multiple_clock no_input_delay no_output_delay partial
 done
 t "F20 L2 seeded: WPWS -0.1"          1 env STUB_WPWS=-0.1 "$RUN" impl "$D" 10
 t "F20 L2 good: all 0, partial_input_delay 168, WPWS +4.3" 0 "$RUN" impl "$D" 10
+for c in constant_clock pulse_width_clock generated_clocks unexpandable_clocks; do
+    t "F22 L5 seeded: check_timing $c 3" 1 env STUB_CT="$c 3" "$RUN" impl "$D" 10
+done
+t "F22 L5 good: unexpandable_clocks 0 listed" 0 env STUB_CT="unexpandable_clocks 0" "$RUN" impl "$D" 10
+t "F22 L5 good: unexpandable_clocks not listed (Vivado 2024.2)" 0 "$RUN" impl "$D" 10
 
 # ---- F20 L3: SAIF power needs confidence High and >= 90 % of the nets matched; vectorless is not gated
 D=$T/f5; S=$T/f5.saif; export STUB_SAIF=$T/f5.in.saif
@@ -231,8 +249,55 @@ t "F21 good: prod sim with SAIF in sim (copied)" 0 env QB_FPGA_SAIF="$P/sim/k3.s
 cp "$P/sim/k3.saif" "$P/sim/k3.saif.ok" "$P/stage/"
 t "F21 good: prod power in p, dcp i/route.dcp, staged SAIF" 0 "$RUN" power "$P/p" "$P/i/route.dcp" 10 "$P/stage/k3.saif"
 for x in s i sim p; do t "F21 good: prod check $x" 0 "$RUN" check "$P/$x"; done
+# ---- F22 L3 / L4: the done verdict (prod layout s / i / sim / p from above)
+vd() { "$RUN" verdict "$@" | tee -a "$T/vd.out" | grep -q '^QB_FPGA_VERDICT PASS$'; }
+t "F22 L3 good: verdict PASS of the production layout" 0 vd "$P/s" "$P/i" "$P/sim" "$P/p"
+cp -r "$P/i" "$P/i2"; env STUB_ROUTE=2 "$RUN" impl "$P/i2" 10 > /dev/null
+t "F22 L3 seeded: power of an older route (re-impl in i2)" 1 vd "$P/s" "$P/i2" "$P/sim" "$P/p"
+cp -r "$P/sim" "$P/sim2"; echo other > "$P/sim2/synth.dcp"
+t "F22 L3 seeded: sim dir with another synth.dcp"        1 vd "$P/s" "$P/i" "$P/sim2" "$P/p"
+cp -r "$P/sim" "$P/sim3"; sed -i 's/images 3 done 3/images 2 done 2/' "$P/sim3/k3.saif.ok"
+t "F22 L3 seeded: SAIF record with a 2-image PASS line"  1 vd "$P/s" "$P/i" "$P/sim3" "$P/p"
+cp -r "$P/i" "$P/i4"; "$RUN" impl "$P/i4" 12 > /dev/null; "$RUN" power "$P/p4" "$P/i4/route.dcp" 12 "$P/stage/k3.saif" > /dev/null
+t "F22 L3 seeded: impl and power at 12 ns, synth at 10 ns"  1 vd "$P/s" "$P/i4" "$P/sim" "$P/p4"
+"$RUN" power "$P/p5" "$P/i/route.dcp" 10 > /dev/null
+t "F22 L3 seeded: vectorless power only"                 1 vd "$P/s" "$P/i" "$P/sim" "$P/p5"
+cp -r "$P/p" "$P/p6"; sed -i 's/confidence=High/confidence=Medium/' "$P/p6/power.log"
+t "F22 L3 seeded: power.log edited to confidence Medium" 1 vd "$P/s" "$P/i" "$P/sim" "$P/p6"
+cp -r "$P/i" "$P/i7"; sed -i 's/^QB_FPGA_WNS route 0.1/QB_FPGA_WNS route -1/' "$P/i7/impl.log"
+t "F22 L3 seeded: impl.log with a failing route WNS"     1 vd "$P/s" "$P/i7" "$P/sim" "$P/p"
+cp -r "$P/i" "$P/i8"; rm "$P/i8/route.dcp.src"
+t "F22 L3 seeded: no route.dcp.src"                      1 vd "$P/s" "$P/i8" "$P/sim" "$P/p"
+cp -r "$P/p" "$P/p9"; echo tampered >> "$P/p9/rpt/power_x.rpt"
+t "F22 L4 seeded: a power_* report other than the main out file edited: check" 1 "$RUN" check "$P/p9"
+t "F22 L3 seeded: same, verdict"                         1 vd "$P/s" "$P/i" "$P/sim" "$P/p9"
+t "F22 L3 good: verdict PASS again"                      0 vd "$P/s" "$P/i" "$P/sim" "$P/p"
+
 echo other > "$P/i/synth.dcp"
 t "F21 seeded: another synth.dcp next to the original record: impl" 1 "$RUN" impl "$P/i" 10
+# ---- F22 B2: QB_FPGA_IO is in the key of the synth and impl records
+D=$T/io1
+t "F22 B2 good: synth at io 0.4"                  0 env QB_FPGA_IO=0.4 "$RUN" synth "$D" xcstub 10
+t "F22 B2 seeded: impl at the default io 0.5"     1 "$RUN" impl "$D" 10
+t "F22 B2 good: impl at io 0.4"                   0 env QB_FPGA_IO=0.4 "$RUN" impl "$D" 10
+t "F22 B2 good: sim (record independent of io)"   0 "$RUN" sim "$D" $(img)
+t "F22 B2 good: power"                            0 "$RUN" power "$D" "$D/route.dcp" 10
+t "F22 B2 good: check"                            0 "$RUN" check "$D"
+sed -i 's/^io 0.4$/io 0.5/' "$D/synth.dcp.src"
+t "F22 B2 seeded: synth.dcp.src claims io 0.5: sim" 1 "$RUN" sim "$D" $(img)
+t "F22 B2 seeded: synth.dcp.src claims io 0.5: impl at 0.5" 1 "$RUN" impl "$D" 10
+
+# ---- F22 L6: files that are not sources do not invalidate the records; other tree files do
+D=$T/l6
+t "F22 L6 good: synth"                            0 "$RUN" synth "$D" xcstub 10
+mkdir -p "$Q/fpga/__pycache__" "$Q/hw/tb/__pycache__"; touch "$Q/fpga/__pycache__/a.pyc" "$Q/hw/tb/__pycache__/b.cpython-311.pyc" "$Q/hw/tb/x.pyc" "$Q/fpga/.run.sh.swp" "$Q/fpga/clk.xdc~"
+t "F22 L6 good: __pycache__, *.pyc, *.swp, *~ added: check" 0 "$RUN" check "$D"
+rm -rf "$Q/fpga/__pycache__" "$Q/hw/tb/__pycache__" "$Q/hw/tb/x.pyc" "$Q/fpga/.run.sh.swp" "$Q/fpga/clk.xdc~"
+echo x > "$Q/fpga/extra.txt"
+t "F22 L6 seeded: another file added under fpga: check" 1 "$RUN" check "$D"
+rm "$Q/fpga/extra.txt"
+t "F22 L6 good: check, tree as at synth"          0 "$RUN" check "$D"
+
 D=$T/k2
 t "F21 good: synth"                           0 "$RUN" synth "$D" xcstub 10
 t "F21 good: rtlsim"                            0 "$RUN" rtlsim "$D" $(img)
@@ -241,11 +306,13 @@ t "F21 seeded: rtlsim, source changed after synth" 1 "$RUN" rtlsim "$D" $(img)
 t "F21 refused rtlsim leaves no PASS log / logits" 0 absent "$D/rtlsim/sim_chip_fpga_rtl.log" "$D/rtlsim/logits_img0_fpga_rtl.txt"
 cp "$T/qb_chip.sv.good" "$Q/hw/rtl/qb_chip.sv"
 
-# ---- B2 / L4 of the real bench (Verilator, real vectors): the same image streamed 3 times
-if [ -n "${QB_TEST_PROG:-}" ] && [ -x "${QB_TEST_VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}" ]; then
+# ---- B2 / L4 / F22 B1 of the real bench (Verilator, real vectors): 3 distinct images
+if [ -n "${QB_TEST_PROG:-}" ] && [ -n "${QB_TEST_IMGS:-}" ] && [ -x "${QB_TEST_VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}" ]; then
     export VERILATOR=${QB_TEST_VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}; unset STUB_SIM
-    P=$QB_TEST_PROG; I=$QB_TEST_IMG; D=$T/real; mkdir -p "$T/nosched"; ln -sf "$I/img.txt" "$I/logits.txt" "$T/nosched/"
-    t "real good: rtlsim 3 images"                  0 "$RUN" rtlsim "$D" "$P" "$I" "$I" "$I"
+    P=$QB_TEST_PROG; read -r I1 I2 I3 <<< "$QB_TEST_IMGS"; D=$T/real; mkdir -p "$T/nosched"; ln -sf "$I1/img.txt" "$I1/logits.txt" "$T/nosched/"
+    t "real good: rtlsim 3 distinct images"         0 "$RUN" rtlsim "$D" "$P" "$I1" "$I2" "$I3"
+    t "real B1 seeded: rtlsim, the same image 3 times" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$I1" "$I1"
+    t "real B1 seeded: rtlsim, image 1 repeated at the end" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$I2" "$I1"
     t "real B2 seeded: rtlsim 0 images"             1 "$RUN" rtlsim "$D" "$P"
     t "real L4 seeded: image dir without sched.txt" 1 "$RUN" rtlsim "$D" "$P" "$T/nosched"
 fi

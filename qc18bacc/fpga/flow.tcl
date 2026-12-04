@@ -29,8 +29,12 @@ proc qb_wpws {tag} {
 proc qb_checks {tag} {
     set f [open rpt/${tag}_check_timing.rpt]; set ct [read $f]; close $f
     set l "QB_FPGA_CHECK_TIMING $tag"
-    foreach k {no_clock unconstrained_internal_endpoints loops latch_loops multiple_clock no_input_delay no_output_delay
-               partial_input_delay partial_output_delay} { append l " $k [qb_re "checking $k \\((\\d+)\\)" $ct $k]" }
+    foreach k {no_clock constant_clock pulse_width_clock unconstrained_internal_endpoints loops latch_loops multiple_clock
+               generated_clocks no_input_delay no_output_delay partial_input_delay partial_output_delay} {
+        append l " $k [qb_re "checking $k \\((\\d+)\\)" $ct $k]"
+    }
+    # unexpandable_clocks: a category of some Vivado versions only (2024.2 does not list it): reported when listed
+    if {[regexp {checking unexpandable_clocks \((\d+)\)} $ct -> v]} { append l " unexpandable_clocks $v" }
     puts $l
     puts "QB_FPGA_LATCH $tag [llength [get_cells -quiet -hier -filter {PRIMITIVE_SUBGROUP == latch}]]"
     puts "QB_FPGA_BBOX $tag [llength [get_cells -quiet -hier -filter {IS_BLACKBOX}]]"
