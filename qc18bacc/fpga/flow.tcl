@@ -5,9 +5,12 @@
 #                  power: QB_FPGA_DCP (route.dcp, must be fully routed) -> report_power vectorless, rpt/power_vectorless.rpt; with QB_FPGA_SAIF
 #                         (saif_prep of run.sh) read_saif -strip_path QB_FPGA_SAIF_STRIP -> rpt/power_saif*
 #   QB_FPGA_PART   part (synth);  QB_FPGA_PERIOD  clock period, ns;  QB_FPGA_IO  port path budget / period;  QB_FPGA_XDC  clk.xdc
+#   QB_FPGA_FLOOR  impl floorplan: off | pe (floor_pe.tcl: one non-exclusive pblock per PE, after link, before opt / place;
+#                  QB_FPGA_FLOOR / QB_FPGA_FLOOR_UTIL lines)
 #   QB_FPGA_JOBS   threads
 # Every step ends with QB_FPGA_DONE <step> or exits non-zero.
 set step $::env(QB_FPGA_STEP)
+set qb_here [file dirname [file normalize [info script]]]
 set_param general.maxThreads $::env(QB_FPGA_JOBS)
 file mkdir rpt
 
@@ -99,12 +102,15 @@ switch $step {
         open_checkpoint synth.dcp
         reset_timing                                     ;# the impl period / port delays replace those of synth
         read_xdc -unmanaged $::env(QB_FPGA_XDC)
+        set floor $::env(QB_FPGA_FLOOR)
+        if {$floor eq "pe"} { source $qb_here/floor_pe.tcl; qb_floor_pe } elseif {$floor ne "off"} { error "QB_FPGA_FLOOR: off | pe" }
         # Fanout: synthesis merges the RTL's identical broadcast registers into single drivers of 1K-34K loads, routed
         # across SLRs.  opt_design -hier_fanout_limit replicates drivers above 512 loads along the load hierarchy
         # (where it finds an eligible module: 47 clones on the f0 netlist); phys_opt AggressiveFanoutOpt after
         # place; a post-route phys_opt on the routed critical paths
         opt_design -hier_fanout_limit 512
         place_design
+        if {$floor eq "pe"} { qb_floor_util }
         phys_opt_design -directive AggressiveFanoutOpt
         write_checkpoint -force place.dcp
         route_design
