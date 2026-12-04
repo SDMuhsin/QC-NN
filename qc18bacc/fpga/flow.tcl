@@ -1,7 +1,7 @@
 # Non-project Vivado flow of qb_chip, out of context (no package pins); called by run.sh in the run directory.
 #   QB_FPGA_STEP   synth: sources (srcs.tcl: QB_DEFS, QB_SRCS) -> synth.dcp + rpt/synth_*
 #                  impl:  synth.dcp -> opt / place / phys_opt / route / phys_opt -> route.dcp + rpt/route_*
-#                  netlist: synth.dcp -> qb_chip_funcsim.v (functional simulation netlist, UNISIM primitives)
+#                  netlist: route.dcp -> qb_chip_funcsim.v (functional simulation netlist of the routed design, UNISIM primitives)
 #                  power: QB_FPGA_DCP (route.dcp, must be fully routed) -> report_power vectorless, rpt/power_vectorless.rpt; with QB_FPGA_SAIF
 #                         (saif_prep of run.sh) read_saif -strip_path QB_FPGA_SAIF_STRIP -> rpt/power_saif*
 #   QB_FPGA_PART   part (synth);  QB_FPGA_PERIOD  clock period, ns;  QB_FPGA_IO  port path budget / period;  QB_FPGA_XDC  clk.xdc
@@ -122,7 +122,7 @@ switch $step {
         qb_checks route
     }
     netlist {
-        open_checkpoint synth.dcp
+        open_checkpoint route.dcp                        ;# the routed design: what is placed and routed is what the GLS simulates
         write_verilog -mode funcsim -force qb_chip_funcsim.v
     }
     power {

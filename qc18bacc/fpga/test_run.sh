@@ -24,7 +24,7 @@ impl)    echo "route ${STUB_ROUTE:-1}" > route.dcp; echo r > rpt/route_timing.rp
          printf '%s\n' 'QB_FPGA_UNROUTED 0' 'QB_FPGA_ROUTE_ERRS 0' 'QB_FPGA_DRC_ERRS 0' 'QB_FPGA_LATCH route 0' 'QB_FPGA_BBOX route 0' \
              'QB_FPGA_WNS route 0.1' 'QB_FPGA_WHS route 0.1' "QB_FPGA_WPWS route ${STUB_WPWS:-4.3}" \
              "QB_FPGA_CHECK_TIMING route no_clock 0 constant_clock 0 pulse_width_clock 0 unconstrained_internal_endpoints 0 loops 0 latch_loops 0 multiple_clock 0 generated_clocks 0 no_input_delay 0 no_output_delay 0 partial_input_delay 168 partial_output_delay 0 ${STUB_CT:-}" > "$log" ;;
-netlist) echo v > qb_chip_funcsim.v ;;
+netlist) { echo v; cat route.dcp; } > qb_chip_funcsim.v ;;
 power)   echo p > rpt/power_x.rpt
          { echo 'QB_FPGA_POWER mode=vectorless total=1 dynamic=1 static=1 confidence=Medium matched=-'
            [ -z "$QB_FPGA_SAIF" ] || echo "QB_FPGA_POWER mode=saif total=1 dynamic=1 static=1 confidence=${STUB_CONF:-High} matched=${STUB_MATCH:-95/100}"; } > "$log" ;;
@@ -76,8 +76,8 @@ img() { echo "$V/prog" "$V/img0" "$V/img1" "$V/img2"; }
 # ---- B1: provenance covers the content of the source files
 D=$T/b1
 t "B1 good: synth"          0 "$RUN" synth "$D" xcstub 10
-t "B1 good: sim"            0 "$RUN" sim "$D" $(img)
 t "B1 good: impl"           0 "$RUN" impl "$D" 10
+t "B1 good: sim"            0 "$RUN" sim "$D" $(img)
 t "B1 good: power"          0 "$RUN" power "$D" "$D/route.dcp" 10
 t "B1 good: rtlsim"         0 "$RUN" rtlsim "$D" $(img)
 cp "$Q/hw/rtl/qb_chip.sv" "$T/qb_chip.sv.good"; echo '// deployed commit B' >> "$Q/hw/rtl/qb_chip.sv"
@@ -99,6 +99,7 @@ t "L10 good: 20000 log lines (head / SIGPIPE)" 0 env STUB_SIM=many "$RUN" rtlsim
 # ---- F22 B1: equal images hide a lost image reload (the buffer keeps image i - 1): refused
 D=$T/f22b1; mkdir -p "$V/dup" "$V/noimg"; cp "$V/img0/img.txt" "$V/dup/img.txt"
 t "F22 B1 good: synth"                                     0 "$RUN" synth "$D" xcstub 10
+t "F22 B1 good: impl"                                      0 "$RUN" impl "$D" 10
 t "F22 B1 seeded: rtlsim, img0 and a dir with the same img.txt" 1 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/dup"
 t "F22 B1 seeded: rtlsim, the same dir twice"                    1 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/img0"
 t "F22 B1 seeded: rtlsim, a dir without img.txt"                 1 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/noimg"
@@ -145,8 +146,8 @@ rm -rf "$T/tree2"; cp -a "$T/tree" "$T/tree2"; echo '// tree 2' >> "$T/tree2/qc1
 t "F20 B2 seeded: tree 2 sim on the dir of tree 1"   1 "$RUN2" sim "$D" $(img)
 t "F20 B2 seeded: tree 2 impl on the dir of tree 1"  1 "$RUN2" impl "$D" 10
 t "F20 B2 seeded: tree 2 power on the dir of tree 1" 1 "$RUN2" power "$D" "$D/route.dcp" 10
-t "F20 B2 good: tree 1 sim"                          0 "$RUN" sim "$D" $(img)
 t "F20 B2 good: tree 1 impl (the refused impl deleted the route)" 0 "$RUN" impl "$D" 10
+t "F20 B2 good: tree 1 sim"                          0 "$RUN" sim "$D" $(img)
 t "F20 B2 good: tree 1 power"                        0 "$RUN" power "$D" "$D/route.dcp" 10
 
 # ---- F20 L1: stale outputs
@@ -240,12 +241,14 @@ t "F21 seeded: identical tree at another path: sim" 1 "$T/tree3/qc18bacc/fpga/ru
 t "F21 seeded: srcs over the srcs.tcl of a synth record" 1 "$RUN" srcs "$D"
 t "F21 seeded: <dir> inside the tree"           1 "$RUN" rtlsim "$Q/fpga/run1" $(img)
 rm -rf "$Q/fpga/run1"
-# production layout: synth in s, its three files copied to i (impl) and sim (GLS), SAIF + .ok staged, power in p
+# production layout: synth in s, its three files copied to i (impl); those and i's route.dcp + route.dcp.src copied to sim (GLS of the
+# routed netlist), SAIF + .ok staged, power in p
 P=$T/k3; mkdir -p "$P/i" "$P/sim" "$P/stage"
 t "F21 good: prod synth in s"                    0 "$RUN" synth "$P/s" xcstub 10
-cp "$P/s/synth.dcp" "$P/s/synth.dcp.src" "$P/s/srcs.tcl" "$P/i/"; cp "$P/s/synth.dcp" "$P/s/synth.dcp.src" "$P/s/srcs.tcl" "$P/sim/"
+cp "$P/s/synth.dcp" "$P/s/synth.dcp.src" "$P/s/srcs.tcl" "$P/i/"
 t "F21 good: prod impl in i (copied synth files)" 0 "$RUN" impl "$P/i" 10
-t "F21 good: prod sim with SAIF in sim (copied)" 0 env QB_FPGA_SAIF="$P/sim/k3.saif" "$RUN" sim "$P/sim" $(img)
+cp "$P/s/synth.dcp" "$P/s/synth.dcp.src" "$P/s/srcs.tcl" "$P/i/route.dcp" "$P/i/route.dcp.src" "$P/sim/"      # F23: sim after impl
+t "F21 good: prod sim with SAIF in sim (copied synth + route files)" 0 env QB_FPGA_SAIF="$P/sim/k3.saif" "$RUN" sim "$P/sim" $(img)
 cp "$P/sim/k3.saif" "$P/sim/k3.saif.ok" "$P/stage/"
 t "F21 good: prod power in p, dcp i/route.dcp, staged SAIF" 0 "$RUN" power "$P/p" "$P/i/route.dcp" 10 "$P/stage/k3.saif"
 for x in s i sim p; do t "F21 good: prod check $x" 0 "$RUN" check "$P/$x"; done
@@ -272,6 +275,74 @@ cp -r "$P/p" "$P/p9"; echo tampered >> "$P/p9/rpt/power_x.rpt"
 t "F22 L4 seeded: a power_* report other than the main out file edited: check" 1 "$RUN" check "$P/p9"
 t "F22 L3 seeded: same, verdict"                         1 vd "$P/s" "$P/i" "$P/sim" "$P/p9"
 t "F22 L3 good: verdict PASS again"                      0 vd "$P/s" "$P/i" "$P/sim" "$P/p"
+
+# ---- F23: done needs the GLS + SAIF of the netlist of the impl dir's route.dcp (prod layout s / i / sim / p from above)
+D=$T/f23a; mkdir -p "$D"; cp "$P/s/synth.dcp" "$P/s/synth.dcp.src" "$P/s/srcs.tcl" "$D/"
+t "F23 seeded: sim in a dir without route.dcp (synth only)"  1 "$RUN" sim "$D" $(img)
+cp "$P/i/route.dcp" "$D/"
+t "F23 seeded: sim, route.dcp without route.dcp.src"         1 "$RUN" sim "$D" $(img)
+t "F23 good: records of the prod layout name route.dcp"      0 bash -c "grep -q '^in route.dcp' '$P/sim/qb_chip_funcsim.v.src' '$P/sim/k3.saif.ok' '$P/p/power.src' && grep -q '^in qb_chip_funcsim.v' '$P/sim/k3.saif.ok' && ! grep -q '^in synth.dcp' '$P/sim/qb_chip_funcsim.v.src' '$P/sim/k3.saif.ok'"
+cp -r "$P/sim" "$P/sim_syn"; sed -i 's/^in route.dcp /in synth.dcp /' "$P/sim_syn/k3.saif.ok"
+t "F23 seeded: verdict, SAIF record of a synth netlist (in synth.dcp)" 1 vd "$P/s" "$P/i" "$P/sim_syn" "$P/p"
+m1=$(md5sum < "$P/i/route.dcp" | cut -c1-32)
+# a second route (i2, STUB_ROUTE=2): its own sim dir (copied route files), SAIF and power
+cp -r "$P/sim" "$P/sim_r2"; cp "$P/i2/route.dcp" "$P/i2/route.dcp.src" "$P/sim_r2/"
+t "F23 good: sim with SAIF on the second route (copied)"      0 env QB_FPGA_SAIF="$P/sim_r2/r2.saif" "$RUN" sim "$P/sim_r2" $(img)
+t "F23 sim of the second route deleted the SAIF record of the first" 0 absent "$P/sim_r2/k3.saif" "$P/sim_r2/k3.saif.ok"
+mkdir -p "$P/stage_r2"; cp "$P/sim_r2/r2.saif" "$P/sim_r2/r2.saif.ok" "$P/stage_r2/"
+t "F23 seeded: power with the SAIF of another route.dcp"      1 "$RUN" power "$P/p_x" "$P/i2/route.dcp" 10 "$P/stage/k3.saif"
+t "F23 good: power of the second route with its SAIF"         0 "$RUN" power "$P/p_r2" "$P/i2/route.dcp" 10 "$P/stage_r2/r2.saif"
+t "F23 good: verdict PASS of the second route (s / i2 / sim_r2 / p_r2)" 0 vd "$P/s" "$P/i2" "$P/sim_r2" "$P/p_r2"
+t "F23 seeded: verdict, sim dir of the first route, impl dir of the second" 1 vd "$P/s" "$P/i2" "$P/sim" "$P/p_r2"
+t "F23 seeded: verdict, sim dir of the second route, impl dir of the first" 1 vd "$P/s" "$P/i" "$P/sim_r2" "$P/p"
+cp -r "$P/sim_r2" "$P/sim_r2b"; sed -i "s/^in route.dcp .*/in route.dcp $m1/" "$P/sim_r2b/r2.saif.ok"
+t "F23 seeded: verdict, SAIF record names the other route.dcp" 1 vd "$P/s" "$P/i2" "$P/sim_r2b" "$P/p_r2"
+t "F23 good: verdict PASS of the first route again"           0 vd "$P/s" "$P/i" "$P/sim" "$P/p"
+
+# ---- F23 L1: relative <dcp> / <saif> (vivado_run cds into the dir)
+t "F23 L1 good: power with relative dcp and saif"             0 bash -c "cd '$P' && '$RUN' power p_rel i/route.dcp 10 stage/k3.saif"
+t "F23 L1 good: its verdict PASS"                             0 vd "$P/s" "$P/i" "$P/sim" "$P/p_rel"
+cp -r "$P/sim" "$P/sim_rel"
+t "F23 L1 good: sim with a relative SAIF path"                0 bash -c "cd '$P' && QB_FPGA_SAIF=sim_rel/rel.saif '$RUN' sim sim_rel $(img)"
+
+# ---- F23 L2: stale SAIF records of a dir are deleted by the steps that invalidate them; two records of one SAIF are refused
+D=$T/f23l2
+t "F23 L2 good: synth, impl, sim with a SAIF in the dir"      0 bash -c "'$RUN' synth '$D' xcstub 10 && '$RUN' impl '$D' 10 && QB_FPGA_SAIF='$D/old.saif' '$RUN' sim '$D' $(img)"
+t "F23 L2 good: check with the SAIF record"                   0 "$RUN" check "$D"
+t "F23 L2 good: re-synth (another part), impl"                0 bash -c "'$RUN' synth '$D' xcother 10 && '$RUN' impl '$D' 10"
+t "F23 L2 re-synth deleted the old SAIF and its record"       0 absent "$D/old.saif" "$D/old.saif.ok"
+t "F23 L2 seeded: stale record after re-synth: check passes"  0 "$RUN" check "$D"
+mkdir -p "$D/sub"
+t "F23 L2 good: sim with a SAIF in a subdir"                  0 env QB_FPGA_SAIF="$D/sub/new.saif" "$RUN" sim "$D" $(img)
+t "F23 L2 good: re-impl deletes it"                           0 bash -c "'$RUN' impl '$D' 10 && [ ! -e '$D/sub/new.saif.ok' ]"
+cp -r "$P/sim" "$P/sim_dup"; cp "$P/sim/k3.saif" "$P/sim_dup/dup.saif"; cp "$P/sim/k3.saif.ok" "$P/sim_dup/dup.saif.ok"
+t "F23 L2 good: check of the dir with the duplicate record"   0 "$RUN" check "$P/sim_dup"
+t "F23 L2 seeded: verdict, two records of the SAIF of power.src (ambiguous)" 1 vd "$P/s" "$P/i" "$P/sim_dup" "$P/p"
+
+# ---- F23 L3: periods are numbers
+cp -r "$P/i" "$P/i10"
+t "F23 L3 good: impl and power at 10.0 (synth 10)"            0 bash -c "'$RUN' impl '$P/i10' 10.0 && '$RUN' power '$P/p10' '$P/i10/route.dcp' 10.0 '$P/stage/k3.saif'"
+t "F23 L3 good: verdict PASS with 10.0 vs 10"                 0 vd "$P/s" "$P/i10" "$P/sim" "$P/p10"
+t "F23 L3 good: verdict PASS with 1e1 vs 10 (power)"          0 bash -c "'$RUN' power '$P/p10b' '$P/i10/route.dcp' 1e1 '$P/stage/k3.saif' && '$RUN' verdict '$P/s' '$P/i10' '$P/sim' '$P/p10b' | grep -q '^QB_FPGA_VERDICT PASS$'"
+cp -r "$P/i" "$P/i11"
+t "F23 L3 seeded: impl at 0"                                  1 "$RUN" impl "$P/i11" 0
+t "F23 L3 seeded: impl at abc"                                1 "$RUN" impl "$P/i11" abc
+t "F23 L3 seeded: impl at 12 (period differs): verdict"       1 bash -c "'$RUN' impl '$P/i11' 12 && '$RUN' power '$P/p11' '$P/i11/route.dcp' 12 '$P/stage/k3.saif' && '$RUN' verdict '$P/s' '$P/i11' '$P/sim' '$P/p11' | grep -q '^QB_FPGA_VERDICT PASS$'"
+
+# ---- F23 L4: a SAIF input that is the output power.saif of the power dir
+mkdir -p "$P/p_l4"; cp "$P/stage/k3.saif" "$P/p_l4/power.saif"; cp "$P/stage/k3.saif.ok" "$P/p_l4/power.saif.ok"
+t "F23 L4 seeded: power with the SAIF input <power dir>/power.saif" 1 "$RUN" power "$P/p_l4" "$P/i/route.dcp" 10 "$P/p_l4/power.saif"
+t "F23 L4 the refused power left its input"                   0 present "$P/p_l4/power.saif" "$P/p_l4/power.saif.ok"
+t "F23 L4 good: power, SAIF input named otherwise, same dir"  0 bash -c "cp '$P/stage/k3.saif' '$P/stage/k3.saif.ok' '$P/p_l4/' && '$RUN' power '$P/p_l4' '$P/i/route.dcp' 10 '$P/p_l4/k3.saif'"
+
+# ---- F23 L5: the SAIF record anywhere under the sim dir
+cp -r "$P/sim" "$P/sim_deep"; mkdir -p "$P/sim_deep/saifs/a"; mv "$P/sim_deep/k3.saif" "$P/sim_deep/k3.saif.ok" "$P/sim_deep/saifs/a/"
+t "F23 L5 good: verdict, record in a subdir of the sim dir"   0 vd "$P/s" "$P/i" "$P/sim_deep" "$P/p"
+cp -r "$P/sim_deep" "$P/sim_deep2"; echo x >> "$P/sim_deep2/saifs/a/k3.saif"
+t "F23 L5 seeded: verdict, SAIF of the subdir record edited"  1 vd "$P/s" "$P/i" "$P/sim_deep2" "$P/p"
+rm -rf "$P/sim_deep3"; cp -r "$P/sim_deep" "$P/sim_deep3"; rm -r "$P/sim_deep3/saifs"
+t "F23 L5 seeded: verdict, no SAIF record under the sim dir"  1 vd "$P/s" "$P/i" "$P/sim_deep3" "$P/p"
+
 
 echo other > "$P/i/synth.dcp"
 t "F21 seeded: another synth.dcp next to the original record: impl" 1 "$RUN" impl "$P/i" 10

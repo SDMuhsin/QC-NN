@@ -38,14 +38,14 @@ module tb_qb_chip;
     qb_chip dut (.*);
 `ifdef QBT_VSAIF
     // R4 gate-level power hook (VCS, +define+QBT_GLS+QBT_VSAIF): toggle counts of the whole DUT over the steady-state
-    // interval [go of image 1, go of image 2) -> SAIF +vsaif=<file> (impl/r4/gls.sh).
+    // interval [go of image 1, go of image 2) -> SAIF +vsaif=<file> (fpga/run.sh sim, QB_FPGA_SAIF).
     string vsaif_fn;
     int vsaif_c0;
     initial if (!$value$plusargs("vsaif=%s", vsaif_fn)) vsaif_fn = "qb_chip_gls.saif";
 `endif
 `ifdef QBT_SAIF
     // R4 power hook: SAIF of the whole run from time 0 (Verilator --trace-saif), stopped ($finish) at the go of image
-    // +saif_stop=<k>; the steady-state window [go k-1, go k) = difference of two runs (impl/r4/saif_window.py).
+    // +saif_stop=<k>; the steady-state window [go k-1, go k) = difference of two runs (the R4 scripts that drove this are gone from the tree).
     int saif_stop;
     initial begin
         if (!$value$plusargs("saif_stop=%d", saif_stop)) saif_stop = -1;

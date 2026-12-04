@@ -4,16 +4,20 @@
 #   run.sh impl   <dir> <period>          opt / place / phys_opt / route / phys_opt of synth.dcp -> route.dcp, rpt/route_*;
 #                                         QB_FPGA_IMPL_PASS | QB_FPGA_IMPL_FAIL <reasons> (impl_gate)
 #   run.sh power  <dir> <dcp> <period> [saif]  report_power of <dcp> (route.dcp of a PASS impl): vectorless, + SAIF-annotated
-#                                         with <saif> (of a PASS sim of the synth.dcp next to <dcp>; -> power.saif, saif_prep)
-#                                         -> rpt/power_*; a SAIF run needs confidence High and >= 90 % of the design nets matched
+#                                         with <saif> (of a PASS sim of that same route.dcp; -> power.saif, saif_prep; <dir>/power.saif
+#                                         is the output, not an input) -> rpt/power_*; a SAIF run needs confidence High and >= 90 %
+#                                         of the design nets matched.  <dcp> and <saif> may be relative paths
 #   run.sh sim    <dir> <prog> <img>...   bench hw/tb/run_tb_chip.sh's tb_qb_chip (gate-level mode QBT_GLS) on the functional
-#                                         netlist of synth.dcp (netlist step) -> <dir>/<sim>/{sim.log, logits_img<i>_fpga_net.txt}
+#                                         netlist of the ROUTED design (netlist step: write_verilog -mode funcsim of <dir>/route.dcp, so
+#                                         after impl) -> <dir>/<sim>/{sim.log, logits_img<i>_fpga_net.txt}.  <dir> holds synth.dcp,
+#                                         synth.dcp.src, srcs.tcl, route.dcp, route.dcp.src (copies of the synth and impl dirs are fine)
 #   run.sh rtlsim <dir> <prog> <img>...   reference: the same bench (Verilator) on the RTL of qb_chip.f (>= 1 image; sim and rtlsim refuse two images with equal img.txt)
 #                                         -> <dir>/qb_chip_fpga_rtl, <dir>/rtlsim/{sim_chip_fpga_rtl.log, logits_img<i>_fpga_rtl.txt}
 #   run.sh srcs   <dir>                   only the resolved defines / sources (<dir>/srcs.tcl; refused next to a synth record)
 #   run.sh check  <dir>                   verify every provenance record <dir>/*.src, <dir>/*.ok (prov_ok) and re-hash every out file
 #   run.sh verdict <synth dir> <impl dir> <sim dir> <power dir>   QB_FPGA_VERDICT PASS | FAIL <reasons> (verdict, below)
-# Provenance: every artifact has a record (synth.dcp.src, route.dcp.src, qb_chip_funcsim.v.src, <saif>.ok, power.src) with
+# Provenance: every artifact has a record (synth.dcp.src, route.dcp.src, qb_chip_funcsim.v.src (in route.dcp), <saif>.ok (in route.dcp and
+# the netlist), power.src) with
 # "key <prov_key>", "part", "period", "out <basename> <md5>" (the artifact) and "in <basename> <md5>" (its direct inputs), "io".  prov_key =
 # md5 of (a) the content of every file of prov_files: all files under qc18bacc/fpga, hw/rtl, hw/tb, every $HERE/<path> named
 # in run.sh and hw/tb/run_tb_chip.sh (asic/flow/synth/run.sh: R10W; asic/tech files of QBT_TECH) and every file list /
@@ -24,14 +28,15 @@
 # md5 of the artifact, an in entry with the md5 of each input it reads (content, not location: copies between dirs are
 # accepted; between hosts only at the same absolute tree path, (e)), and key = prov_key of the invoking tree with the record's part, period, io: the part comes from synth
 # (synth.dcp.src) and is inherited by every later record; the period is that of the writing step (synth default 10 for
-# synth.dcp / netlist / SAIF; the impl period for route.dcp; the power period for power.src, = the dcp clock, flow.tcl),
-# so an impl period other than the synth period is legitimate.  A step that writes a record also refuses a tree that
+# synth.dcp; the impl period for route.dcp, netlist and SAIF; the power period for power.src, = the dcp clock, flow.tcl),
+# so an impl period other than the synth period is legitimate.  Periods are normalised numbers (10, 10.0 and 1e1 are "10").  A step that writes a record also refuses a tree that
 # changed while it ran (prov_same).  Each step first deletes its own outputs (and those that depend on them), before any
 # check: a refused or failed step leaves no PASS-looking evidence.  <dir> must not lie inside qc18bacc/fpga or hw.
 # period in ns; port path budget QB_FPGA_IO x period (default 0.5, clk.xdc).  SAIF: the DUT instance path
 # QB_FPGA_SAIF_STRIP (default tb_qb_chip/dut, the instance of hw/tb/tb_qb_chip.sv).  Vivado: QB_VIVADO_SETTINGS
 # (settings64.sh, sourced when vivado is not on PATH); threads QB_FPGA_JOBS (default 8).  sim: QB_FPGA_SIM vcs (default;
 # VCS of QB_VCS_HOME, else PATH; extra options QB_FPGA_VCS) | xsim (extra xelab QB_FPGA_XELAB); QB_FPGA_SAIF=<file> (sim).
+# Done = verdict: the GLS and SAIF that count are those of the routed netlist (there is no GLS of the synth netlist).
 # Log <dir>/<step>.log; exit non-zero unless Vivado exits 0 with QB_FPGA_DONE.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); QROOT=$(dirname "$HERE"); TB=$QROOT/hw/tb
@@ -134,18 +139,21 @@ prov_ok() {
         [ "$(rec "$r" key)" = "$(prov_key "$(rec "$r" part)" "$(rec "$r" period)" "$(rec "$r" io)")" ] ||
         { echo "QB_FPGA_FAIL: $r: its key is not that of this tree $QROOT (files, $PROV_V) at its part / period / io"; return 1; }
 }
-# clean <dir> <step>: the step's previous outputs and those of the steps that read them (first, before any check)
+# clean <dir> <step>: the step's previous outputs and those of the steps that read them (first, before any check).  The routed
+# netlist, and with it every SAIF record of <dir> (*.saif, *.saif.ok at any depth) and the sim outputs, depends on route.dcp
 clean() {
     local p='power.log rpt/power_* power.saif power.src' i='place.dcp route.dcp route.dcp.src impl.log rpt/route_*' o
     local n='qb_chip_funcsim.v qb_chip_funcsim.v.src netlist.log' r='rtlsim/sim_chip_fpga_rtl.log rtlsim/logits_img*_fpga_rtl.txt'
+    local s='vcs/sim.log xsim/sim.log vcs/logits_img*_fpga_net.txt xsim/logits_img*_fpga_net.txt'
     case $2 in
     synth)   o="srcs.tcl synth.dcp synth.dcp.src synth.log rpt/synth_* $i $p $n $r"; rm -rf "$1/vcs" "$1/xsim" || return 1 ;;
-    impl)    o="$i $p" ;;
+    impl)    o="$i $p $n"; rm -rf "$1/vcs" "$1/xsim" || return 1 ;;
     netlist) o=$n ;;
-    sim)     o='vcs/sim.log xsim/sim.log vcs/logits_img*_fpga_net.txt xsim/logits_img*_fpga_net.txt' ;;
+    sim)     o=$s ;;
     power)   o=$p ;;
     rtlsim)  o=$r ;;
     esac
+    case $2 in synth|impl|netlist|sim) find "$1" -type f \( -name '*.saif' -o -name '*.saif.ok' \) -delete || return 1 ;; esac
     (cd "$1" && rm -f $o)
 }
 # saif_prep <saif> <strip> <period> <out>: the SAIF of a zero-delay bench run as Vivado reads it, -> <out>
@@ -260,14 +268,15 @@ rtlsim() {
     "$TB/run_tb_chip.sh" run "$@" || return 1
     grep -q "^QB_CHIP_TB images $(($# - 1)) done $(($# - 1)) .* PASS\$" "$r/sim_chip_fpga_rtl.log"
 }
-# netlist <dir>: the netlist step of <dir>/synth.dcp (prov_ok); on a pass qb_chip_funcsim.v.src (part / period of synth.dcp.src)
+# netlist <dir>: the netlist step of <dir>/route.dcp (dcp_ok: the route.dcp of a PASS impl): write_verilog -mode funcsim of the
+# routed design; on a pass qb_chip_funcsim.v.src (part / period of route.dcp.src, in route.dcp)
 netlist() {
-    local k=$1/synth.dcp.src
-    clean "$1" netlist && prov_ok "$k" "$1/synth.dcp" "$1/srcs.tcl" && vivado_run "$1" netlist && prov_same && prov_ok "$k" "$1/synth.dcp" &&
-        prov_write "$1/qb_chip_funcsim.v.src" "$(rec "$k" part)" "$(rec "$k" period)" - "" "$1/qb_chip_funcsim.v" -- "$1/synth.dcp"
+    local k=$1/route.dcp.src
+    clean "$1" netlist && dcp_ok "$1/route.dcp" && vivado_run "$1" netlist && prov_same && dcp_ok "$1/route.dcp" &&
+        prov_write "$1/qb_chip_funcsim.v.src" "$(rec "$k" part)" "$(rec "$k" period)" - "" "$1/qb_chip_funcsim.v" -- "$1/route.dcp"
 }
-# sim <dir> <prog> <img>...: prov_ok of synth.dcp.src, netlist step (unless prov_ok of qb_chip_funcsim.v.src from this
-# synth.dcp), the defines of <dir>/srcs.tcl (an input of synth.dcp.src: those synth read), then the bench in its gate-level mode
+# sim <dir> <prog> <img>...: dcp_ok of <dir>/route.dcp, netlist step (unless prov_ok of qb_chip_funcsim.v.src from this
+# route.dcp), the defines of <dir>/srcs.tcl (an input of synth.dcp.src: those synth read), then the bench in its gate-level mode
 # (QBT_GLS: ports only, no internal taps) on netlist + glbl + the UNISIM models of the Vivado install, simulator
 # QB_FPGA_SIM (vcs: default; xsim) in <dir>/<simulator>.  The bench has no timescale; it gets 1 us (clock period 10 us),
 # so glbl's power-on GSR (100 ns, register INIT values) ends long before its first edge / host write (at 5 us / 30 us;
@@ -275,10 +284,10 @@ netlist() {
 # QB_FPGA_SAIF=<file> (vcs, >= 3 images): SAIF of the DUT instance (names of the netlist's qb_chip) over the inference
 # window of image 1, [go of image 1, go of image 2), via the bench's QBT_VSAIF hook (QB_CHIP_VSAIF line in sim.log).
 # It, <file>.ok, sim.log and logits are deleted first; on a PASS run (simulator exit status 0 and the bench's PASS line)
-# <file>.ok is its record: the PASS line, key / part / period of synth.dcp.src, out the SAIF, in synth.dcp and the netlist
+# <file>.ok is its record: the PASS line, key / part / period of route.dcp.src, out the SAIF, in route.dcp and the netlist
 # (checked by power: saif_ok), otherwise no SAIF is left.
 sim() {
-    local d=$1 p i=0 a=() x s=${QB_FPGA_SIM:-vcs} m=() sv= rc k=$1/synth.dcp.src; shift
+    local d=$1 p i=0 a=() x s=${QB_FPGA_SIM:-vcs} m=() sv= rc k=$1/route.dcp.src; shift
     clean "$d" sim || return 1
     if [ -n "${QB_FPGA_SAIF:-}" ]; then sv=$(realpath -m "$QB_FPGA_SAIF") && rm -f "$sv" "$sv.ok" || return 1; fi
     [ $# -ge 2 ] || { echo "QB_FPGA_FAIL: sim <dir> <prog> <img>..."; return 1; }
@@ -286,9 +295,9 @@ sim() {
     for x in "$@"; do x=$(realpath -e "$x") || return 1; m+=("$x"); done     # the simulator runs in <dir>/<sim>
     p=${m[0]}; set -- "${m[@]:1}"
     distinct_imgs "$@" || return 1
-    prov_ok "$k" "$d/synth.dcp" "$d/srcs.tcl" || return 1
-    prov_ok "$d/qb_chip_funcsim.v.src" "$d/qb_chip_funcsim.v" "$d/synth.dcp" > /dev/null || netlist "$d" || return 1
-    prov_ok "$d/qb_chip_funcsim.v.src" "$d/qb_chip_funcsim.v" "$d/synth.dcp" || return 1
+    dcp_ok "$d/route.dcp" || return 1
+    prov_ok "$d/qb_chip_funcsim.v.src" "$d/qb_chip_funcsim.v" "$d/route.dcp" > /dev/null || netlist "$d" || return 1
+    prov_ok "$d/qb_chip_funcsim.v.src" "$d/qb_chip_funcsim.v" "$d/route.dcp" || return 1
     vivado_env
     mkdir -p "$d/$s" && cd "$d/$s" || return 1
     case $s in
@@ -315,13 +324,13 @@ sim() {
     fi
     [ -z "$sv" ] && return 0
     [ -s "$sv" ] || { echo "QB_FPGA_FAIL: no SAIF $sv"; return 1; }
-    prov_same && prov_ok "$k" "$d/synth.dcp" && prov_write "$sv.ok" "$(rec "$k" part)" "$(rec "$k" period)" - "$(grep -m 1 '^QB_CHIP_TB GLS .* PASS$' sim.log)" \
-        "$sv" -- "$d/synth.dcp" "$d/qb_chip_funcsim.v" || { rm -f "$sv"; return 1; }
+    prov_same && dcp_ok "$d/route.dcp" && prov_write "$sv.ok" "$(rec "$k" part)" "$(rec "$k" period)" - "$(grep -m 1 '^QB_CHIP_TB GLS .* PASS$' sim.log)" \
+        "$sv" -- "$d/route.dcp" "$d/qb_chip_funcsim.v" || { rm -f "$sv"; return 1; }
 }
-# saif_ok <saif> <dcp>: <saif> is the SAIF of a PASS sim run (<saif>.ok of sim: prov_ok) of the synth.dcp next to <dcp>
+# saif_ok <saif> <dcp>: <saif> is the SAIF of a PASS sim run (<saif>.ok of sim: prov_ok) of the netlist of <dcp> (a route.dcp)
 saif_ok() {
     grep -q '^QB_CHIP_TB GLS .* PASS$' "$1.ok" 2> /dev/null || { echo "QB_FPGA_FAIL: SAIF $1 without a PASS sim run ($1.ok)"; return 1; }
-    prov_ok "$1.ok" "$1" "$(dirname "$2")/synth.dcp"
+    prov_ok "$1.ok" "$1" "$2"
 }
 # synth <dir>: srcs.tcl of the tree, the synth step; on a pass <dir>/synth.dcp.src: key / part / period, out synth.dcp, in srcs.tcl
 synth() {
@@ -367,13 +376,15 @@ dcp_ok() {
     prov_ok "$1.src" "$1" "$d/synth.dcp" && prov_ok "$d/synth.dcp.src" "$d/synth.dcp" "$d/srcs.tcl" &&
         { [ "$(rec "$1.src" io)" = "$(rec "$d/synth.dcp.src" io)" ] || { echo "QB_FPGA_FAIL: $1 and its synth.dcp have other QB_FPGA_IO"; false; }; }
 }
-# power <dir> <dcp> <period> [<saif>]: dcp_ok, saif_ok + saif_prep, the power step (power_gate with a SAIF); on a pass
+# power <dir> <dcp> <period> [<saif>]: (<dcp>, <saif> absolute: vivado_run cds into <dir>) dcp_ok, saif_ok + saif_prep, the power step
+# (power_gate with a SAIF); a <saif> that is <dir>/power.saif, the output, is refused before anything is deleted; on a pass
 # <dir>/power.src: key / part of <dcp>.src / <period>, out power.log and rpt/power_*, in <dcp> (and <saif>, power.saif)
 power() {
     local d=$1 dcp=$2 p=$3 sa=${4:-} saif= strip=${QB_FPGA_SAIF_STRIP:-tb_qb_chip/dut} f o=()
+    [ "$sa" != "$d/power.saif" ] || { echo "QB_FPGA_FAIL: the SAIF input $sa is the output power.saif of this step"; return 1; }
     clean "$d" power && dcp_ok "$dcp" || return 1
     if [ -n "$sa" ]; then saif=$d/power.saif; saif_ok "$sa" "$dcp" && saif_prep "$sa" "$strip" "$p" "$saif" || return 1; fi
-    QB_FPGA_DCP=$(realpath "$dcp") QB_FPGA_PERIOD=$p QB_FPGA_SAIF=$saif QB_FPGA_SAIF_STRIP=$strip vivado_run "$d" power ${saif:+power_gate} &&
+    QB_FPGA_DCP=$dcp QB_FPGA_PERIOD=$p QB_FPGA_SAIF=$saif QB_FPGA_SAIF_STRIP=$strip vivado_run "$d" power ${saif:+power_gate} &&
         prov_same && dcp_ok "$dcp" > /dev/null || return 1
     for f in "$d"/rpt/power_*; do o+=("$f"); done
     prov_write "$d/power.src" "$(rec "$dcp.src" part)" "$p" - "" "$d/power.log" "${o[@]}" -- "$dcp" ${sa:+"$sa" "$saif"}
@@ -398,40 +409,53 @@ check() {
     done
     [ $n -gt 0 ] || { echo "QB_FPGA_FAIL: no provenance record in $1"; return 1; }
 }
+# period <ns>: the period as the records hold it: a positive number, normalised (10, 10.0 and 1e1 are all 10)
+period() {
+    awk -v p="$1" 'BEGIN { if (p !~ /^[0-9]+(\.[0-9]*)?([eE][-+]?[0-9]+)?$/ || p + 0 <= 0) exit 1; printf "%.10g\n", p + 0 }' ||
+        { echo "QB_FPGA_FAIL: period '$1' is not a positive number" >&2; return 1; }
+}
 # vr <command>...: runs the command; when it fails its output is added to the reasons r of the calling verdict (dynamic scope)
 vr() { local w; w=$("$@") || r+=" [$(tr '\n' ' ' <<< "$w")]"; }
 # verdict <synth dir> <impl dir> <sim dir> <power dir>: QB_FPGA_VERDICT PASS, or FAIL <reasons> (status 1).  PASS needs all of:
 #  - check of each dir (every record prov_ok, out / in files re-hashed)
-#  - the synth.dcp of the impl dir and of the sim dir are that of the synth dir (md5), and one QB_FPGA_IO / period of the
-#    synth, impl (route.dcp.src) and power (power.src) records
+#  - the synth.dcp of the impl dir and of the sim dir are that of the synth dir (md5), the route.dcp of the sim dir is that of the
+#    impl dir (md5; dcp_ok and the netlist record of the sim dir hold), and one QB_FPGA_IO / period of the synth, impl
+#    (route.dcp.src) and power (power.src) records
 #  - the impl gate (impl_gate of impl.log) passes and route.dcp.src exists
-#  - the SAIF record (<saif>.ok of the sim dir whose SAIF is an in file of power.src) names that synth.dcp and a GLS PASS line with
-#    >= 3 images done (sim refuses equal images and a SAIF run needs >= 3)
+#  - the SAIF record (<saif>.ok anywhere under the sim dir, whose SAIF is an in file of power.src; exactly one: two with that SAIF
+#    content are refused) passes prov_ok, names the impl dir's route.dcp and the sim dir's netlist (md5), and has a GLS PASS line with
+#    >= 3 images done (sim refuses equal images and a SAIF run needs >= 3): the GLS / SAIF of the routed netlist, never of the synth
 #  - power.src names the route.dcp of the impl dir (md5) and the SAIF; power.log is SAIF mode, confidence High, >= 90 % matched
 # so a power report of an older route (or synth, SAIF) fails by construction
 verdict() {
-    local s i m p r= ms ok= f l
+    local s i m p r= ms ri ok=() f l
     [ $# = 4 ] || { echo "QB_FPGA_FAIL: verdict <synth dir> <impl dir> <sim dir> <power dir>"; return 1; }
     s=$(realpath -m "$1"); i=$(realpath -m "$2"); m=$(realpath -m "$3"); p=$(realpath -m "$4")
     for f in "$s" "$i" "$m" "$p"; do vr check "$f"; done
-    ms=$(md5 "$s/synth.dcp"); [ -n "$ms" ] || r+=" [no $s/synth.dcp]"
+    ms=$(md5 "$s/synth.dcp"); ri=$(md5 "$i/route.dcp"); [ -n "$ms" ] || r+=" [no $s/synth.dcp]"
     [ "$(md5 "$i/synth.dcp")" = "$ms" ] || r+=" [$i/synth.dcp is not that of $s]"
     [ "$(md5 "$m/synth.dcp")" = "$ms" ] || r+=" [$m/synth.dcp is not that of $s]"
     [ -f "$i/route.dcp.src" ] || r+=" [no $i/route.dcp.src]"
+    [ -n "$ri" ] && [ "$(md5 "$m/route.dcp")" = "$ri" ] || r+=" [$m/route.dcp is not that of $i]"
+    vr dcp_ok "$m/route.dcp"
+    [ -f "$m/qb_chip_funcsim.v.src" ] || r+=" [no $m/qb_chip_funcsim.v.src]"
     vr impl_gate "$i/impl.log"
     [ "$(rec "$s/synth.dcp.src" io)" = "$(rec "$i/route.dcp.src" io)" ] || r+=" [io differs between synth.dcp.src and route.dcp.src]"
     [ "$(rec "$s/synth.dcp.src" period)" = "$(rec "$i/route.dcp.src" period)" ] && [ "$(rec "$i/route.dcp.src" period)" = "$(rec "$p/power.src" period)" ] ||
         r+=" [period differs between synth.dcp.src, route.dcp.src and power.src]"
-    awk -v m="$(md5 "$i/route.dcp")" '$1 == "in" && $2 == "route.dcp" && $3 == m { e = 1 } END { exit !e }' "$p/power.src" 2> /dev/null ||
+    awk -v m="$ri" '$1 == "in" && $2 == "route.dcp" && $3 == m { e = 1 } END { exit !e }' "$p/power.src" 2> /dev/null ||
         r+=" [power.src is not of $i/route.dcp]"
-    for f in "$m"/*.ok; do      # the SAIF record whose SAIF power.src names
-        awk 'NR == FNR { if ($1 == "in") h[$3] = 1; next } $1 == "out" && ($3 in h) { e = 1 } END { exit !e }' "$p/power.src" "$f" 2> /dev/null && ok=$f
-    done
-    if [ -z "$ok" ]; then r+=" [power.src names no SAIF of $m]"; else
-        awk -v m="$ms" '$1 == "in" && $2 == "synth.dcp" && $3 == m { e = 1 } END { exit !e }' "$ok" || r+=" [$ok is not a SAIF of the synth.dcp]"
-        l=$(head -1 "$ok")
+    while read -r f; do      # the SAIF records whose SAIF power.src names
+        awk 'NR == FNR { if ($1 == "in") h[$3] = 1; next } $1 == "out" && ($3 in h) { e = 1 } END { exit !e }' "$p/power.src" "$f" 2> /dev/null && ok+=("$f")
+    done < <(find "$m" -type f -name '*.saif.ok' | sort)
+    if [ ${#ok[@]} = 0 ]; then r+=" [power.src names no SAIF record under $m]"
+    elif [ ${#ok[@]} -gt 1 ]; then r+=" [ambiguous: ${#ok[@]} SAIF records of the SAIF of power.src under $m: ${ok[*]}]"
+    else
+        f=${ok[0]}
+        vr prov_ok "$f" "${f%.ok}" "$i/route.dcp" "$m/qb_chip_funcsim.v"
+        l=$(head -1 "$f")
         [[ $l =~ ^QB_CHIP_TB\ GLS\ images\ ([0-9]+)\ done\ ([0-9]+)\ .*\ PASS$ ]] && [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ] &&
-            [ "${BASH_REMATCH[1]}" -ge 3 ] || r+=" [$ok: no GLS PASS line with >= 3 images]"
+            [ "${BASH_REMATCH[1]}" -ge 3 ] || r+=" [$f: no GLS PASS line with >= 3 images]"
     fi
     vr power_gate "$p/power.log"
     [ -z "$r" ] && { echo "QB_FPGA_VERDICT PASS"; return 0; }
@@ -442,11 +466,15 @@ step=${1:-}; dir=${2:-}
 [ -n "$dir" ] && dir=$(realpath -m "$dir") || { sed -n '2,15p' "$0"; exit 1; }
 case $dir/ in "$QROOT/fpga/"*|"$QROOT/hw/"*) echo "QB_FPGA_FAIL: <dir> $dir inside the provenance files of $QROOT"; exit 1 ;; esac
 mkdir -p "$dir" || exit 1
+per=; sa=
+case $step in synth) per=${4:-10} ;; impl) per=${3:?period} ;; power) : "${3:?dcp}"; per=${4:?period}; sa=${5:-} ;; esac
+[ -z "$per" ] || per=$(period "$per") || exit 1
+[ -z "$sa" ] || sa=$(realpath -m "$sa")
 case $step in
 srcs)  [ ! -e "$dir/synth.dcp.src" ] || { echo "QB_FPGA_FAIL: $dir/srcs.tcl belongs to $dir/synth.dcp.src"; false; } && srcs "$dir" ;;
-synth) QB_FPGA_PART=${3:?part} QB_FPGA_PERIOD=${4:-10} synth "$dir" ;;
-impl)  QB_FPGA_PERIOD=${3:?period} impl "$dir" ;;
-power) power "$dir" "${3:?dcp}" "${4:?period}" "${5:-}" ;;
+synth) QB_FPGA_PART=${3:?part} QB_FPGA_PERIOD=$per synth "$dir" ;;
+impl)  QB_FPGA_PERIOD=$per impl "$dir" ;;
+power) power "$dir" "$(realpath -m "${3:?dcp}")" "$per" "$sa" ;;
 rtlsim) shift 2; rtlsim "$dir" "$@" ;;
 sim)   shift 2; sim "$dir" "$@" ;;
 check) check "$dir" ;;
