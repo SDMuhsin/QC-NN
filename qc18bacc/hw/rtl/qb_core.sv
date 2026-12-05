@@ -426,13 +426,14 @@ endmodule
 // one cycle after the load (used at e + 1), so back-to-back drains / hm jobs never overwrite a late operand.
 //   pf record (per channel, 81 b): {T[15:0], h[15:0], sel[3:0], m[27:0], bias[15:0], sgn};  common (5 b):
 //   {omode[1:0], rmode[1:0], relu} at pf[64*81 +: 5]
-module qbc_pbank_f #(parameter int NC = 64, MW = 28) (
+// lmode: NLM equal copies (qb_rep: same load as the single register; the caller wires copy j to one lane group).
+module qbc_pbank_f #(parameter int NC = 64, MW = 28, NLM = 1) (
     input  logic                     clk, ld,
     input  logic [NC*(37+MW+16)+4:0] pf,
     output logic [NC*(1+16+MW)-1:0]  early,      // per channel {m, bias, sgn}
     output logic                     relu,
     output logic [NC*36-1:0]         late,       // per channel {T, h, sel}
-    output logic [3:0]               lmode       // {omode, rmode}
+    output logic [NLM-1:0][3:0]      lmode       // copy j: {omode, rmode}
 );
     localparam int RW = 37 + MW + 16;   // 81 at MW 28
     localparam int EW = 1 + 16 + MW;
@@ -441,11 +442,10 @@ module qbc_pbank_f #(parameter int NC = 64, MW = 28) (
     always_ff @(posedge clk) begin
         if (ld) p0 <= pf;
         ld1 <= ld;
-        if (ld1) begin
+        if (ld1)
             for (int ch = 0; ch < NC; ch++) late[36*ch +: 36] <= p0[RW*ch + EW +: 36];
-            lmode <= p0[NC*RW+1 +: 4];
-        end
     end
+    qb_rep #(.W(4), .N(NLM)) u_lm (.clk, .rst_n(1'b1), .en(ld1), .d(p0[NC*RW+1 +: 4]), .q(lmode));
     always_comb begin
         for (int ch = 0; ch < NC; ch++) early[EW*ch +: EW] = p0[RW*ch +: EW];
         relu = p0[NC*RW];
@@ -568,10 +568,13 @@ module qb_core #(
     end
 
     // ---------------------------------------------------------------- PPU control registers (boundary)
-    logic fv_q, fs_q, fsh_q, wv_q, wsh_q;
+    logic fv_q, fsh_q, wv_q, wsh_q;
     logic [NG-1:0] fsh_g, wsh_g;            // per-group copies of the drain shifts
+    // FPGA Fmax: fs_q (fused lane input select) as one register copy per lane group (q, c) (qb_rep, same load)
+    logic [4*COLS-1:0] fs_q;
+    qb_rep #(.W(1), .N(4*COLS)) u_fs (.clk, .rst_n(1'b1), .en(1'b1), .d(f_src), .q(fs_q));
     always_ff @(posedge clk) begin
-        fv_q  <= rst_n & f_vld;  fs_q <= f_src;
+        fv_q  <= rst_n & f_vld;
         fsh_q <= rst_n & f_sh;   wv_q <= rst_n & w_vld;  wsh_q <= rst_n & w_sh;
         fsh_g <= {NG{rst_n & f_sh}};
         wsh_g <= {NG{rst_n & w_sh}};
@@ -617,8 +620,8 @@ module qb_core #(
     logic [COLS*8*EW-1:0] fe;
     logic [COLS*8*36-1:0] fl;
     logic                 frelu;
-    logic [3:0]           flm;
-    qbc_pbank_f #(COLS*8, MWF) u_pbf (.clk, .ld(p_ld), .pf, .early(fe), .relu(frelu), .late(fl), .lmode(flm));
+    logic [4*COLS-1:0][3:0] flm;                    // lmode, one copy per lane group (q, c)
+    qbc_pbank_f #(COLS*8, MWF, 4*COLS) u_pbf (.clk, .ld(p_ld), .pf, .early(fe), .relu(frelu), .late(fl), .lmode(flm));
     logic [NLF-1:0] fvo;
     for (genvar q = 0; q < 4; q++) begin : g_fq
         for (genvar c = 0; c < COLS; c++) begin : g_fc
@@ -628,11 +631,11 @@ module qb_core #(
                 logic signed [AW-1:0] x;
                 logic signed [16:0]   sv;
                 assign sv = s_rd[17*L +: 17];
-                assign x  = fs_q ? AW'(sv) : shd[q][c][AW*i +: AW];
+                assign x  = fs_q[COLS*q + c] ? AW'(sv) : shd[q][c][AW*i +: AW];
                 qbf_lane #(.AW(AW), .BW(16), .XW(16), .MW(MWF), .TW(16), .SHW(4), .SB(17), .PC(0), .FP(FTP)) u_lf (
                     .clk, .rst_n, .vld(fv_q), .relu(frelu), .acc(x), .sgn(fe[EW*CH]),
                     .bias(fe[EW*CH+1 +: 16]), .lo(16'sd0), .hi(16'sd0), .m(fe[EW*CH+17 +: MWF]),
-                    .sh(fl[36*CH +: 4]), .h(fl[36*CH+4 +: 16]), .sv, .rmode(flm[1:0]), .omode(flm[3:2]),
+                    .sh(fl[36*CH +: 4]), .h(fl[36*CH+4 +: 16]), .sv, .rmode(flm[COLS*q + c][1:0]), .omode(flm[COLS*q + c][3:2]),
                     .t(fl[36*CH+20 +: 16]), .vld_o(fvo[L]), .y_o(f_y[17*L +: 17]), .b_o(f_b[L]));
             end
         end

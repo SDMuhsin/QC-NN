@@ -96,8 +96,10 @@ def build():
     return regs, t1, t2
 
 
-def cond1(pairs):
-    """S1 term condition: sel[l] when every cfg that can raise l is in the set, else sel2[c] & sel[l]."""
+def cond1(pairs, h=None):
+    """S1 term condition: sel[l] when every cfg that can raise l is in the set, else sel2[c] & sel[l]; with home row h
+    over row h's select copies (sel[h][l], sel2[h][c])."""
+    s, s2 = ("sel", "sel2") if h is None else (f"sel[{h}]", f"sel2[{h}]")
     byl = defaultdict(set)
     for c, l in pairs:
         byl[l].add(c)
@@ -105,11 +107,11 @@ def cond1(pairs):
     for l in sorted(byl):
         full = {c for c in range(NCFG) if l in RL[c]}
         if byl[l] == full:
-            out.append(f"sel[{l}]")
+            out.append(f"{s}[{l}]")
         else:
             cs = sorted(byl[l])
-            out.append(f"(sel[{l}] & ({' | '.join(f'sel2[{c}]' for c in cs)}))" if len(cs) > 1
-                       else f"(sel[{l}] & sel2[{cs[0]}])")
+            out.append(f"({s}[{l}] & ({' | '.join(f'{s2}[{c}]' for c in cs)}))" if len(cs) > 1
+                       else f"({s}[{l}] & {s2}[{cs[0]}])")
     return " | ".join(out)          # fires exactly for the pairs given (a full line = all cfgs that can raise it)
 
 
@@ -137,34 +139,35 @@ def emit(mut=True):
     NR = len(regs)
     rlmask = [sum(1 << l for l in RL[c]) for c in range(NCFG)]
     L = ["// R8c (QB_ACT_S2M, see gen_act2_s2m.py): row-homed S1 (register h * 8 + j homed at act row h, cfg-qualified",
-         "// select) and S2 (register -> act units of rows h - 1 .. h + 1 only)",
+         "// select) and S2 (register -> act units of rows h - 1 .. h + 1 only).  The selects come as one copy per home",
+         "// row (FPGA Fmax: sel[h] = sel1a | sel1b, sel2[h] = the registered cfg one-hot, equal copies, qb_act2 qb_rep):",
+         "// the terms of the registers homed at row h read copy h only.",
          "module qba2_s1r (",
          "    input  logic                    clk,",
          "    input  logic [16383:0]          m,",
-         f"    input  logic [{NSEL1 - 1}:0]             sel1a, sel1b,",
-         f"    input  logic [{NCFG - 1}:0]             sel2,    // registered cfg one-hot of the item in sel1a / sel1b",
+         f"    input  logic [{ROWS - 1}:0][{NSEL1 - 1}:0]     sel,     // per home row: sel1a | sel1b",
+         f"    input  logic [{ROWS - 1}:0][{NCFG - 1}:0]     sel2,    // per home row: registered cfg one-hot of the item",
          f"    output logic [{32 * NR - 1}:0]          s1);",
          f"    logic [{32 * NR - 1}:0] s1_d;",
-         f"    wire  [{NSEL1 - 1}:0] sel = sel1a | sel1b;",
          "    always_ff @(posedge clk) s1 <= s1_d;",
          "`ifndef SYNTHESIS",
          "    // the row-homed terms are exact for the (cfg, line) pairs qba2_ctx can raise (gen_act2_s2m.py RL)",
          f"    logic [{NSEL1 - 1}:0] rl;",
          "    always_comb begin",
          "        rl = '0;",
-         f"        for (int c = 0; c < {NCFG}; c++) if (sel2[c]) case (c)"]
+         f"        for (int c = 0; c < {NCFG}; c++) if (sel2[0][c]) case (c)"]
     for c in range(NCFG):
         L.append(f"            {c}: rl = rl | {NSEL1}'h{rlmask[c]:x};")
     L += ["            default: ;",
           "        endcase",
           "    end",
-          "    always_ff @(posedge clk) if (|(sel & ~rl)) $error(\"QBA2_S2M_ERR sel %h cfg %h\", sel, sel2);",
+          "    always_ff @(posedge clk) if (|(sel[0] & ~rl)) $error(\"QBA2_S2M_ERR sel %h cfg %h\", sel[0], sel2[0]);",
           "`endif"]
     nt1 = 0
     for r in regs:
         terms = []
         for G, pr in sorted(t1[r].items()):
-            terms.append(f"({{32{{{cond1(pr)}}}}} & m[{32 * G} +: 32])")
+            terms.append(f"({{32{{{cond1(pr, r[0])}}}}} & m[{32 * G} +: 32])")
         nt1 += len(terms)
         L.append(f"    assign s1_d[{32 * idx[r]} +: 32] = {' | '.join(terms)};   // home row {r[0]} reg {r[1]}")
     L += ["endmodule", "",

@@ -3,6 +3,7 @@ qb_pe.sv
 qb_pe_cfg.sv
 qb_lane.sv
 qb_lane_s.sv
+qb_rep.sv
 qb_lane_f.sv
 qb_dec.sv
 qb_core.sv

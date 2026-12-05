@@ -474,6 +474,16 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
 `ifdef QB_PRM_NUR
     logic [7:0] nuR [3], ru1 [3];                       // declared ahead of its use in the block below
 `endif
+    logic [2:0] ret;                                    // consumer c retires its set this cycle (its last use)
+    always_comb for (int c = 0; c < 3; c++) begin : b_ret
+        logic [24:0] w;
+`ifdef QB_PRM_NUR
+        w = {nuR[c], 17'd0};                            // nuse of the set in use (register)
+`else
+        w = fsel(c, flf[ruse[c]], flw[ruse[c]], flt[ruse[c]]);
+`endif
+        ret[c] = u_use[c] && uu[c] + 8'd1 == w[24:17];
+    end
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) begin
             p1_v <= 1'b0; p2_v <= 1'b0; b_ren <= 1'b0; err <= 1'b0; vf <= '0; vw <= 1'b0; vt <= 1'b0;
@@ -538,14 +548,9 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
             for (int c = 0; c < 3; c++)
                 if (u_use[c]) begin : b_ok
                     logic ok;
-`ifdef QB_PRM_NUR
-                    w = {nuR[c], 17'd0};                                 // nuse of the set in use (register)
-`else
-                    w = fsel(c, flf[ruse[c]], flw[ruse[c]], flt[ruse[c]]);
-`endif
                     ok = c == 0 ? (vf[ruse[0][0]] && tgf[ruse[0][0]] == tag_f) : c == 1 ? (vw && tgw == tag_w) : (vt && tgt == tag_t);
                     if (!ok) err <= 1'b1;
-                    if (uu[c] + 8'd1 == w[24:17]) begin
+                    if (ret[c]) begin
                         uu[c] <= '0; ruse[c] <= ruse[c] + 8'd1;
                         if (c == 0) vf[ruse[0][0]] <= 1'b0; else if (c == 1) vw <= 1'b0; else vt <= 1'b0;
                     end else uu[c] <= uu[c] + 8'd1;
@@ -585,7 +590,16 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
 `endif
 `endif
 `endif
-    assign pf = stg_f[ruse[0][0]];
+    // FPGA Fmax: the fused staging select ruse[0][0] as one copy per column slot (qb_rep, loaded every cycle with
+    // ruse[0][0]'s next state: 0 at go, toggled at a consumer-0 retire; reset 0 as ruse); copy c selects pf[CS c +: CS]
+    logic [7:0] rus;
+    qb_rep #(.W(1), .N(8), .RST(1)) u_rus (.clk, .rst_n, .en(1'b1), .d(!go && (ruse[0][0] ^ ret[0])), .q(rus));
+`ifndef SYNTHESIS
+    always_ff @(posedge clk) if (rst_n) for (int c = 0; c < 8; c++) if (rus[c] != ruse[0][0]) $error("qb_prm: ruse copy %0d differs", c);
+`endif
+    for (genvar c = 0; c < 8; c++) begin : g_pf
+        assign pf[CS * c +: CS] = rus[c] ? stg_f[1][CS * c +: CS] : stg_f[0][CS * c +: CS];
+    end
     if (COL) begin : g_col
         for (genvar c = 0; c < 8; c++) begin : g_c
             assign pw[632 * c +: 632] = stg_w[CS * c +: 632];

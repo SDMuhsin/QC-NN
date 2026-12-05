@@ -17,7 +17,7 @@ TECH=()
 case "$1" in
 build) mkdir -p "$WORK"
        "$VL" --binary -j 16 -O2 -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC --Mdir "$WORK/obj" -o sim ${QBT_DEFS:-} ${QBT_VFLAGS:-} \
-           --top-module tb_qb_chip "$RTL/qb_lane_f.sv" "$RTL/qb_dec.sv" "$RTL/qb_core.sv" "$RTL/qb_act_net.sv" \
+           --top-module tb_qb_chip "$RTL/qb_rep.sv" "$RTL/qb_lane_f.sv" "$RTL/qb_dec.sv" "$RTL/qb_core.sv" "$RTL/qb_act_net.sv" \
            "$RTL/qb_act.sv" "$RTL/qb_act2_net.sv" "$RTL/qb_act2.sv" "$RTL/qb_seq.sv" "$RTL/qb_seq_rt.sv" "$RTL/qb_top.sv" "$RTL/qb_head.sv" \
            "$RTL/qb_chip.sv" ${TECH[@]+"${TECH[@]}"} "$HERE/tb_qb_chip.sv" > "$WORK/build.log" 2>&1 || { grep -E "%Error" "$WORK/build.log" | head -30; exit 1; }
        echo "QB_CHIP_BUILD_OK $WORK" ;;

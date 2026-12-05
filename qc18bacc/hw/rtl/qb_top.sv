@@ -321,7 +321,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     logic [6:0]       fa_idx;
     logic             m_ren, m_ctx, s_ren, s_ctx, a_err;
     logic [8:0]       m_ra;
-    logic [7:0]       s_ra;
+    logic [31:0][7:0] s_rac;                               // qb_act2 S read address, one copy per S bank (lane)
+    wire  [7:0]       s_ra = s_rac[0];
     logic [511:0]     m_q;
     logic [2047:0]    s_q;
     logic             d_vld, d_first, d_eot, d_neg, d_stem, d_g3n, d_ctx;
@@ -377,10 +378,10 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
             end else lptr[c] <= cur;
     end
 
-    qb_act2 #(.ACT_PIPE(AP)) u_act (
+    qb_act2 #(.ACT_PIPE(AP), .NSR(32)) u_act (
         .clk, .rst_n, .start, .c_cfg, .c_nchunk, .c_nct, .c_ntile, .c_int8, .c_stem, .c_base, .busy, .done, .tgo, .l_ok,
         .l_seq0, .l_seq1, .l_pos0, .l_pos1, .f_clr(fa_clr), .f_we(fa_we), .f_nz(fa_nz), .f_bank(fa_bank), .f_idx(fa_idx), .m_ren, .m_ra, .m_ctx, .m_q, .s_ren,
-        .s_ra, .s_ctx, .s_q, .d_vld, .d_first, .d_eot, .d_neg, .d_stem, .d_g3n, .d_ctx, .d_plane, .d_chunk, .d_ct,
+        .s_ra(s_rac), .s_ctx, .s_q, .d_vld, .d_first, .d_eot, .d_neg, .d_stem, .d_g3n, .d_ctx, .d_plane, .d_chunk, .d_ct,
         .d_tile, .act(a_act), .a_vld, .a_first, .a_eot, .a_neg, .a_stem, .a_g3n, .a_ctx, .a_plane, .a_chunk, .a_ct,
         .a_tile, .err(a_err));
 
@@ -632,42 +633,49 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
             o = s_ra - 8'd208; s_grp = 1'b1; s_pa = 8'd144 + o; s_rot = rotd(o[4:2]);
         end
     end
-    // R10a QB_WB_COL: column-local layout read (header): lanes s_rl, row address s_rr[r], slot sources s_cR / s_cJ
-    logic [31:0] s_rl;  logic [7:0] s_rr [4];  logic [1:0] s_cR [4];  logic [3:0] s_cJ;  logic s_hqd;
-    always_comb begin : b_o_pl
-        logic [7:0] o;  logic [2:0] pl;
-        s_rl = '0;  s_cJ = '0;  o = '0;  pl = '0;  s_hqd = 1'b0;
-        for (int r = 0; r < 4; r++) begin : l_r s_rr[r] = '0;  s_cR[r] = '0; end
-        if (WBC) begin
-            if (s_ra < 8'd192) begin                                       // HQ (pl, g = 2 ct + j): half j, all rows
-                o = s_ra - 8'd128;  pl = o[5:3];
-                for (int r = 0; r < 4; r++) begin : l_r2
-                    s_rr[r] = (r < 2 ? 8'd128 : 8'd176) + 8'(4 * pl) + 8'(o[2:1]);
-                    s_cR[r] = 2'(r) + 2'(pl);  s_cJ[r] = o[0];
-                    for (int cc = 0; cc < 4; cc++) s_rl[8 * r + 4 * o[0] + cc] = 1'b1;
-                end
-            end else if (s_ra < 8'd208) begin                              // HQD (pl, h): rows 2, 3 (g_srd_col)
-                o = s_ra - 8'd192;  pl = o[3:1];
-                for (int r = 0; r < 4; r++) s_rr[r] = 8'd128 + o;
-                s_cR[0] = {1'b1, pl[0]};  s_hqd = 1'b1;
-                s_rl[31:16] = '1;
-            end else begin                                                 // Z (pl, q4): rows 2, 3
-                o = s_ra - 8'd208;  pl = o[4:2];
-                for (int r = 0; r < 4; r++) begin : l_r3
-                    s_rr[r] = 8'd144 + o;  s_cR[r] = {1'b1, 1'(r >> 1) ^ pl[0]};  s_cJ[r] = 1'(r);
-                end
-                s_rl[31:16] = '1;
+    // R10a QB_WB_COL: column-local layout read (header) of address ra: lanes rl, row address rr[r], slot sources cR / cJ
+    typedef struct packed { logic [31:0] rl; logic [3:0][7:0] rr; logic [3:0][1:0] cR; logic [3:0] cJ; logic hqd; } sdec_t;
+    function automatic sdec_t sdec(input logic [7:0] ra);
+        sdec_t d;  logic [7:0] o;  logic [2:0] pl;
+        d = '0;
+        if (ra < 8'd192) begin                                          // HQ (pl, g = 2 ct + j): half j, all rows
+            o = ra - 8'd128;  pl = o[5:3];
+            for (int r = 0; r < 4; r++) begin : l_r2
+                d.rr[r] = (r < 2 ? 8'd128 : 8'd176) + 8'(4 * pl) + 8'(o[2:1]);
+                d.cR[r] = 2'(r) + 2'(pl);  d.cJ[r] = o[0];
+                for (int cc = 0; cc < 4; cc++) d.rl[8 * r + 4 * o[0] + cc] = 1'b1;
             end
+        end else if (ra < 8'd208) begin                                 // HQD (pl, h): rows 2, 3 (g_srd_col)
+            o = ra - 8'd192;  pl = o[3:1];
+            for (int r = 0; r < 4; r++) d.rr[r] = 8'd128 + o;
+            d.cR[0] = {1'b1, pl[0]};  d.hqd = 1'b1;
+            d.rl[31:16] = '1;
+        end else begin                                                  // Z (pl, q4): rows 2, 3
+            o = ra - 8'd208;  pl = o[4:2];
+            for (int r = 0; r < 4; r++) begin : l_r3
+                d.rr[r] = 8'd144 + o;  d.cR[r] = {1'b1, 1'(r >> 1) ^ pl[0]};  d.cJ[r] = 1'(r);
+            end
+            d.rl[31:16] = '1;
         end
+        return d;
+    endfunction
+    // slot sources / lanes of s_ra (copy 0); the S bank addresses decode lane l's own copy s_rac[l] (FPGA Fmax: the
+    // address register as 32 copies, qb_act2 NSR, all loaded together, so every lane sees s_ra's value)
+    logic [31:0] s_rl;  logic [3:0][1:0] s_cR;  logic [3:0] s_cJ;  logic s_hqd;
+    always_comb begin : b_o_pl
+        sdec_t d;
+        d = WBC ? sdec(s_ra) : '0;
+        s_rl = d.rl;  s_cR = d.cR;  s_cJ = d.cJ;  s_hqd = d.hqd;
     end
     logic s_conf;
     always_comb begin
         s_conf = 1'b0;
         for (int l = 0; l < 32; l++) begin : b_ia
-            logic ia;
-            ia = s_ren && (WBC ? s_rl[l] : l / 16 == s_grp);
+            logic ia;  sdec_t dl;
+            dl = WBC ? sdec(s_rac[l]) : '0;
+            ia = s_ren && (WBC ? dl.rl[l] : l / 16 == s_grp);
             s_mren[l] = ia || rd_en_q[l];
-            s_mra[l]  = ia ? (WBC ? s_rr[l / 8] : s_pa) : rd_a_q[l];
+            s_mra[l]  = ia ? (WBC ? dl.rr[l / 8] : s_pa) : rd_a_q[l];
             if (ia && rd_en_q[l]) s_conf = 1'b1;
         end
     end
@@ -725,7 +733,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     assign rsh_err = 1'b0;
 `endif
     if (WBC) begin : g_srd_col                                      // R10a: 8:1 lane select per slot, no rotator
-        logic [1:0] s_cR_q [4];  logic [3:0] s_cJ_q;  logic s_hqd_q;
+        logic [3:0][1:0] s_cR_q;  logic [3:0] s_cJ_q;  logic s_hqd_q;
         always_ff @(posedge clk) begin s_cR_q <= s_cR;  s_cJ_q <= s_cJ;  s_hqd_q <= s_hqd; end
         always_comb
             for (int G = 0; G < 4; G++) for (int cc = 0; cc < 4; cc++)
@@ -791,10 +799,13 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     logic [4095:0] rq_r;
     logic [1:0]    f_pg1 [4], f_pg2 [4], f_pg3 [4];
     logic          k0_1, k0_2, k0_3;
-    logic [2:0]    fv_p, wv_p;                                // reader valid, delayed to the data cycle
+    logic [2:0]    fv_p;  logic [1:0] wv_p;                   // reader valid, delayed to the data cycle
+    // FPGA Fmax: the wide reader valid of the data cycle (third wv_p stage) as one copy per wide lane (q, col)
+    logic [31:0]   wv_c;
+    qb_rep #(.W(1), .N(32)) u_wvc (.clk, .rst_n(1'b1), .en(1'b1), .d(wv_p[1]), .q(wv_c));
     always_ff @(posedge clk) begin
         fv_p <= {fv_p[1:0], f_rv};
-        wv_p <= {wv_p[1:0], wrd.v && wrd.kind == 3'd7};
+        wv_p <= {wv_p[0], wrd.v && wrd.kind == 3'd7};
         for (int l = 0; l < 32; l++) rq_r[128 * l +: 128] <= s_mq[l];
         f_pg1 <= f_pg; f_pg2 <= f_pg1; f_pg3 <= f_pg2;
         k0_1 <= wrd.k[0]; k0_2 <= k0_1; k0_3 <= k0_2;
@@ -811,7 +822,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
             for (int col = 0; col < 8; col++) begin : b_lw
                 logic [127:0] lw;
                 lw = rq_r[128 * (8 * k0_3 + 2 * q + col / 4) +: 128];
-                w_r[19 * (8 * q + col) +: 19] = wv_p[2] ? {lw[32 * (col % 4) + 16 +: 3], lw[32 * (col % 4) +: 16]} : 19'd0;
+                w_r[19 * (8 * q + col) +: 19] = wv_c[8 * q + col] ? {lw[32 * (col % 4) + 16 +: 3], lw[32 * (col % 4) +: 16]} : 19'd0;
             end
         end
     end
@@ -1277,14 +1288,15 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     logic              fvw, wvw;
     logic [NLF*17-1:0] fyw;
     logic [NLW*19-1:0] wyw;
+`ifdef QBT_MUT_WBQ
+    localparam int FOBI = D + 7;                                         // mutant: tags not delayed with the data
+`else
+    localparam int FOBI = D + 8;                                         // WBQ: fob = fdl[FOBI] (g_wbc copies it)
+`endif
     if (WBQ) begin : g_wbq
         logic [NLF*17-1:0] fyq;  logic [NLW*19-1:0] wyq;
         always_ff @(posedge clk) begin fyq <= f_y; wyq <= w_y; end
-`ifdef QBT_MUT_WBQ
-        assign fob = fdl[D + 7];                                         // mutant: tags not delayed with the data
-`else
-        assign fob = fdl[D + 8];
-`endif
+        assign fob = fdl[FOBI];
         assign wob = wdl[D + 9];
         assign fvw = fob.v;  assign wvw = wob.v;  assign fyw = fyq;  assign wyw = wyq;
     end else begin : g_nwbq
@@ -1728,6 +1740,17 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         logic [7:0]   hclr, zclr, dclr;  logic cerr;
         wire hjob = fvw && fob.hm;
         wire zjob = wvw && wob.kind == 3'd5;
+        // FPGA Fmax: the HQ / HQD write controls of column c come from column c's copy of fob (qb_rep, one per
+        // column): {hjob, k[1:0], ct[0]} of fdl[FOBI] (WBC needs WBQ: fob = fdl[FOBI], fvw = fob.v), each copy loaded
+        // every cycle from fdl[FOBI - 1] with fdl's reset, so it equals fob's fields in every cycle.
+        logic [7:0][3:0] fbc;
+        qb_rep #(.W(4), .N(8), .RST(1)) u_fbc (.clk, .rst_n, .en(1'b1), .q(fbc),
+            .d({fdl[FOBI - 1].v && fdl[FOBI - 1].hm, fdl[FOBI - 1].k[1:0], fdl[FOBI - 1].ct[0]}));
+`ifndef SYNTHESIS
+        always_ff @(posedge clk)
+            if (rst_n) for (int c = 0; c < 8; c++)
+                if (fbc[c] != {hjob, fob.k[1:0], fob.ct[0]}) $error("qb_top: fob copy %0d differs", c);
+`endif
         always_comb begin : b_busy
             logic [3:0] busy;
             c_en = '0;  hclr = '0;  zclr = '0;  dclr = '0;  cerr = 1'b0;
@@ -1794,15 +1817,17 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                 end
         end
         always_ff @(posedge clk) begin
-            if (hjob) begin
-                for (int c = 0; c < 8; c++) for (int pl = 0; pl < 8; pl++) begin : l_pl
+            for (int c = 0; c < 8; c++) begin : b_fc
+                logic hj, ct0;  logic [1:0] k;
+                {hj, k, ct0} = fbc[c];
+                if (hj) for (int pl = 0; pl < 8; pl++) begin : l_pl
                     for (int q = 0; q < 4; q++) for (int i = 0; i < 8; i++)
-                        ha[c][pl][32 * fob.k[1:0] + 8 * q + i] <= fyw[17 * (64 * q + 8 * c + i) + pl];
-                    if (!fob.k[1]) for (int qq = 0; qq < 2; qq++) for (int i = 0; i < 8; i++)
-                        if (fob.ct[0]) hdo[c][pl][8 * (2 * fob.k[0] + qq) + i] <= fyw[17 * (64 * (2 * qq) + 8 * c + i) + pl];
-                        else           hde[c][pl][8 * (2 * fob.k[0] + qq) + i] <= fyw[17 * (64 * (2 * qq) + 8 * c + i) + pl];
-                    if (fob.k[1:0] == 2'd0 && !fob.ct[0]) hds[c][pl] <= hde[c][pl];
-                    if (fob.k[1:0] == 2'd0) hs0[c][pl] <= ha[c][pl][31:0];
+                        ha[c][pl][32 * k + 8 * q + i] <= fyw[17 * (64 * q + 8 * c + i) + pl];
+                    if (!k[1]) for (int qq = 0; qq < 2; qq++) for (int i = 0; i < 8; i++)
+                        if (ct0) hdo[c][pl][8 * (2 * k[0] + qq) + i] <= fyw[17 * (64 * (2 * qq) + 8 * c + i) + pl];
+                        else     hde[c][pl][8 * (2 * k[0] + qq) + i] <= fyw[17 * (64 * (2 * qq) + 8 * c + i) + pl];
+                    if (k == 2'd0 && !ct0) hds[c][pl] <= hde[c][pl];
+                    if (k == 2'd0) hs0[c][pl] <= ha[c][pl][31:0];
                 end
             end
             if (zjob)
