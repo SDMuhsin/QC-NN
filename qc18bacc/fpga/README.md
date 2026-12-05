@@ -61,10 +61,11 @@ the step that wrote the record, so an impl period other than the synth period is
 
 Done verdict: `run.sh verdict <synth dir> <impl dir> <sim dir> <power dir>` prints `QB_FPGA_VERDICT PASS part <p> period <ns> io <io>` only if every record of the four dirs passes `check`; the impl and sim dirs hold the synth dir's `synth.dcp` (md5); the impl gate of `impl.log` passes; the SAIF record of the sim dir (the SAIF `power.src` names) is a GLS PASS of that `synth.dcp` with at least 3 distinct images; `power.src` names the `route.dcp` of the impl dir; the power is SAIF mode, confidence High, >= 90 % nets matched; QB_FPGA_IO and period agree across synth, impl and power. Otherwise `QB_FPGA_VERDICT FAIL <reasons>` (exit 1): a power report of an older route fails by construction.
 
-Status (of the commit that last changed this section): **xcvu23p-vsva1365-2-e, 10 ns**, one run (synth, impl, sim, power from the same synth.dcp):
-* `impl` PASS: WNS +0.141, WHS +0.003, WPWS 4.300; 0 unrouted / routing errors / DRC errors.
-* `sim` (GLS) PASS on 3 / 3 images.
-* `power`, SAIF: **10.829 W** (dynamic 8.874, static 1.955), confidence High, nets matched 1160305 / 1219176.
+Status (of the commit that last changed this section): **xcvu23p-vsva1365-2-e, 8 ns (125 MHz)**, verdict PASS on edeb85c (synth, impl, sim, power from one synth.dcp, synthesised at 8 ns):
+* `verdict`: `QB_FPGA_VERDICT PASS part xcvu23p-vsva1365-2-e period 8 io 0.5`.
+* `impl` PASS: WNS +0.169, WHS +0.010; 0 unrouted / routing errors / DRC errors; no Route 35-447.
+* `sim` (GLS of the routed netlist) PASS on 3 / 3 images, distinct 3.
+* `power`, SAIF: **12.823 W** (dynamic 10.809, static 2.014), confidence High, nets matched 1162231 / 1221220.
 
 Tests of the shell logic (fake vivado / vcs / verilator; seeded faults must be refused, known-good cases accepted): `test_run.sh [<qc18bacc root>]`;
-with `QB_TEST_PROG` / `QB_TEST_IMG` (vectors of `export_top3.py`) also the real-bench cases.
+with `QB_TEST_PROG=<prog dir>` and `QB_TEST_IMGS="<img dir> <img dir> <img dir>"` (3 distinct images; vectors of `export_top3.py`) also the real-bench cases.
