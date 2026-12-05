@@ -1684,22 +1684,24 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         end else if (fvg && fo.hm) begin
             logic [3:0] y;
             y = 4'(2 * fo.tp + 7'(fo.k[1]));
-            for (int pl = 0; pl < 8; pl++)
-                for (int j = 0; j < 2; j++) begin : l_j2
-                    logic [127:0] w;  logic [63:0] v;
-                    for (int q = 0; q < 4; q++) for (int c5 = 0; c5 < 32; c5++) w[32 * q + c5] = f_y[17 * (64 * q + 32 * j + c5) + pl];
-                    for (int qq = 0; qq < 2; qq++) for (int c5 = 0; c5 < 32; c5++) v[32 * qq + c5] = f_y[17 * (64 * (2 * qq) + 32 * j + c5) + pl];
-                    if (|w) wq_hq[8 * pl + 2 * fo.ct + j] = 1'b1;
-                    if (|v && !y[0]) wq_hqd[pl] = 1'b1;
-                end
+            for (int pl = 0; pl < 8; pl++) begin : l_plh
+                    for (int j = 0; j < 2; j++) begin : l_j2
+                        logic [127:0] w;  logic [63:0] v;
+                        for (int q = 0; q < 4; q++) for (int c5 = 0; c5 < 32; c5++) w[32 * q + c5] = f_y[17 * (64 * q + 32 * j + c5) + pl];
+                        for (int qq = 0; qq < 2; qq++) for (int c5 = 0; c5 < 32; c5++) v[32 * qq + c5] = f_y[17 * (64 * (2 * qq) + 32 * j + c5) + pl];
+                        if (|w) wq_hq[8 * pl + 2 * fo.ct + j] = 1'b1;
+                        if (|v && !y[0]) wq_hqd[pl] = 1'b1;
+                    end
+            end
         end
         if (!WBQF && wvg && wo.kind == 3'd5)
-            for (int pl = 0; pl < 8; pl++)
-                for (int jj = 0; jj < 2; jj++) begin : l_jj
-                    logic [15:0] h;
-                    for (int q = 0; q < 4; q++) for (int cc = 0; cc < 4; cc++) h[4 * q + cc] = w_y[19 * (8 * q + 4 * jj + cc) + pl];
-                    if (|h) wq_z[16 * pl + 2 * wo.ct + jj] = 1'b1;
-                end
+            for (int pl = 0; pl < 8; pl++) begin : l_plz
+                    for (int jj = 0; jj < 2; jj++) begin : l_jj
+                        logic [15:0] h;
+                        for (int q = 0; q < 4; q++) for (int cc = 0; cc < 4; cc++) h[4 * q + cc] = w_y[19 * (8 * q + 4 * jj + cc) + pl];
+                        if (|h) wq_z[16 * pl + 2 * wo.ct + jj] = 1'b1;
+                    end
+            end
     end
     wire [63:0]  u_hq = WBQ ? wq_hq : `QB_TOP_WBR ? wr_hq : hit_hq;
     wire [7:0]   u_hqd = WBQ ? wq_hqd : `QB_TOP_WBR ? wr_hqd : hit_hqd;

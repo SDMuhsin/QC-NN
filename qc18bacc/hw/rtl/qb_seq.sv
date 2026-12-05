@@ -545,16 +545,17 @@ module qb_prm #(parameter int NM = 9, parameter int MW = 144, parameter int DEP 
                     else uf[c] <= uf[c] + 8'd1;
                 end
             // actual uses: check, retire the set after its last use
-            for (int c = 0; c < 3; c++)
-                if (u_use[c]) begin : b_ok
-                    logic ok;
-                    ok = c == 0 ? (vf[ruse[0][0]] && tgf[ruse[0][0]] == tag_f) : c == 1 ? (vw && tgw == tag_w) : (vt && tgt == tag_t);
-                    if (!ok) err <= 1'b1;
-                    if (ret[c]) begin
-                        uu[c] <= '0; ruse[c] <= ruse[c] + 8'd1;
-                        if (c == 0) vf[ruse[0][0]] <= 1'b0; else if (c == 1) vw <= 1'b0; else vt <= 1'b0;
-                    end else uu[c] <= uu[c] + 8'd1;
-                end
+            for (int c = 0; c < 3; c++) begin : l_cu
+                    if (u_use[c]) begin : b_ok
+                        logic ok;
+                        ok = c == 0 ? (vf[ruse[0][0]] && tgf[ruse[0][0]] == tag_f) : c == 1 ? (vw && tgw == tag_w) : (vt && tgt == tag_t);
+                        if (!ok) err <= 1'b1;
+                        if (ret[c]) begin
+                            uu[c] <= '0; ruse[c] <= ruse[c] + 8'd1;
+                            if (c == 0) vf[ruse[0][0]] <= 1'b0; else if (c == 1) vw <= 1'b0; else vt <= 1'b0;
+                        end else uu[c] <= uu[c] + 8'd1;
+                    end
+            end
             // a landing must not hit a register still in use (would need its set's last use behind it)
             if (p2_v && p2_c == 2'd0 && vf[p2_b] && p2_r == 3'd0) err <= 1'b1;
             if (p2_v && p2_c == 2'd1 && vw && p2_r == 3'd0) err <= 1'b1;

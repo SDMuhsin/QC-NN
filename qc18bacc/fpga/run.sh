@@ -268,11 +268,17 @@ rtlsim() {
     "$TB/run_tb_chip.sh" run "$@" || return 1
     grep -q "^QB_CHIP_TB images $(($# - 1)) done $(($# - 1)) .* PASS\$" "$r/sim_chip_fpga_rtl.log"
 }
+# null_names <netlist>: fails on a "\(null)" name (Vivado's name of an unnamed RTL scope: a nested loop without a labelled begin
+# block, see saif_prep), with the count and the first name; caught here and not only by saif_prep after the GLS
+null_names() {
+    awk 'BEGIN { p = "\\(null)" } { k = index($0, p); if (k) { n++; if (!f) { f = substr($0, k); sub(/[ \t].*/, "", f) } } }
+         END { if (n) { printf "QB_FPGA_FAIL: %s: %d lines with (null)-named entries (unnamed RTL scopes), first %s\n", FILENAME, n, f; exit 1 } }' "$1"
+}
 # netlist <dir>: the netlist step of <dir>/route.dcp (dcp_ok: the route.dcp of a PASS impl): write_verilog -mode funcsim of the
-# routed design; on a pass qb_chip_funcsim.v.src (part / period of route.dcp.src, in route.dcp)
+# routed design, refused with a (null) name (null_names); on a pass qb_chip_funcsim.v.src (part / period of route.dcp.src, in route.dcp)
 netlist() {
     local k=$1/route.dcp.src
-    clean "$1" netlist && dcp_ok "$1/route.dcp" && vivado_run "$1" netlist && prov_same && dcp_ok "$1/route.dcp" &&
+    clean "$1" netlist && dcp_ok "$1/route.dcp" && vivado_run "$1" netlist && null_names "$1/qb_chip_funcsim.v" && prov_same && dcp_ok "$1/route.dcp" &&
         prov_write "$1/qb_chip_funcsim.v.src" "$(rec "$k" part)" "$(rec "$k" period)" - "" "$1/qb_chip_funcsim.v" -- "$1/route.dcp"
 }
 # sim <dir> <prog> <img>...: dcp_ok of <dir>/route.dcp, netlist step (unless prov_ok of qb_chip_funcsim.v.src from this

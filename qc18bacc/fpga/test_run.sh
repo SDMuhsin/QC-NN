@@ -24,7 +24,7 @@ impl)    echo "route ${STUB_ROUTE:-1}" > route.dcp; echo r > rpt/route_timing.rp
          printf '%s\n' 'QB_FPGA_UNROUTED 0' 'QB_FPGA_ROUTE_ERRS 0' 'QB_FPGA_DRC_ERRS 0' 'QB_FPGA_LATCH route 0' 'QB_FPGA_BBOX route 0' \
              'QB_FPGA_WNS route 0.1' 'QB_FPGA_WHS route 0.1' "QB_FPGA_WPWS route ${STUB_WPWS:-4.3}" \
              "QB_FPGA_CHECK_TIMING route no_clock 0 constant_clock 0 pulse_width_clock 0 unconstrained_internal_endpoints 0 loops 0 latch_loops 0 multiple_clock 0 generated_clocks 0 no_input_delay 0 no_output_delay 0 partial_input_delay 168 partial_output_delay 0 ${STUB_CT:-}" > "$log" ;;
-netlist) { echo v; cat route.dcp; } > qb_chip_funcsim.v ;;
+netlist) { echo v; cat route.dcp; [ -z "${STUB_NULL:-}" ] || printf '%s\n' 'wire \(null)[0].b_nx[9].nx ;' 'wire \(null)[1].b_nx[0].nx ;'; } > qb_chip_funcsim.v ;;
 power)   echo p > rpt/power_x.rpt
          { echo 'QB_FPGA_POWER mode=vectorless total=1 dynamic=1 static=1 confidence=Medium matched=-'
            [ -z "$QB_FPGA_SAIF" ] || echo "QB_FPGA_POWER mode=saif total=1 dynamic=1 static=1 confidence=${STUB_CONF:-High} matched=${STUB_MATCH:-95/100}"; } > "$log" ;;
@@ -376,6 +376,14 @@ echo '// deployed commit B' >> "$Q/hw/rtl/qb_chip.sv"
 t "F21 seeded: rtlsim, source changed after synth" 1 "$RUN" rtlsim "$D" $(img)
 t "F21 refused rtlsim leaves no PASS log / logits" 0 absent "$D/rtlsim/sim_chip_fpga_rtl.log" "$D/rtlsim/logits_img0_fpga_rtl.txt"
 cp "$T/qb_chip.sv.good" "$Q/hw/rtl/qb_chip.sv"
+
+# ---- F27: the netlist step refuses a (null)-named scope (QB_FPGA_FAIL with the count and the first name), before any GLS
+D=$T/f27
+t "F27 good: synth"                           0 "$RUN" synth "$D" xcstub 10
+t "F27 good: impl"                            0 "$RUN" impl "$D" 10
+t "F27 seeded: sim, netlist with (null) names" 1 env STUB_NULL=1 "$RUN" sim "$D" $(img)
+t "F27 seeded: the refusal names the count and the first name" 0 bash -c "STUB_NULL=1 '$RUN' sim '$D' $(img) | grep -qF 'QB_FPGA_FAIL: $D/qb_chip_funcsim.v: 2 lines with (null)-named entries (unnamed RTL scopes), first \\(null)[0].b_nx[9].nx'"
+t "F27 good: sim, netlist without (null) names" 0 "$RUN" sim "$D" $(img)
 
 # ---- B2 / L4 / F22 B1 of the real bench (Verilator, real vectors): 3 distinct images
 if [ -n "${QB_TEST_PROG:-}" ] && [ -n "${QB_TEST_IMGS:-}" ] && [ -x "${QB_TEST_VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}" ]; then

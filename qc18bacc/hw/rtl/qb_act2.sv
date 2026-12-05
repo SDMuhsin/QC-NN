@@ -1023,16 +1023,18 @@ module qba2_lb #(parameter int NB = 1) (
     logic [2047:0] lb [8];
     always_comb for (int s = 0; s < 8; s++) lbf[2048 * s +: 2048] = lb[s];
     always_ff @(posedge clk) begin
-        for (int s = 0; s < 8; s++) for (int u = 0; u < 16; u++) begin : b_nx      // 128-b unit u, in band u NB / 16
-            logic [127:0] nx;  int b;
-            b = u * NB / 16;
-            nx = lb[s][128 * u +: 128];
-            if (shq[b][0] && s + 1 < 8) nx = lb[(s + 1) % 8][128 * u +: 128];
-            if (shq[b][1] && s + 2 < 8) nx = lb[(s + 2) % 8][128 * u +: 128];
-            if (shq[b][2] && s + 4 < 8) nx = lb[(s + 4) % 8][128 * u +: 128];
-            if (wr_en[b] && wsl[b] == 3'(s) && wqm[b][u / 4])
-                nx = wzero[b] ? 128'd0 : ws[b] ? sdq[128 * u +: 128] : rdq[128 * (u % 4) +: 128];
-            lb[s][128 * u +: 128] <= nx;
+        for (int s = 0; s < 8; s++) begin : b_s
+            for (int u = 0; u < 16; u++) begin : b_nx      // 128-b unit u, in band u NB / 16
+                logic [127:0] nx;  int b;
+                b = u * NB / 16;
+                nx = lb[s][128 * u +: 128];
+                if (shq[b][0] && s + 1 < 8) nx = lb[(s + 1) % 8][128 * u +: 128];
+                if (shq[b][1] && s + 2 < 8) nx = lb[(s + 2) % 8][128 * u +: 128];
+                if (shq[b][2] && s + 4 < 8) nx = lb[(s + 4) % 8][128 * u +: 128];
+                if (wr_en[b] && wsl[b] == 3'(s) && wqm[b][u / 4])
+                    nx = wzero[b] ? 128'd0 : ws[b] ? sdq[128 * u +: 128] : rdq[128 * (u % 4) +: 128];
+                lb[s][128 * u +: 128] <= nx;
+            end
         end
     end
 endmodule
