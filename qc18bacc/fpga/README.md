@@ -13,7 +13,7 @@ copies or forks it; FPGA-specific files (memory mapping, constraints, build scri
 | `flow.tcl` | non-project Vivado flow, out of context (no package pins): synth_design (keeps equivalent registers: the RTL's per-PE / per-group copies); opt (fanout replication above 512 loads) / place / phys_opt (AggressiveFanoutOpt) / route / post-route phys_opt; reports + `QB_FPGA_*` check lines; `netlist` step: functional simulation netlist of the routed design (`route.dcp`); `power` step: report_power vectorless and SAIF-annotated (`QB_FPGA_POWER` total / dynamic / static W, confidence, nets matched (`run.sh power` with a SAIF fails unless confidence High and >= 90 % of the design nets matched; vectorless is not gated); `QB_FPGA_POWER_CONF` items below High with their reason) |
 | `qb_chip.f` | file list of top `qb_chip`: the ASIC chip build's RTL and defines (`../asic/tech/qb_chip_tech_r5e.f` + the chip defines of `../asic/flow/synth/run.sh chip`), memories from `mem/` |
 | `clk.xdc` | timing constraints, read unmanaged: the clock and the port paths (out of context: `set_max_delay -datapath_only` `QB_FPGA_IO` x period from every input / to every output port; no hold check at ports) |
-| `mem/qb_mem_fpga.sv` | `qbt_rfsp` / `qbt_rf2p` for the FPGA (as `asic/tech/qb_mem_tech.sv` for the ASIC): 1RW stores in block RAM (FC store in UltraRAM), the bit-masked 1R1W stores S / B in distributed RAM |
+| `mem/qb_mem_fpga.sv` | `qbt_rfsp` / `qbt_rf2p` for the FPGA (as `asic/tech/qb_mem_tech.sv` for the ASIC): 1RW stores in block RAM (FC store in UltraRAM), the bit-masked 1R1W stores S / B in block RAM (two copies, read-modify-write with forwarding) |
 
 ## Netlist equivalence (image to logits)
 

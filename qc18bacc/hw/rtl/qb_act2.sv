@@ -365,8 +365,14 @@ module qb_act2 #(parameter int ACT_PIPE = 1, parameter int NSR = 1) (
     assign {a_vld, a_ctx, a_first, a_eot, a_neg, a_stem, a_g3n, a_plane, a_chunk, a_ct, a_tile} = dscp[ACT_PIPE];
 endmodule
 
+// line-buffer update code of the FPGA control tree (qba2_ctx -> qba2_lb): z = clear, h = hold, m = load source
+package qba2_lb_pkg;
+    typedef enum logic [1:0] {LB_W, LB_SH1, LB_SH2, LB_SH4} lbm_t;   // write data, lb[s + 1 / 2 / 4]
+    typedef struct packed { logic z; logic h; lbm_t m; } lbc_t;
+endpackage
+
 // one qb_act2 context: command, loader (map rows or S words), line buffer, sequencer.
-module qba2_ctx #(parameter int ACT_PIPE = 1) (
+module qba2_ctx import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1) (
     input  logic            clk, rst_n,
     input  logic            start,
     input  logic [3:0]      c_cfg,
@@ -1010,75 +1016,85 @@ module qba2_ctx #(parameter int ACT_PIPE = 1) (
 `else
     // FPGA Fmax (7 ns): the line-buffer update decoded first, then distributed by a two-stage register tree whose last
     // stage is one copy per (128-b unit u, slot s) = 128 line-buffer bits.  Decode (from ev2, shq, vb, rcnt, as the
-    // update of this cycle): per quarter q and slot s the one-hot select of the new value of lb[s] in q's units, sel_t
-    // {wrd, wsd, sh4, sh2, sh1, hold} (0 = write zero).  Stage 1: one copy per quarter (8 slots x 6 b, fanout 4 units);
-    // stage 2: one copy per (u, s) (6 b, fanout 128 bits; no logic after it but the 6:1 AND-OR of qba2_lb).  The line
-    // buffer is therefore updated LBT = 2 cycles after the decode, with the write data rdq / sdq delayed by the same 2
-    // cycles (qb_act2): it equals the undelayed line buffer 2 cycles earlier, and qb_act2 reads it (S1) 2 cycles later.
+    // update of this cycle): per quarter q and slot s the code lbc_t of the new value of lb[s] in q's units, and per
+    // quarter the write source ws = ev2.s (sdq, else rdq; one write per context and cycle).  Stage 1: one copy per
+    // quarter (8 slots x 4 b + ws, fanout 4 units); stage 2: one copy per (u, s) (4 b, fanout 128 bits) and per u (ws,
+    // fanout 64 LUTs).  The line buffer is therefore updated LBT = 2 cycles after the decode, with the write data rdq /
+    // sdq delayed by the same 2 cycles (qb_act2): it equals the undelayed line buffer 2 cycles earlier, and qb_act2 reads
+    // it (S1) 2 cycles later.
     // Mutant QBA_MUT_LBT: the copy of (unit 9, slot 3) is loaded from quarter 1's stage-1 copy instead of quarter 2's.
     initial if (`QBA2_LBD != 2) $fatal(1, "qba2_ctx: QBA2_LBD %0d != 2, the depth of this line-buffer control tree", `QBA2_LBD);
-    logic [3:0][7:0][5:0] lbd;                                    // decode [quarter][slot]
+    lbc_t [3:0][7:0] lbd;                                          // decode [quarter][slot]
     always_comb begin : b_lbd
         logic [2:0] wsl;  logic [3:0] wqm;
         wsl = ev2.s ? ev2.row[2:0] - rcnt[2:0] : ev2.row[2:0] - vb[2:0];  // write slot (post-shift), mod 8
         wqm = ev2.s ? 4'hf : 4'd1 << ev2.q;
         for (int q = 0; q < 4; q++) for (int s = 0; s < 8; s++) begin : b_qs
-            logic [5:0] c;
-            c = 6'b000001;                                              // hold
-            if (shq[0] && s + 1 < 8) c = 6'b000010;
-            if (shq[1] && s + 2 < 8) c = 6'b000100;
-            if (shq[2] && s + 4 < 8) c = 6'b001000;
-            if (ev2.v && ev2.wr && wsl == 3'(s) && wqm[q]) c = ev2.zero ? 6'b000000 : ev2.s ? 6'b010000 : 6'b100000;
+            lbc_t c;
+            c = '{z: 1'b0, h: 1'b1, m: LB_W};                          // hold
+            if (shq[0] && s + 1 < 8) c = '{z: 1'b0, h: 1'b0, m: LB_SH1};
+            if (shq[1] && s + 2 < 8) c = '{z: 1'b0, h: 1'b0, m: LB_SH2};
+            if (shq[2] && s + 4 < 8) c = '{z: 1'b0, h: 1'b0, m: LB_SH4};
+            if (ev2.v && ev2.wr && wsl == 3'(s) && wqm[q]) c = '{z: ev2.zero, h: 1'b0, m: LB_W};
             lbd[q][s] = c;
         end
     end
-    logic [3:0][7:0][5:0] lbd1;                                    // stage 1: per quarter
-    logic [15:0][7:0][5:0] lbc;                                    // stage 2: per (unit, slot)
-    for (genvar q = 0; q < 4; q++) begin : g_lq
-        qb_rep #(.W(48), .N(1)) u_l1 (.clk, .rst_n(1'b1), .en(1'b1), .d(lbd[q]), .q(lbd1[q]));
+    lbc_t [3:0][7:0] lbd1;                                         // stage 1: per quarter
+    logic [3:0]      lws1;
+    lbc_t [15:0][7:0] lbc;                                         // stage 2: per (unit, slot)
+    logic [15:0]     lws;                                          //          per unit
+    for (genvar q = 0; q < 4; q++) begin : g_l1
+        qb_rep #(.W(33), .N(1)) u_l1 (.clk, .rst_n(1'b1), .en(1'b1), .d({ev2.s, lbd[q]}), .q({lws1[q], lbd1[q]}));
     end
     for (genvar u = 0; u < 16; u++) begin : g_lu
+        qb_rep #(.W(1), .N(1)) u_lw (.clk, .rst_n(1'b1), .en(1'b1), .d(lws1[u / 4]), .q(lws[u]));
         for (genvar s = 0; s < 8; s++) begin : g_ls
 `ifdef QBA_MUT_LBT
             localparam int Q = (u == 9 && s == 3) ? 1 : u / 4;
 `else
             localparam int Q = u / 4;
 `endif
-            qb_rep #(.W(6), .N(1)) u_l2 (.clk, .rst_n(1'b1), .en(1'b1), .d(lbd1[Q][s]), .q(lbc[u][s]));
+            qb_rep #(.W(4), .N(1)) u_l2 (.clk, .rst_n(1'b1), .en(1'b1), .d(lbd1[Q][s]), .q(lbc[u][s]));
         end
     end
-    qba2_lb u_lb (.clk, .c(lbc), .rdq, .sdq, .lbf);
+    qba2_lb u_lb (.clk, .c(lbc), .ws(lws), .rdq, .sdq, .lbf);
 `ifndef SYNTHESIS
-    logic [3:0][7:0][5:0] lbd_q [2];                               // sim-only: every copy = the decode 2 cycles earlier
+    lbc_t [3:0][7:0] lbd_q [2];                                    // sim-only: every copy = the decode 2 cycles earlier
+    logic [1:0]      ws_q;
     always_ff @(posedge clk) begin
-        lbd_q[0] <= lbd;  lbd_q[1] <= lbd_q[0];
-        if (rst_n) for (int u = 0; u < 16; u++) if (lbc[u] != lbd_q[1][u / 4]) $error("qba2_ctx: line-buffer control copy %0d differs", u);
+        lbd_q[0] <= lbd;  lbd_q[1] <= lbd_q[0];  ws_q <= {ws_q[0], ev2.s};
+        if (rst_n) for (int u = 0; u < 16; u++)
+            if (lbc[u] != lbd_q[1][u / 4] || lws[u] != ws_q[1]) $error("qba2_ctx: line-buffer control copy %0d differs", u);
     end
 `endif
 `endif
 endmodule
 
-// line buffer of one context: 8 slots x 2048 b; lb[s] 128-b unit u takes the value selected by its one-hot control
-// c[u][s] = {wrd, wsd, sh4, sh2, sh1, hold}: rdq's quarter word (rdq unit u % 4), sdq's unit u, lb[s + 4 / 2 / 1] (shift
-// toward slot 0), lb[s]; all 0 = zero.  (Selects of slots without a source s + k are never raised.)
-module qba2_lb (
+// line buffer of one context: 8 slots x 2048 b, as FPGA flip-flops with clock enable and synchronous reset.  lb[s]
+// 128-b unit u is cleared when c[u][s].z, else loaded unless c[u][s].h (hold = clock enable low) with the source c.m:
+// the write data w[u] (sdq's unit u when ws[u], else rdq's quarter word u % 4; one shared LUT per bit pair and unit),
+// or lb[s + 1 / 2 / 4] (shift toward slot 0).  The load is one LUT6 per bit (4 data + 2 selects); sources a slot does
+// not have (s + k > 7) are never selected (they read w).
+module qba2_lb import qba2_lb_pkg::*; (
     input  logic                  clk,
-    input  logic [15:0][7:0][5:0] c,
+    input  lbc_t [15:0][7:0]      c,
+    input  logic [15:0]           ws,
     input  logic [511:0]          rdq,
     input  logic [2047:0]         sdq,
     output logic [16383:0]        lbf);
-    logic [2047:0] lb [8];
+    logic [2047:0] lb [8], w;
     always_comb for (int s = 0; s < 8; s++) lbf[2048 * s +: 2048] = lb[s];
+    always_comb for (int u = 0; u < 16; u++) w[128 * u +: 128] = ws[u] ? sdq[128 * u +: 128] : rdq[128 * (u % 4) +: 128];
     always_ff @(posedge clk)
         for (int s = 0; s < 8; s++) begin : b_s
             for (int u = 0; u < 16; u++) begin : b_u
-                logic [5:0] k;
-                k = c[u][s];
-                lb[s][128 * u +: 128] <= {128{k[5]}} & rdq[128 * (u % 4) +: 128] | {128{k[4]}} & sdq[128 * u +: 128] |
-                                         {128{k[3] && s + 4 < 8}} & lb[(s + 4) % 8][128 * u +: 128] |
-                                         {128{k[2] && s + 2 < 8}} & lb[(s + 2) % 8][128 * u +: 128] |
-                                         {128{k[1] && s + 1 < 8}} & lb[(s + 1) % 8][128 * u +: 128] |
-                                         {128{k[0]}} & lb[s][128 * u +: 128];
+                logic [127:0] src [4];
+                src[LB_W]   = w[128 * u +: 128];
+                src[LB_SH1] = s + 1 < 8 ? lb[(s + 1) % 8][128 * u +: 128] : w[128 * u +: 128];
+                src[LB_SH2] = s + 2 < 8 ? lb[(s + 2) % 8][128 * u +: 128] : w[128 * u +: 128];
+                src[LB_SH4] = s + 4 < 8 ? lb[(s + 4) % 8][128 * u +: 128] : w[128 * u +: 128];
+                if (c[u][s].z) lb[s][128 * u +: 128] <= '0;
+                else if (!c[u][s].h) lb[s][128 * u +: 128] <= src[c[u][s].m];
             end
         end
 endmodule
