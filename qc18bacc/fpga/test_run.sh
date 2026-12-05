@@ -430,5 +430,15 @@ if [ -n "${QB_TEST_PROG:-}" ] && [ -n "${QB_TEST_IMGS:-}" ] && [ -x "${QB_TEST_V
     t "real seeded: rtlsim, an image dir without img.txt" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$T/noimgreal"
     t "real B2 seeded: rtlsim 0 images"            1 "$RUN" rtlsim "$D" "$P"
     t "real L4 seeded: image dir without sched.txt" 1 "$RUN" rtlsim "$D" "$P" "$T/nosched"
+    # the write-back latency D the vectors were built for (prog/lat.txt, sched.txt 'D') must be the DUT's qb_top D
+    mkdir -p "$T/latp" "$T/nolatp"; cp "$P"/* "$T/latp/"; cp "$P"/* "$T/nolatp/"; rm -f "$T/nolatp/lat.txt"
+    awk '$1 == "D" { $2 = $2 + 1 } 1' "$P/lat.txt" > "$T/latp/lat.txt"
+    cpimg "$I1" "$T/latimg" -; awk '$1 == "D" { $2 = $2 + 1 } 1' "$I1/sched.txt" > "$T/latimg/sched.txt"
+    cpimg "$I1" "$T/nolatimg" -; awk '$1 != "D"' "$I1/sched.txt" > "$T/nolatimg/sched.txt"
+    t "real seeded: rtlsim, prog lat.txt D + 1 (vectors of another latency)" 1 "$RUN" rtlsim "$D" "$T/latp" "$I1"
+    t "real seeded: the refusal names the DUT's D"   0 grep -q 'lat.txt) != qb_top D' "$D/rtlsim/sim_chip_fpga_rtl.log"
+    t "real seeded: rtlsim, prog without lat.txt"    1 "$RUN" rtlsim "$D" "$T/nolatp" "$I1"
+    t "real seeded: rtlsim, an image's sched.txt D + 1" 1 "$RUN" rtlsim "$D" "$P" "$I2" "$T/latimg"
+    t "real seeded: rtlsim, an image's sched.txt without D" 1 "$RUN" rtlsim "$D" "$P" "$T/nolatimg"
 fi
 echo "failed cases: $nbad"; [ $nbad = 0 ]

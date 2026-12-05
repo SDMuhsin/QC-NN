@@ -64,11 +64,14 @@ def line_shift(l):
 def gen_s1m(s1, pos):
     S1W = 32 * len(pos)
     L = ["", "// R8b (QB_ACT_S1M): context pre-mux of the two line buffers (per bit; select = registered ctx)",
+         "// (one select copy per (128-b unit u, slot s): ctx[8 u + s] selects bits 2048 s + 128 u +: 128)",
          "module qba2_pm (",
          "    input  logic [16383:0] lb0, lb1,",
-         "    input  logic           ctx,",
+         "    input  logic [127:0]   ctx,",
          "    output logic [16383:0] m);",
-         "    assign m = ctx ? lb1 : lb0;",
+         "    for (genvar s = 0; s < 8; s++) for (genvar u = 0; u < 16; u++) begin : g_su",
+         "        assign m[2048 * s + 128 * u +: 128] = ctx[8 * u + s] ? lb1[2048 * s + 128 * u +: 128] : lb0[2048 * s + 128 * u +: 128];",
+         "    end",
          "endmodule", "",
          "// R8b (QB_ACT_S1M = 1): flat S1 AND-OR over the pre-muxed line buffer, sel = sel1a | sel1b",
          "module qba2_s1m (",

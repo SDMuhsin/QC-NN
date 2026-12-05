@@ -6,6 +6,7 @@
 //   * every act-port item + end-of-tile marker in pass order vs export_act (act/exp_<pi>): this is what the array
 //     read back from the written maps (B1 / B2) and S words (HQ / HQD / Z), so it checks the write-back layout;
 //   * every tile end (last issue + 1) vs the model (sched.txt X, cycle-exact);
+//   * the vectors' write-back latency (sched.txt 'D', export_top.py / export_top2.py --lat-d) = the DUT's D;
 //   * S after the image: block 7's output stream vs s_final.txt (physical layout);
 //   * err (port conflicts, R/W same address, latency / tag mismatches, FIFO overflow) never set.
 // R3b hook (+define+QBT_R3B): qb_top R3B = 1 (image-independent sequencer + params bank); the network program
@@ -57,7 +58,7 @@ module tb_qb_top;
     logic [1023:0] xb2 [1024];  int xbpi [1024];  int nxb;
     int fptr [NP], wptr [NP], bptr [NP], ef [NP], ew [NP], eb [NP], cf [NP], cw [NP], cb [NP];
     int fe [NP], ni [NP], ei [NP], ne [NP];
-    int X_pi [1024], X_tp [1024], X_ct [1024], X_ce [1024], nX, ce_rtl [NP][64][8], cyc_err, M, M0;
+    int X_pi [1024], X_tp [1024], X_ct [1024], X_ce [1024], nX, ce_rtl [NP][64][8], cyc_err, M, M0, sD;
     int tot_err, tot_chk, last_wr, nfin, efin, xf, xpl, xng, xst, xg3, xch, xct, xtl;
     logic [4607:0] xact;
     logic [127:0] sv;
@@ -125,12 +126,14 @@ module tb_qb_top;
         while ($fscanf(fp, "%d %s\n", a, nm) == 2) if (nm == "b6.hm") hm_pi = a;
         $fclose(fp);
         for (int i = 0; i < nxf; i++) if (xfpi[i] == hm_pi) begin hm_l0 = i; break; end
-        nX = 0; fp = $fopen({dir, "/sched.txt"}, "r");
+        nX = 0; sD = -1; fp = $fopen({dir, "/sched.txt"}, "r");
         while ($fscanf(fp, "%s", tag) == 1) begin
             if (tag == "X") begin rc = $fscanf(fp, "%d %d %d %d\n", X_pi[nX], X_tp[nX], X_ct[nX], X_ce[nX]); nX++; end
+            else if (tag == "D") rc = $fscanf(fp, "%d\n", sD);
             else rc = $fscanf(fp, "%d %d\n", M, M0);
         end
         $fclose(fp);
+        if (sD != dut.D) $fatal(1, "%s/sched.txt: vectors built for write-back latency D %0d != qb_top D %0d", dir, sD, dut.D);
         for (int p = 0; p < NP; p++) begin
             fptr[p] = -1; wptr[p] = -1; bptr[p] = -1; ef[p] = 0; ew[p] = 0; eb[p] = 0; cf[p] = 0; cw[p] = 0; cb[p] = 0;
             ni[p] = 0; ei[p] = 0; ne[p] = 0;
@@ -232,7 +235,7 @@ module tb_qb_top;
                         ne[p]++;
                         if (dbg_act_ct !== 3'(xct) || dbg_atile !== 6'(xtl)) ei[p]++;
                     end
-                    ce_rtl[p][dbg_atile][dbg_act_ct] = cyc - 2 - AP;
+                    ce_rtl[p][dbg_atile][dbg_act_ct] = cyc - (dut.D - DIST);
                 end
             end
             if ((|dut.s_we) || (|dut.b_we[0]) || (|dut.b_we[1])) last_wr = cyc;

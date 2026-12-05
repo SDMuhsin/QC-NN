@@ -127,7 +127,7 @@ module tb_qb_act2;
         if (a_ct !== 3'(xct) || a_tile !== 6'(xtl)) begin
             nerr[pi]++; if (nerr[pi] <= 3) $display("MISMATCH pass %0d eot ct %0d tile %0d exp %0d %0d", pi, a_ct, a_tile, xct, xtl);
         end
-        ce_rtl[pi][a_tile][a_ct] = cyc - 2 - AP;                    // issue = cyc - 3 - AP; ce = issue + 1
+        ce_rtl[pi][a_tile][a_ct] = cyc - 2 - AP - dut.LBD;      // issue = cyc - 3 - AP - LBD; ce = issue + 1
     endtask
 
     task automatic tick();
@@ -202,8 +202,8 @@ module tb_qb_act2;
             #1;
             // ---- outputs of this cycle
             if (a_vld === 1'b1) begin
-                if (first_iss[cur_pi[a_ctx]] < 0) first_iss[cur_pi[a_ctx]] = cyc - 3 - AP;
-                last_iss[cur_pi[a_ctx]] = cyc - 3 - AP;
+                if (first_iss[cur_pi[a_ctx]] < 0) first_iss[cur_pi[a_ctx]] = cyc - 3 - AP - dut.LBD;
+                last_iss[cur_pi[a_ctx]] = cyc - 3 - AP - dut.LBD;
                 check_item(a_ctx);
             end
             if (a_eot === 1'b1) check_eot(a_ctx);

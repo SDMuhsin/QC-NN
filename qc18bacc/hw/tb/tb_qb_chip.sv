@@ -9,6 +9,7 @@
 //     +out=<out dir> <out dir>/logits_img<i><+tag>.txt; needs 1..MAXI images, every one completed (done = images), and a sched.txt
 //     with tile ends of every image;
 //   * every array tile end of every image cycle-exact vs that image's static-order model (sched.txt X);
+//   * the vectors' write-back latency (prog/lat.txt and every sched.txt 'D' line, export_top3.py --lat-d) = qb_top D;
 //   * no IMG read while the host may write IMG; err never set;
 //   * the images are distinct, on the data this bench loaded (img.txt as $fscanf "%h" reads it, logits.txt as %d): after loading
 //     all +n images, $fatal if two images i != j have equal img arrays (128 words of 512 b) OR equal expected logits (classes
@@ -24,7 +25,7 @@
 // h_go register) cycles after h_go: the internal img_free tap is read from then on; the host side needs no offset
 // (st_idle / st_img_free fall in the cycle after h_go as before; reported image end / logit cycles are PORT_GO later).
 module tb_qb_chip;
-    localparam int AP = 1, NP = 32, MAXI = 8, PORT_RST = 4, PORT_GO = 1;
+    localparam int NP = 32, MAXI = 8, PORT_RST = 4, PORT_GO = 1;
     logic clk = 0, rst_n = 0, h_we = 0, h_go = 0;
     logic [4:0] h_sel = 0;
     logic [10:0] h_addr = 0;
@@ -65,7 +66,7 @@ module tb_qb_chip;
     int xlg [MAXI][100], nlg [MAXI], lg_last [MAXI], ncls, idx_err [MAXI], lg_xtra;
     integer rlg [MAXI][100];                                             // 4-state: an X logit is written as x
     bit lg_seen [MAXI][100];
-    int go_c [MAXI], end_c [MAXI], end_now [MAXI], M [MAXI], M0 [MAXI];
+    int go_c [MAXI], end_c [MAXI], end_now [MAXI], M [MAXI], M0 [MAXI], latD, sD [MAXI];
     int X_pi [MAXI][1024], X_tp [MAXI][1024], X_ct [MAXI][1024], X_ce [MAXI][1024], nX [MAXI];
     int ce_rtl [NP][64][8], cyc_err [MAXI], lg_err [MAXI], img_rd_err, cur, ld_img, ld_line, lo_img, timeout;
     int free_c [MAXI], pq0_c [MAXI], fcd_c [MAXI], nfcd, ndist;
@@ -155,6 +156,17 @@ module tb_qb_chip;
         if (N < 1 || N > MAXI) $fatal(1, "+n=%0d: need 1..%0d images", N, MAXI);
         if (!$value$plusargs("out=%s", odir)) odir = "";                  // logits of image i: <out>/logits_img<i><tag>.txt
         if (!$value$plusargs("tag=%s", otag)) otag = "";                  // logits_rtl<tag>.txt (mutant builds)
+        // ---- write-back latency: the vectors were built for D = prog/lat.txt (export_top3.py --lat-d; also in every
+        // sched.txt); it must be the DUT's qb_top D (its only producer)
+        fp = $fopen({pdir, "/lat.txt"}, "r");
+        if (fp == 0) $fatal(1, "cannot open %s/lat.txt", pdir);
+        if ($fscanf(fp, "D %d", latD) != 1) $fatal(1, "%s/lat.txt has no 'D <d>' line", pdir);
+        $fclose(fp);
+`ifndef QBT_GLS
+        if (latD != dut.u_top.D)
+            $fatal(1, "vectors built for write-back latency D %0d (%s/lat.txt) != qb_top D %0d: re-export with --lat-d %0d", latD,
+                   pdir, dut.u_top.D, dut.u_top.D);
+`endif
         for (int i = 0; i < N; i++) begin
             if (!$value$plusargs($sformatf("dir%0d=%%s", i), dir[i])) $fatal(1, "need +dir%0d=", i);
             fp = $fopen({dir[i], "/img.txt"}, "r"); n = 0;
@@ -164,14 +176,16 @@ module tb_qb_chip;
             fp = $fopen({dir[i], "/logits.txt"}, "r"); ncls = 0;
             while ($fscanf(fp, "%d", xlg[i][ncls]) == 1) ncls++;
             $fclose(fp);
-            nX[i] = 0; fp = $fopen({dir[i], "/sched.txt"}, "r");
+            nX[i] = 0; sD[i] = -1; fp = $fopen({dir[i], "/sched.txt"}, "r");
             if (fp == 0) $fatal(1, "cannot open %s/sched.txt", dir[i]);
             while ($fscanf(fp, "%s", tag) == 1) begin
                 if (tag == "X") begin rc = $fscanf(fp, "%d %d %d %d\n", X_pi[i][nX[i]], X_tp[i][nX[i]], X_ct[i][nX[i]], X_ce[i][nX[i]]); nX[i]++; end
+                else if (tag == "D") rc = $fscanf(fp, "%d\n", sD[i]);
                 else rc = $fscanf(fp, "%d %d\n", M[i], M0[i]);
             end
             $fclose(fp);
             if (nX[i] == 0) $fatal(1, "%s/sched.txt has no tile end (X) lines", dir[i]);
+            if (sD[i] != latD) $fatal(1, "%s/sched.txt write-back latency D %0d != %s/lat.txt D %0d", dir[i], sD[i], pdir, latD);
             nlg[i] = 0; lg_err[i] = 0; idx_err[i] = 0; cyc_err[i] = 0; lg_last[i] = -1; pq0_c[i] = -1; fcd_c[i] = -1; end_c[i] = -1; go_c[i] = -1; free_c[i] = -1;
             for (int j = 0; j < 100; j++) begin rlg[i][j] = 'x; lg_seen[i][j] = 0; end
         end
@@ -265,8 +279,10 @@ module tb_qb_chip;
 `endif
             end
 `ifndef QBT_GLS
-            // tile ends of the running image (time base: now of that image)
-            if (dut.ae_eot === 1'b1) ce_rtl[dut.ae_ctx ? dut.ae_pic1 : dut.ae_pic0][dut.dbg_atile][dut.dbg_act_ct] = int'(now) - 2 - AP;
+            // tile ends of the running image (time base: now of that image; the eot item leaves qb_act2 D - DIST cycles
+            // after its issue, D / DIST of qb_top)
+            if (dut.ae_eot === 1'b1)
+                ce_rtl[dut.ae_ctx ? dut.ae_pic1 : dut.ae_pic0][dut.dbg_atile][dut.dbg_act_ct] = int'(now) - (dut.u_top.D - dut.u_top.DIST);
             // IMG must not be read while the host may write it
             if (dut.u_top.m_ren && dut.u_top.m_src == 2'd2 && dut.st_img_free && !h_go) begin
                 img_rd_err++;

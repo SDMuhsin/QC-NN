@@ -18,7 +18,8 @@ copies or forks it; FPGA-specific files (memory mapping, constraints, build scri
 ## Netlist equivalence (image to logits)
 
 The routed netlist (what `opt_design`, `place_design`, `phys_opt_design` and `route_design` made of the synthesis) is checked against the RTL with the shared bit-exact bench `../hw/tb/tb_qb_chip.sv` (vectors of
-`../hw/tb/export_top3.py`: `prog` dir + per-image `img.txt`, `logits.txt`, `sched.txt`); nothing of `hw/tb` is copied.
+`../hw/tb/export_top3.py --lat-d D`: `prog` dir + per-image `img.txt`, `logits.txt`, `sched.txt`); nothing of `hw/tb` is copied.
+The vectors hold the write-back latency they were built for (`prog/lat.txt`, `sched.txt` `D` line); the bench refuses (`$fatal`) a value other than the DUT's `qb_top` `D` (its only producer) and names the DUT's value to re-export with (`rtlsim`; the netlist `sim` has no `D` and checks `lat.txt` against every `sched.txt`).
 
 ```
 run.sh rtlsim <dir> <prog> <img>...   # reference: hw/tb/run_tb_chip.sh (Verilator) on the RTL + defines of qb_chip.f

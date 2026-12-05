@@ -20,3 +20,35 @@ module qb_rep #(parameter int W = 1, parameter int N = 1, parameter bit RST = 0,
         assign q[i] = r;
     end
 endmodule
+
+// qb_rtree: an L-stage registered distribution tree of one value (FPGA Fmax: a broadcast to N local sink groups with no
+// net of fanout above F copies): stage j = 1..L holds n(j) = ceil(N / F^(L - j)) register copies (n(L) = N), copy i of
+// stage j is loaded from copy i n(j-1) / n(j) of stage j - 1 (stage 0 = d) every cycle, so q[i] = d delayed by L cycles.
+// The caller wires q[i] to one sink group, ordered so that the children of one stage-(L-1) copy are neighbours.  Every
+// copy is a qb_rep (KEEP: synthesis does not merge the equivalent copies).
+module qb_rtree #(parameter int W = 1, parameter int N = 1, parameter int F = 8, parameter int L = 1, parameter bit RST = 0,
+                  parameter logic [W-1:0] RV = '0) (
+    input  logic                clk, rst_n,
+    input  logic [W-1:0]        d,
+    output logic [N-1:0][W-1:0] q
+);
+    function automatic int nst(int j);
+        int n = N;
+        for (int k = j; k < L; k++) n = (n + F - 1) / F;
+        return n;
+    endfunction
+    initial if (L < 1 || F < 2) $fatal(1, "qb_rtree: needs L >= 1 and F >= 2");
+    logic [L:0][N-1:0][W-1:0] t;                       // t[j][i] = copy i of stage j (i < n(j)); t[0][0] = d
+    assign t[0] = (N * W)'(d);
+    for (genvar j = 1; j <= L; j++) begin : g_s
+        for (genvar i = 0; i < N; i++) begin : g_c
+            if (i < nst(j)) begin : g_r
+                qb_rep #(.W(W), .N(1), .RST(RST), .RV(RV)) u_r (.clk, .rst_n, .en(1'b1),
+                                                                 .d(t[j - 1][i * nst(j - 1) / nst(j)]), .q(t[j][i]));
+            end else begin : g_z
+                assign t[j][i] = '0;
+            end
+        end
+    end
+    assign q = t[L];
+endmodule

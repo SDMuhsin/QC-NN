@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """R3c: vectors of the image-to-logits bench of qb_chip (hw/rtl/qb_chip.sv: qb_top R3B + head qb_head).
 
-    CUDA_VISIBLE_DEVICES=0 python3 qc18bacc/hw/tb/export_top3.py RUN/best.pt OUTDIR --cache DIR --images 0 1 2
+    CUDA_VISIBLE_DEVICES=0 python3 qc18bacc/hw/tb/export_top3.py RUN/best.pt OUTDIR --cache DIR --lat-d D --images 0 1 2
     python3 qc18bacc/hw/tb/export_top3.py RUN/best.pt OUTDIR --cache DIR --images 0 1 2 --check   (after the bench)
+
+--lat-d D: the write-back latency the schedule and descriptors are built for = qb_top's localparam D (hw/rtl/qb_top.sv,
+the only producer); written to prog/lat.txt and every sched.txt, tb_qb_chip $fatals (naming the DUT's D) on a mismatch.
 
 Export: runs export_top2.main (network program in OUTDIR/prog, per-image img.txt / sched.txt / core / act), then adds
   prog/fc_rows.txt  FC macro rows (256 b = 4 x rf_sp 408 x 64 lanes; 1 613 rows): per group g of 8 classes one bias row
@@ -69,11 +72,15 @@ def main():
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--cache", required=True)
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--lat-d", type=int, help="qb_top D (RTL item issue -> core ctl latency; required unless --check)")
     ap.add_argument("--prm-col", action="store_true", help="R9c column-local params bank layout (QB_PRM_COL=1)")
     ap.add_argument("--fc", type=int, default=ROWB, choices=sorted(CAP), help="FC weight port b / cycle (qb_head FW)")
     a = ap.parse_args()
     if not a.check:
-        sys.argv = [sys.argv[0], a.ckpt, a.out, "--cache", a.cache, "--n", str(a.n), "--images", *map(str, a.images)]
+        if a.lat_d is None:
+            ap.error("--lat-d is required (the write-back latency D of the qb_top to be benched)")
+        sys.argv = [sys.argv[0], a.ckpt, a.out, "--cache", a.cache, "--lat-d", str(a.lat_d), "--n", str(a.n), "--images",
+                    *map(str, a.images)]
         if a.prm_col:
             sys.argv.append("--prm-col")
         ET2.main()

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """R3a: descriptor + init-image export for the full-image bench of qb_top (hw/rtl/qb_top.sv, hw/tb/tb_qb_top.sv).
 
-    CUDA_VISIBLE_DEVICES=0 python3 qc18bacc/hw/tb/export_top.py RUN/best.pt OUTDIR --cache DIR [--images 0 1] [--dist 1]
+    CUDA_VISIBLE_DEVICES=0 python3 qc18bacc/hw/tb/export_top.py RUN/best.pt OUTDIR --cache DIR --lat-d D [--images 0 1]
 
 Schedule: compile/supply.py config C (two contexts, 512-b map port, block 6 from S) on the v1.1 list scheduler with the
-RTL write-back latency `lat` (cycles.list_schedule hook, default off): a consumer's RAW gate (array load / drain read)
-waits for the producer's last write to reach the macro, not for the model's abstract drain end.  Per image i (val[i],
+RTL write-back latency `lat` (cycles.list_schedule hook, default off; from --lat-d = qb_top's D, see lats()): a
+consumer's RAW gate (array load / drain read) waits for the producer's last write to reach the macro, not for the model's abstract drain end.  Per image i (val[i],
 never the test set), OUTDIR/img<i>/:
   core/      export_core.py files (exp_b2 / exp_f / exp_w = expected lane outputs per pass, in pass order)
   act/       export_act.py files (exp_<pi> = expected act-port items per array pass; mem_<stem> = image lines)
@@ -14,7 +14,8 @@ never the test set), OUTDIR/img<i>/:
   w_rows.txt weight rows (2304 b each, row order = PT wbase + ct * wrow + chunk), p_sets.txt parameter sets (5189 b)
   img.txt    image map lines (stem source, compile/layout.py)
   s_final.txt  expected S lane words of block 7's output stream ('addr lane hex'), physical layout of qb_top
-  sched.txt  model: 'X pi tp ct ce' per array tile, 'M per per0' (cycles with / without lat)
+  sched.txt  model: 'D d' (the --lat-d the schedule was built for), 'X pi tp ct ce' per array tile, 'M per per0' (cycles
+             with / without lat)
 bub: an hm job directly after a c2 drain waits one cycle (shared s_rd port of qb_core, r1.md deviation 6).
 Imports export_core / export_act / supply / cycles / layout (nothing copied).
 """
@@ -35,23 +36,22 @@ import export_act as EA  # noqa: E402
 import export_core as EC  # noqa: E402
 
 CFG_C = dict(width=512, b6="S", ctx=2)
-AP = 1                                   # qb_act2 ACT_PIPE (as built)
 KIND = dict(stem=0, bc1=1, bsc=2, bc2=3, hm=4, wc1=5, wsc=6, wc2=7)
 SRC = dict(B1=0, B2=1, IMG=2, HQ=3, Z=3)
 
 
-def lats(dist):
-    """RTL write-back latency after the model's write-done time (qb_top.sv header), per consumer field.  D = 2 +
-    ACT_PIPE + DIST.  'ras' (array load granted at g reads the macro at g + 1; the write request x reaches the macro at
-    x + 1, so g >= x + 1): fused f_y at ds + D + 8 + k (k <= 3) -> D + 8; c1 b2 at cap + D + 4, then one line write per
+def lats(d):
+    """RTL write-back latency after the model's write-done time (qb_top.sv header), per consumer field, from d = qb_top's
+    D (item issue -> core ctl; the RTL is its only producer: every exporter takes it as the required input --lat-d and
+    writes it into the vectors, the benches $fatal when it differs from the DUT's D).  'ras' (array load granted at g
+    reads the macro at g + 1; the write request x reaches the macro at x + 1, so g >= x + 1): fused f_y at ds + D + 8 + k (k <= 3) -> D + 8; c1 b2 at cap + D + 4, then one line write per
     cycle (2 lines, W 4: 4) -> D + 7 / D + 9; wide w_y at ds + D + 9 + k (k <= 31) -> D + 9; hm / b6.c1 + 8 cycles of
     slice-flag queue margin (the RTL also gates the consumer's load on its flag bank being quiet).  'rds' (a drain or hm
     job reading what an earlier drain of the same tile / step mapping wrote): c2 reads at ds + D + 2 + k -> D - 1 after
     a fused producer, hm reads at ds + D + 1 + k -> D; wide producers 0.  'ws' (write after write): 0 (in-order
     write engines, later drain)."""
-    D_ = 2 + AP + dist
-    ras = dict(stem=D_ + 8, bsc=D_ + 8, bc2=D_ + 8, hm=D_ + 8 + 8, wc1=D_ + 9 + 8, wsc=D_ + 9, wc2=D_ + 9)
-    return dict(D=D_, ras=ras)
+    ras = dict(stem=d + 8, bsc=d + 8, bc2=d + 8, hm=d + 8 + 8, wc1=d + 9 + 8, wsc=d + 9, wc2=d + 9)
+    return dict(D=d, ras=ras)
 
 
 def make_lat(prog, L):
@@ -183,8 +183,9 @@ def pass_table(prog, wbase, wrow, pbase, lbase, lcnt):
     return out
 
 
-def export_sched(prog, T, tim, log, img, od, lat):
-    """descriptor queues of one image from the scheduled times (tim) and the supply log (commit order)."""
+def export_sched(prog, T, tim, log, img, od, lat, d):
+    """descriptor queues of one image from the scheduled times (tim, built for latency d = qb_top D) and the supply log
+    (commit order)."""
     g = lambda f, t: int(tim[f][img][t])          # noqa: E731
     p0, p1, tq, cq, fq, wqq = [], [], [], [], [], []
     lt, lbase, lcnt = [], {}, {}
@@ -235,6 +236,7 @@ def export_sched(prog, T, tim, log, img, od, lat):
                   ("wq", [w for _, w in wqq]), ("lt", lt)):
         wq(os.path.join(od, f"d_{nm}.txt"), q)
     with open(os.path.join(od, "sched.txt"), "w") as fh:
+        fh.write(f"D {d}\n")
         for e in log:
             fh.write(f"X {e['pi']} {e['tp']} {e['cg']} {e['ce']}\n")
     return lbase, lcnt
@@ -267,12 +269,12 @@ def main():
     ap.add_argument("--images", type=int, nargs="+", default=[0, 1])
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--cache", required=True)
-    ap.add_argument("--dist", type=int, default=1)
+    ap.add_argument("--lat-d", type=int, required=True, help="qb_top D (RTL item issue -> core ctl latency)")
     a = ap.parse_args()
     dev = "cuda"
     prog, net, val, st, correct, mk = SU.load(a.ckpt, a.n, a.cache)
     _, per0, _ = SU.run(prog, st, mk, 2, CFG_C)
-    L = lats(a.dist)
+    L = lats(a.lat_d)
     latf = make_lat(prog, L)
     sup = SU.Supply(prog, mk, **CFG_C)
     T0 = Cy.BASE[(id(prog), "tiles")][0]
@@ -291,7 +293,7 @@ def main():
         n, gg = EC.export_image(prog, net, x, os.path.join(od, "core"), dev)
         meta, nit = EA.export_image(prog, net, x, os.path.join(od, "act"), dev)
         sets, pbase = params_from_stim(prog, os.path.join(od, "core", "stim.txt"))
-        lbase, lcnt = export_sched(prog, T, tim, sup.final[i].log, i, od, latf)
+        lbase, lcnt = export_sched(prog, T, tim, sup.final[i].log, i, od, latf, a.lat_d)
         wq(os.path.join(od, "d_pt.txt"), pass_table(prog, wbase, wrow, pbase, lbase, lcnt))
         with open(os.path.join(od, "w_rows.txt"), "w") as fh:
             fh.writelines(format(r, "0576x") + "\n" for r in rows)

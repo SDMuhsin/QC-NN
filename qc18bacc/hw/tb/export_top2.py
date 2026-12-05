@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """R3b: network program + per-image vectors for the full-image bench of qb_top with R3B = 1 (hw/rtl/qb_seq.sv).
 
-    CUDA_VISIBLE_DEVICES=0 python3 qc18bacc/hw/tb/export_top2.py RUN/best.pt OUTDIR --cache DIR [--images 0 1] [--n 100]
+    CUDA_VISIBLE_DEVICES=0 python3 qc18bacc/hw/tb/export_top2.py RUN/best.pt OUTDIR --cache DIR --lat-d D [--images 0 1] [--n 100]
 
 OUTDIR/prog/ (one per network / seed, image independent; compile/static_seq.py on val[:n]):
   w_rows.txt   weight rows (as R3a)
@@ -14,8 +14,10 @@ OUTDIR/prog/ (one per network / seed, image independent; compile/static_seq.py o
   d_ds.txt     80-b tile descriptors in the static commit order (qb_seq dsc_t)
   d_ff.txt d_fw.txt d_ft.txt   params fetch lists of the fused / wide / T2 consumers {nuse[7:0], base row[7:0], tag}
   order.txt    static order (tile indices), model.txt per-image cycles (free list schedule vs static order, val[:n])
+  lat.txt      'D d': the write-back latency (qb_top D, --lat-d, required) the schedule and descriptors were built for;
+               tb_qb_chip $fatals when it differs from the DUT's D (also in every sched.txt)
 OUTDIR/img<i>/: core/, act/, img.txt, s_final.txt as R3a; sched.txt from the static-order model (the bench's reference:
-  'X pi tp ct ce' per array tile, 'M <static-order cycles> <free list-schedule cycles>').
+  'D d' as lat.txt, 'X pi tp ct ce' per array tile, 'M <static-order cycles> <free list-schedule cycles>').
 Imports export_top / export_core / export_act / static_seq (nothing copied).
 R9c: --prm-col writes p_rows.txt in the column-local layout of compile/prm_col.py (RTL QB_PRM_COL=1); export_top3.py
   passes --prm-col through.  All other files unchanged.
@@ -133,12 +135,13 @@ def main():
     ap.add_argument("--images", type=int, nargs="+", default=[0, 1])
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--cache", required=True)
+    ap.add_argument("--lat-d", type=int, required=True, help="qb_top D (RTL item issue -> core ctl latency)")
     ap.add_argument("--prm-col", action="store_true", help="R9c column-local params bank layout (RTL QB_PRM_COL=1)")
     a = ap.parse_args()
     dev = "cuda"
     prog, net, val, st, correct, mk = SU.load(a.ckpt, a.n, a.cache)
-    order, per, per2, tim, sup, nord = SS.static_order(prog, st, mk)
-    desc, pl = SS.program(prog, st, order, sup)
+    order, per, per2, tim, sup, nord = SS.static_order(prog, st, mk, a.lat_d)
+    desc, pl = SS.program(prog, st, order, sup, a.lat_d)
     nmis, nbad = SS.check(prog, st, order, desc, tim, a.n)
     assert nmis == 0 and nbad == 0
     d = per2 - per
@@ -163,6 +166,7 @@ def main():
         os.replace(os.path.join(od, "act", f"mem_{stem}.txt"), os.path.join(od, "img.txt"))
         ET.s_final(prog, x, dev, od)
         with open(os.path.join(od, "sched.txt"), "w") as fh:
+            fh.write(f"D {a.lat_d}\n")
             for le in sup.final[i].log:
                 fh.write(f"X {le['pi']} {le['tp']} {le['cg']} {le['ce']}\n")
             fh.write(f"M {int(per2[i])} {int(per[i])}\n")
@@ -191,6 +195,8 @@ def main():
         fh.writelines(format(r, "0576x") + "\n" for r in wr)
     with open(os.path.join(pd, "p_rows.txt"), "w") as fh:
         fh.writelines(format(r, "0324x") + "\n" for r in rows)
+    with open(os.path.join(pd, "lat.txt"), "w") as fh:
+        fh.write(f"D {a.lat_d}\n")
     with open(os.path.join(pd, "order.txt"), "w") as fh:
         fh.write(" ".join(map(str, order)) + "\n")
     with open(os.path.join(pd, "model.txt"), "w") as fh:

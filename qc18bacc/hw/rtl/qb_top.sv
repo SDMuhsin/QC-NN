@@ -4,10 +4,12 @@
 //
 // Time base: `now` = the compiler's model time (compile/supply.py config C with the write-back latency hook, exported
 // by hw/tb/export_top.py); qb_act2 sees pass commands / tile tokens / load permissions on the model's cycles, so every
-// item issues on the model's cycle (R2b contract).  D = 2 + AP + DIST: item issued at i -> core ctl / codes at i + D,
-// act at i + D + 1 (qb_act2 act at i + 3 + AP, then DIST distribution registers).  Model capture time cap -> core ctl
+// item issues on the model's cycle (R2b contract).  D = 2 + AP + LBD + DIST: item issued at i -> core ctl / codes at
+// i + D, act at i + D + 1 (qb_act2 act at i + 3 + AP + LBD, LBD = QBA2_LBD of qb_act2.sv, then DIST distribution
+// registers).  Model capture time cap -> core ctl
 // cycle cap + D; model drain start ds -> lane cycle e = ds + D + 4 (PPU port t = e - 1); outputs: b2 at cap + D + 4,
-// fused f_y at e + 4 + k, wide w_y at e + 5 + k (FTP / WTP).  hw/tb/export_top.py lats() = these + write register.
+// fused f_y at e + 4 + k, wide w_y at e + 5 + k (FTP / WTP).  hw/tb/export_top.py lats() = these + write register,
+// built for the D given as --lat-d (the vectors carry it; tb_qb_chip / tb_qb_top $fatal unless it equals this D).
 //
 // Macros (behavioural, registered boundaries: address / data registers in front, output register behind; qb_act2's
 // m_ra / s_ra are already its registered outputs and rdq / sdq its output registers):
@@ -184,7 +186,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     input  logic [7:0]    dbg_sa,                  // bench read-back of S (all lanes of one address)
     output logic [4095:0] dbg_sq
 );
-    localparam int D = 2 + AP + DIST;
+    localparam int D = 2 + AP + `QBA2_LBD + DIST;
     localparam bit WBQ = `QB_TOP_WBQ != 0;                // R8a (see g_wbq)
     localparam bit WBQF = `QB_TOP_WBQ == 2;               // R8a: slice-flag hits from the registered outputs too
     localparam bit RSHA = `QB_TOP_RSH != 0 && !WBQ;       // R8a: shared HQ / S-read rotator (R7e (a)) only without WBQ
@@ -760,15 +762,20 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     assign rsh_err = 1'b0;
 `endif
     if (WBC) begin : g_srd_col                                      // R10a: 8:1 lane select per slot, no rotator
-        logic [3:0][1:0] s_cR_q;  logic [3:0] s_cJ_q;  logic s_hqd_q;
-        always_ff @(posedge clk) begin s_cR_q <= s_cR;  s_cJ_q <= s_cJ;  s_hqd_q <= s_hqd; end
+        // FPGA Fmax: the slot-source selects {hqd, cR, cJ} registered as one copy per 128-b slot 4 G + cc (qb_rep, same
+        // d, same cycle; slot 4 G + cc reads only its copy y[4 G + cc]: fanout 128 instead of 2048)
+        logic [15:0][12:0] y;
+        qb_rep #(.W(13), .N(16)) u_sdc (.clk, .rst_n(1'b1), .en(1'b1), .d({s_hqd, s_cR, s_cJ}), .q(y));
         always_comb
-            for (int G = 0; G < 4; G++) for (int cc = 0; cc < 4; cc++)
-                if (s_hqd_q)                                                 // HQD: slot (2 cth + j, cc), chunk oy <-
+            for (int G = 0; G < 4; G++) for (int cc = 0; cc < 4; cc++) begin : b_sl
+                logic hqd_q;  logic [3:0][1:0] cR_q;  logic [3:0] cJ_q;
+                {hqd_q, cR_q, cJ_q} = y[4 * G + cc];
+                if (hqd_q)                                                   // HQD: slot (2 cth + j, cc), chunk oy <-
                     for (int oy = 0; oy < 4; oy++)                           // row 2 + (oy ^ pl)[0], bits 64 cth + 32 oy[1]
                         s_q[128 * (4 * G + cc) + 32 * oy +: 32] =
-                            s_mq[16 + 8 * (oy % 2 ^ int'(s_cR_q[0][0])) + 4 * (G % 2) + cc][64 * (G / 2) + 32 * (oy / 2) +: 32];
-                else s_q[128 * (4 * G + cc) +: 128] = s_mq[8 * s_cR_q[G] + 4 * s_cJ_q[G] + cc];
+                            s_mq[16 + 8 * (oy % 2 ^ int'(cR_q[0][0])) + 4 * (G % 2) + cc][64 * (G / 2) + 32 * (oy / 2) +: 32];
+                else s_q[128 * (4 * G + cc) +: 128] = s_mq[8 * cR_q[G] + 4 * cJ_q[G] + cc];
+            end
 `ifdef QBT_CHK_WBC
         // sim-only checker: shadow S in the old (rotated) layout, written by the default requests sw_* one cycle later,
         // read like the old S port; T(s_q) must equal the old s_q on every act S read

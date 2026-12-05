@@ -1,11 +1,12 @@
 """R3b: image-independent sequencer program of QC18B-ACC + its hardware-semantics check, and the params-path model.
 
-    CUDA_VISIBLE_DEVICES=0 python3 -m qc18bacc.compile.static_seq RUN/best.pt [RUN2/best.pt] --cache DIR [--n 100]
+    CUDA_VISIBLE_DEVICES=0 python3 -m qc18bacc.compile.static_seq RUN/best.pt [RUN2/best.pt] --cache DIR --lat-d D [--n 100]
 
-Static issue order: the list scheduler (compile/cycles.list_schedule, supply config C, RTL write-back latency `lat`,
-`bub`; as hw/tb/export_top.py) is run free on val[:n]; its commit order (all tiles, array + PPU-only) is recorded per
-image (hook `rec`).  The most frequent order is the network's static order; the schedule is then re-run with the order
-forced (hook `order`) and the per-image delta reported (0 when every image commits in that order).
+Static issue order: the list scheduler (compile/cycles.list_schedule, supply config C, RTL write-back latency `lat` of
+qb_top D = --lat-d, `bub`; as hw/tb/export_top.py) is run free on val[:n]; its commit order (all tiles, array +
+PPU-only) is recorded per image (hook `rec`).  The most frequent order is the network's static order; the schedule is
+then re-run with the order forced (hook `order`) and the per-image delta reported (0 when every image commits in that
+order).
 
 Hardware sequencer (hw/rtl/qb_top.sv, SEQ = 1) = an in-order commit engine over that order, `emulate()` here is its
 event-level mirror (checked against the forced-order model's times on every image):
@@ -40,34 +41,34 @@ import export_top as ET  # noqa: E402
 DR = dict(fused=4, wide=32, pecmp=0)
 
 
-def hooks(prog, dist=1):
-    latf = ET.make_lat(prog, ET.lats(dist))
+def hooks(prog, d):
+    latf = ET.make_lat(prog, ET.lats(d))
     T0 = Cy.tiles_of(prog)[0]
     bubf = lambda prev, t: int(prev is not None and prog.passes[T0[prev]["pi"]].kind == "bc2"   # noqa: E731
                                and prog.passes[T0[t]["pi"]].kind == "hm")
     return latf, bubf
 
 
-def run(prog, st, mk, order=None, rec=None, dist=1):
-    latf, bubf = hooks(prog, dist)
+def run(prog, st, mk, d, order=None, rec=None):
+    latf, bubf = hooks(prog, d)
     sup = SU.Supply(prog, mk, **ET.CFG_C)
     _, per, tim = Cy.list_schedule(prog, st, SU.NL, SU.NWD, ctx=2, sup=sup, check=True, lat=latf, bub=bubf,
                                    order=order, rec=rec)
     return per, tim, sup
 
 
-def static_order(prog, st, mk):
+def static_order(prog, st, mk, d):
     rec = {}
-    per, tim, sup = run(prog, st, mk, rec=rec)
+    per, tim, sup = run(prog, st, mk, d, rec=rec)
     c = collections.Counter(tuple(v) for v in rec.values())
     order = list(c.most_common(1)[0][0])
-    per2, tim2, sup2 = run(prog, st, mk, order=order)
+    per2, tim2, sup2 = run(prog, st, mk, d, order=order)
     return order, per, per2, tim2, sup2, len(c)
 
 
-def program(prog, st, order, sup, dist=1):
+def program(prog, st, order, sup, lat_d):
     """static descriptors in commit order: list of dicts (see the module doc), context pass lists."""
-    latf, _ = hooks(prog, dist)
+    latf, _ = hooks(prog, lat_d)
     T = Cy.BASE[(id(prog), "tiles")][0]
     pos = {t: k for k, t in enumerate(order)}
     first = {}
@@ -198,14 +199,15 @@ def main():
     ap.add_argument("ckpts", nargs="+")
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--cache", required=True)
+    ap.add_argument("--lat-d", type=int, required=True, help="qb_top D (RTL item issue -> core ctl latency)")
     a = ap.parse_args()
     for ck in a.ckpts:
         prog, net, val, st, correct, mk = SU.load(ck, a.n, a.cache)
-        order, per, per2, tim2, sup2, nord = static_order(prog, st, mk)
+        order, per, per2, tim2, sup2, nord = static_order(prog, st, mk, a.lat_d)
         d = per2 - per
         print(f"{prog.run}: free {per.mean():.2f} static {per2.mean():.2f} delta mean {d.mean():.2f} min {d.min()} "
               f"max {d.max()} nonzero {(d != 0).sum()} / {len(d)}; distinct commit orders {nord}", flush=True)
-        desc, pl = program(prog, st, order, sup2)
+        desc, pl = program(prog, st, order, sup2, a.lat_d)
         nmis, nbad = check(prog, st, order, desc, tim2, a.n)
         print(f"{prog.run}: hardware engine emulation vs forced-order model: {nmis} time mismatches, {nbad} late events "
               f"over {a.n} images x {len(desc)} tiles; ctx pass lists {pl}", flush=True)
