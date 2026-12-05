@@ -23,8 +23,7 @@ synth)   echo "synth $QB_FPGA_PART" > synth.dcp; echo r > rpt/synth_x.rpt ;;
 impl)    echo "route ${STUB_ROUTE:-1}" > route.dcp; echo r > rpt/route_timing.rpt
          printf '%s\n' 'QB_FPGA_UNROUTED 0' 'QB_FPGA_ROUTE_ERRS 0' 'QB_FPGA_DRC_ERRS 0' 'QB_FPGA_LATCH route 0' 'QB_FPGA_BBOX route 0' \
              'QB_FPGA_WNS route 0.1' 'QB_FPGA_WHS route 0.1' "QB_FPGA_WPWS route ${STUB_WPWS:-4.3}" \
-             "QB_FPGA_CHECK_TIMING route no_clock 0 constant_clock 0 pulse_width_clock 0 unconstrained_internal_endpoints 0 loops 0 latch_loops 0 multiple_clock 0 generated_clocks 0 no_input_delay 0 no_output_delay 0 partial_input_delay 168 partial_output_delay 0 ${STUB_CT:-}" \
-             "QB_STUB_FLOOR $QB_FPGA_FLOOR" > "$log" ;;
+             "QB_FPGA_CHECK_TIMING route no_clock 0 constant_clock 0 pulse_width_clock 0 unconstrained_internal_endpoints 0 loops 0 latch_loops 0 multiple_clock 0 generated_clocks 0 no_input_delay 0 no_output_delay 0 partial_input_delay 168 partial_output_delay 0 ${STUB_CT:-}" > "$log" ;;
 netlist) { echo v; cat route.dcp; } > qb_chip_funcsim.v ;;
 power)   echo p > rpt/power_x.rpt
          { echo 'QB_FPGA_POWER mode=vectorless total=1 dynamic=1 static=1 confidence=Medium matched=-'
@@ -358,31 +357,6 @@ t "F22 B2 good: check"                            0 "$RUN" check "$D"
 sed -i 's/^io 0.4$/io 0.5/' "$D/synth.dcp.src"
 t "F22 B2 seeded: synth.dcp.src claims io 0.5: sim" 1 "$RUN" sim "$D" $(img)
 t "F22 B2 seeded: synth.dcp.src claims io 0.5: impl at 0.5" 1 "$RUN" impl "$D" 10
-
-# ---- F25: QB_FPGA_FLOOR (impl floorplan) in the key of the impl record (power.src inherits it); one value across impl and power
-D=$T/fl
-t "F25 good: synth"                                    0 "$RUN" synth "$D" xcstub 10
-t "F25 good: synth.dcp.src floor -"                    0 grep -qx 'floor -' "$D/synth.dcp.src"
-t "F25 good: impl, default floor"                      0 "$RUN" impl "$D" 10
-t "F25 good: default = off: record and flow.tcl env"   0 bash -c "grep -qx 'floor off' '$D/route.dcp.src' && grep -qx 'QB_STUB_FLOOR off' '$D/impl.log'"
-t "F25 seeded: impl, QB_FPGA_FLOOR=xyz"                1 env QB_FPGA_FLOOR=xyz "$RUN" impl "$D" 10
-t "F25 good: impl with QB_FPGA_FLOOR=pe after synth"   0 env QB_FPGA_FLOOR=pe "$RUN" impl "$D" 10
-t "F25 good: floor pe in route.dcp.src and flow.tcl env" 0 bash -c "grep -qx 'floor pe' '$D/route.dcp.src' && grep -qx 'QB_STUB_FLOOR pe' '$D/impl.log'"
-t "F25 good: sim with SAIF of the pe route"            0 env QB_FPGA_SAIF="$D/fl.saif" "$RUN" sim "$D" $(img)
-t "F25 good: power of the pe route (env default)"      0 "$RUN" power "$D" "$D/route.dcp" 10 "$D/fl.saif"
-t "F25 good: power.src floor pe (of route.dcp.src)"    0 grep -qx 'floor pe' "$D/power.src"
-t "F25 good: verdict PASS, floor pe"                   0 vd "$D" "$D" "$D" "$D"
-cp -r "$D" "$T/fl_r"; sed -i 's/^floor pe$/floor off/' "$T/fl_r/route.dcp.src"
-t "F25 seeded: route.dcp.src claims floor off: power"  1 "$RUN" power "$T/fl_r" "$T/fl_r/route.dcp" 10 "$T/fl_r/fl.saif"
-t "F25 seeded: route.dcp.src claims floor off: sim"    1 "$RUN" sim "$T/fl_r" $(img)
-cp -r "$D" "$T/fl_p"; sed -i 's/^floor pe$/floor off/' "$T/fl_p/power.src"
-t "F25 seeded: power.src claims floor off: check"      1 "$RUN" check "$T/fl_p"
-t "F25 seeded: power.src claims floor off: verdict"    1 vd "$D" "$D" "$D" "$T/fl_p"
-cp -r "$D" "$T/fl_n"; sed -i '/^floor /d' "$T/fl_n/route.dcp.src"
-t "F25 seeded: route.dcp.src without a floor line: power" 1 "$RUN" power "$T/fl_n" "$T/fl_n/route.dcp" 10
-cp -r "$D" "$T/fl_o"; "$RUN" impl "$T/fl_o" 10 > /dev/null; "$RUN" power "$T/fl_o" "$T/fl_o/route.dcp" 10 > /dev/null
-t "F25 seeded: verdict, impl of floor off, power of the pe route" 1 vd "$D" "$T/fl_o" "$D" "$D"
-t "F25 good: verdict PASS, floor pe, again"            0 vd "$D" "$D" "$D" "$D"
 
 # ---- F22 L6: files that are not sources do not invalidate the records; other tree files do
 D=$T/l6
