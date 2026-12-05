@@ -52,14 +52,14 @@ run.sh sim    <dir> <prog> <img>...   # <dir>/route.dcp -> qb_chip_funcsim.v (wr
 
 One key, `prov_key` (run.sh header): md5 of the content of every file the flow and bench read from the tree (all of
 `fpga/`, `hw/rtl/`, `hw/tb/`, every `$HERE/<file>` named in `run.sh` / `run_tb_chip.sh`, every file list and source
-`qb_chip.f` reaches), the part, the period of the writing step, the `QB_FPGA_IO` port budget (synth and impl records; `impl` refuses another value than the one `synth.dcp` was made with), the Vivado version and the absolute tree path (`__pycache__/`, `*.pyc`, `*.swp`, `*~` are not read).  Every
+`qb_chip.f` reaches), the part, the period of the writing step, the `QB_FPGA_IO` port budget (a number, 0 < io <= 1, normalised like the period: `.5` is `0.5`, anything else is refused; synth and impl records; `impl` refuses another value than the one `synth.dcp` was made with), the Vivado version and the absolute tree path (`__pycache__/`, `*.pyc`, `*.swp`, `*~` are not read).  Every
 artifact has a record (`synth.dcp.src`, `route.dcp.src`, `qb_chip_funcsim.v.src`, `<saif>.ok`, `power.src`): key, part,
 period, md5 of the artifact (`out`) and of its direct inputs (`in`).  Every consumer (`impl`, `sim`, `power`, `rtlsim`,
 `check`) checks the artifact md5 and its input md5s (content, not paths: copies between dirs are accepted, between hosts only at the same absolute tree path, which is in the key) and the key against the invoking tree with the record's part and period (part from `synth`; period of
 the step that wrote the record, so an impl period other than the synth period is accepted).  Editing any covered file
 (this README included) invalidates the records: re-run from `synth`.
 
-Done verdict: `run.sh verdict <synth dir> <impl dir> <sim dir> <power dir>` prints `QB_FPGA_VERDICT PASS` only if every record of the four dirs passes `check`; the impl and sim dirs hold the synth dir's `synth.dcp` (md5); the impl gate of `impl.log` passes; the SAIF record of the sim dir (the SAIF `power.src` names) is a GLS PASS of that `synth.dcp` with at least 3 images; `power.src` names the `route.dcp` of the impl dir; the power is SAIF mode, confidence High, >= 90 % nets matched; QB_FPGA_IO and period agree across synth, impl and power. Otherwise `QB_FPGA_VERDICT FAIL <reasons>` (exit 1): a power report of an older route fails by construction.
+Done verdict: `run.sh verdict <synth dir> <impl dir> <sim dir> <power dir>` prints `QB_FPGA_VERDICT PASS io <io>` only if every record of the four dirs passes `check`; the impl and sim dirs hold the synth dir's `synth.dcp` (md5); the impl gate of `impl.log` passes; the SAIF record of the sim dir (the SAIF `power.src` names) is a GLS PASS of that `synth.dcp` with at least 3 images; `power.src` names the `route.dcp` of the impl dir; the power is SAIF mode, confidence High, >= 90 % nets matched; QB_FPGA_IO and period agree across synth, impl and power. Otherwise `QB_FPGA_VERDICT FAIL <reasons>` (exit 1): a power report of an older route fails by construction.
 
 Status (of the commit that last changed this section): **xcvu23p-vsva1365-2-e, 10 ns**, one run (synth, impl, sim, power from the same synth.dcp):
 * `impl` PASS: WNS +0.141, WHS +0.003, WPWS 4.300; 0 unrouted / routing errors / DRC errors.

@@ -10,7 +10,7 @@ ROOT=$(cd "${1:-$(dirname "$0")/..}" && pwd)
 T=${QB_TEST_WORK:-$(mktemp -d)}; mkdir -p "$T/bin" "$T/tree/qc18bacc/asic/flow/synth" "$T/v/prog" "$T/v/img0" "$T/v/img1" "$T/v/img2"
 cp -r "$ROOT/fpga" "$ROOT/hw" "$T/tree/qc18bacc/" && cp -r "$ROOT/asic/tech" "$T/tree/qc18bacc/asic/" && cp "$ROOT/asic/flow/synth/run.sh" "$T/tree/qc18bacc/asic/flow/synth/" || exit 1
 Q=$T/tree/qc18bacc; RUN=$Q/fpga/run.sh; V=$T/v; nbad=0
-for i in 0 1 2; do echo "image $i" > "$V/img$i/img.txt"; done        # distinct images (run.sh refuses equal img.txt)
+for i in 0 1 2; do printf 'a%d\nB%d\n' $i $i > "$V/img$i/img.txt"; done        # distinct images (run.sh refuses equal values)
 
 cat > "$T/bin/vivado" << 'EOF'
 #!/usr/bin/env bash
@@ -24,7 +24,7 @@ impl)    echo "route ${STUB_ROUTE:-1}" > route.dcp; echo r > rpt/route_timing.rp
          printf '%s\n' 'QB_FPGA_UNROUTED 0' 'QB_FPGA_ROUTE_ERRS 0' 'QB_FPGA_DRC_ERRS 0' 'QB_FPGA_LATCH route 0' 'QB_FPGA_BBOX route 0' \
              'QB_FPGA_WNS route 0.1' 'QB_FPGA_WHS route 0.1' "QB_FPGA_WPWS route ${STUB_WPWS:-4.3}" \
              "QB_FPGA_CHECK_TIMING route no_clock 0 constant_clock 0 pulse_width_clock 0 unconstrained_internal_endpoints 0 loops 0 latch_loops 0 multiple_clock 0 generated_clocks 0 no_input_delay 0 no_output_delay 0 partial_input_delay 168 partial_output_delay 0 ${STUB_CT:-}" > "$log" ;;
-netlist) { echo v; cat route.dcp; [ -z "${STUB_NULL:-}" ] || printf '%s\n' 'wire \(null)[0].b_nx[9].nx ;' 'wire \(null)[1].b_nx[0].nx ;'; } > qb_chip_funcsim.v ;;
+netlist) pre=${STUB_NULL_PRE:-\\}; { echo v; cat route.dcp; [ -z "${STUB_NULL:-}" ] || printf '%s\n' "wire ${pre}(null)[0].b_nx[9].nx ;" "wire ${pre}(null)[1].b_nx[0].nx ;"; } > qb_chip_funcsim.v ;;
 power)   echo p > rpt/power_x.rpt
          { echo 'QB_FPGA_POWER mode=vectorless total=1 dynamic=1 static=1 confidence=Medium matched=-'
            [ -z "$QB_FPGA_SAIF" ] || echo "QB_FPGA_POWER mode=saif total=1 dynamic=1 static=1 confidence=${STUB_CONF:-High} matched=${STUB_MATCH:-95/100}"; } > "$log" ;;
@@ -253,7 +253,7 @@ cp "$P/sim/k3.saif" "$P/sim/k3.saif.ok" "$P/stage/"
 t "F21 good: prod power in p, dcp i/route.dcp, staged SAIF" 0 "$RUN" power "$P/p" "$P/i/route.dcp" 10 "$P/stage/k3.saif"
 for x in s i sim p; do t "F21 good: prod check $x" 0 "$RUN" check "$P/$x"; done
 # ---- F22 L3 / L4: the done verdict (prod layout s / i / sim / p from above)
-vd() { "$RUN" verdict "$@" | tee -a "$T/vd.out" | grep -q '^QB_FPGA_VERDICT PASS$'; }
+vd() { "$RUN" verdict "$@" | tee -a "$T/vd.out" | grep -q '^QB_FPGA_VERDICT PASS io 0.5$'; }
 t "F22 L3 good: verdict PASS of the production layout" 0 vd "$P/s" "$P/i" "$P/sim" "$P/p"
 cp -r "$P/i" "$P/i2"; env STUB_ROUTE=2 "$RUN" impl "$P/i2" 10 > /dev/null
 t "F22 L3 seeded: power of an older route (re-impl in i2)" 1 vd "$P/s" "$P/i2" "$P/sim" "$P/p"
@@ -323,11 +323,11 @@ t "F23 L2 seeded: verdict, two records of the SAIF of power.src (ambiguous)" 1 v
 cp -r "$P/i" "$P/i10"
 t "F23 L3 good: impl and power at 10.0 (synth 10)"            0 bash -c "'$RUN' impl '$P/i10' 10.0 && '$RUN' power '$P/p10' '$P/i10/route.dcp' 10.0 '$P/stage/k3.saif'"
 t "F23 L3 good: verdict PASS with 10.0 vs 10"                 0 vd "$P/s" "$P/i10" "$P/sim" "$P/p10"
-t "F23 L3 good: verdict PASS with 1e1 vs 10 (power)"          0 bash -c "'$RUN' power '$P/p10b' '$P/i10/route.dcp' 1e1 '$P/stage/k3.saif' && '$RUN' verdict '$P/s' '$P/i10' '$P/sim' '$P/p10b' | grep -q '^QB_FPGA_VERDICT PASS$'"
+t "F23 L3 good: verdict PASS with 1e1 vs 10 (power)"          0 bash -c "'$RUN' power '$P/p10b' '$P/i10/route.dcp' 1e1 '$P/stage/k3.saif' && '$RUN' verdict '$P/s' '$P/i10' '$P/sim' '$P/p10b' | grep -q '^QB_FPGA_VERDICT PASS io 0.5$'"
 cp -r "$P/i" "$P/i11"
 t "F23 L3 seeded: impl at 0"                                  1 "$RUN" impl "$P/i11" 0
 t "F23 L3 seeded: impl at abc"                                1 "$RUN" impl "$P/i11" abc
-t "F23 L3 seeded: impl at 12 (period differs): verdict"       1 bash -c "'$RUN' impl '$P/i11' 12 && '$RUN' power '$P/p11' '$P/i11/route.dcp' 12 '$P/stage/k3.saif' && '$RUN' verdict '$P/s' '$P/i11' '$P/sim' '$P/p11' | grep -q '^QB_FPGA_VERDICT PASS$'"
+t "F23 L3 seeded: impl at 12 (period differs): verdict"       1 bash -c "'$RUN' impl '$P/i11' 12 && '$RUN' power '$P/p11' '$P/i11/route.dcp' 12 '$P/stage/k3.saif' && '$RUN' verdict '$P/s' '$P/i11' '$P/sim' '$P/p11' | grep -q '^QB_FPGA_VERDICT PASS io 0.5$'"
 
 # ---- F23 L4: a SAIF input that is the output power.saif of the power dir
 mkdir -p "$P/p_l4"; cp "$P/stage/k3.saif" "$P/p_l4/power.saif"; cp "$P/stage/k3.saif.ok" "$P/p_l4/power.saif.ok"
@@ -385,6 +385,39 @@ t "F27 seeded: sim, netlist with (null) names" 1 env STUB_NULL=1 "$RUN" sim "$D"
 t "F27 seeded: the refusal names the count and the first name" 0 bash -c "STUB_NULL=1 '$RUN' sim '$D' $(img) | grep -qF 'QB_FPGA_FAIL: $D/qb_chip_funcsim.v: 2 lines with (null)-named entries (unnamed RTL scopes), first \\(null)[0].b_nx[9].nx'"
 t "F27 good: sim, netlist without (null) names" 0 "$RUN" sim "$D" $(img)
 
+# ---- F28 B1 / L4: QB_FPGA_IO is a number 0 < io <= 1, normalised (.5 is 0.5)
+D=$T/f28io
+for x in 10 0 -0.5 1.5 abc 0x1; do t "F28 B1 seeded: synth at QB_FPGA_IO='$x'" 1 env QB_FPGA_IO="$x" "$RUN" synth "$D" xcstub 10; done
+t "F28 B1 seeded: a refused io leaves no synth.dcp"  0 absent "$D/synth.dcp" "$D/synth.dcp.src"
+t "F28 B1 good: synth at io 1"                       0 env QB_FPGA_IO=1 "$RUN" synth "$D" xcstub 10
+t "F28 L4 good: synth at io .5"                      0 env QB_FPGA_IO=.5 "$RUN" synth "$D" xcstub 10
+t "F28 L4 good: impl at io 0.50 (.5 is 0.5)"         0 env QB_FPGA_IO=0.50 "$RUN" impl "$D" 10
+t "F28 L4 good: the record holds io 0.5"             0 grep -qx 'io 0.5' "$D/synth.dcp.src"
+t "F28 B1 seeded: impl at QB_FPGA_IO=10"             1 env QB_FPGA_IO=10 "$RUN" impl "$D" 10
+t "F28 B1 seeded: verdict at QB_FPGA_IO=10"          1 env QB_FPGA_IO=10 "$RUN" verdict "$D" "$D" "$D" "$D"
+
+# ---- F28 B2: equal image values in another format are the same image (the bench reads %h, low 512 bits)
+D=$T/f28img; mkdir -p "$V/lz" "$V/up" "$V/sp" "$V/hi" "$V/hz" "$V/lz1"
+sed 's/^/0/' "$V/img0/img.txt" > "$V/lz/img.txt"                                   # leading zero on each line
+tr 'a-f' 'A-F' < "$V/img0/img.txt" | sed 's/^/ /; s/$/  /' > "$V/up/img.txt"        # case, blanks around
+tr '\n' ' ' < "$V/img0/img.txt" > "$V/sp/img.txt"                                  # all words on one line
+printf '%0128d\n' 7 > "$V/hz/img.txt"; printf 'f%0128d\n' 7 > "$V/hi/img.txt"     # differ only above bit 511
+sed 's/^/0/' "$V/img1/img.txt" > "$V/lz1/img.txt"
+t "F28 B2 good: synth"                                    0 "$RUN" synth "$D" xcstub 10
+t "F28 B2 good: impl"                                     0 "$RUN" impl "$D" 10
+for x in lz up sp; do t "F28 B2 seeded: rtlsim, img0 and its reformatted copy ($x)" 1 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/$x"; done
+t "F28 B2 seeded: sim, img0 and its leading-zero copy"    1 "$RUN" sim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/lz"
+t "F28 B2 seeded: bits above 511 only differ"             1 "$RUN" rtlsim "$D" "$V/prog" "$V/hz" "$V/img1" "$V/hi"
+t "F28 B2 good: leading zeros but another value (img1)"   0 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/lz1" "$V/img2"
+t "F28 B2 good: sim, 3 distinct images"                   0 "$RUN" sim "$D" "$V/prog" "$V/img0" "$V/lz1" "$V/img2"
+
+# ---- F28 L3: the netlist check matches (null) anywhere in a name, like saif_prep
+D=$T/f28nn
+t "F28 L3 good: synth"                                    0 "$RUN" synth "$D" xcstub 10
+t "F28 L3 good: impl"                                     0 "$RUN" impl "$D" 10
+t "F28 L3 seeded: sim, (null) inside an escaped name"     1 env STUB_NULL=1 STUB_NULL_PRE='\g_wbc.' "$RUN" sim "$D" $(img)
+t "F28 L3 good: sim, no (null)"                           0 "$RUN" sim "$D" $(img)
+
 # ---- B2 / L4 / F22 B1 of the real bench (Verilator, real vectors): 3 distinct images
 if [ -n "${QB_TEST_PROG:-}" ] && [ -n "${QB_TEST_IMGS:-}" ] && [ -x "${QB_TEST_VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}" ]; then
     export VERILATOR=${QB_TEST_VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}; unset STUB_SIM
@@ -392,7 +425,9 @@ if [ -n "${QB_TEST_PROG:-}" ] && [ -n "${QB_TEST_IMGS:-}" ] && [ -x "${QB_TEST_V
     t "real good: rtlsim 3 distinct images"         0 "$RUN" rtlsim "$D" "$P" "$I1" "$I2" "$I3"
     t "real B1 seeded: rtlsim, the same image 3 times" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$I1" "$I1"
     t "real B1 seeded: rtlsim, image 1 repeated at the end" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$I2" "$I1"
-    t "real B2 seeded: rtlsim 0 images"             1 "$RUN" rtlsim "$D" "$P"
+    mkdir -p "$T/lzreal"; sed 's/^/0/' "$I1/img.txt" > "$T/lzreal/img.txt"; cp "$I1/logits.txt" "$I1/sched.txt" "$T/lzreal/"
+    t "real F28 B2 seeded: rtlsim, image 1 again with a leading 0 per line" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$I2" "$T/lzreal"
+    t "real B2 seeded: rtlsim 0 images"            1 "$RUN" rtlsim "$D" "$P"
     t "real L4 seeded: image dir without sched.txt" 1 "$RUN" rtlsim "$D" "$P" "$T/nosched"
 fi
 echo "failed cases: $nbad"; [ $nbad = 0 ]

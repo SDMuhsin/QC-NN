@@ -11,11 +11,11 @@
 #                                         netlist of the ROUTED design (netlist step: write_verilog -mode funcsim of <dir>/route.dcp, so
 #                                         after impl) -> <dir>/<sim>/{sim.log, logits_img<i>_fpga_net.txt}.  <dir> holds synth.dcp,
 #                                         synth.dcp.src, srcs.tcl, route.dcp, route.dcp.src (copies of the synth and impl dirs are fine)
-#   run.sh rtlsim <dir> <prog> <img>...   reference: the same bench (Verilator) on the RTL of qb_chip.f (>= 1 image; sim and rtlsim refuse two images with equal img.txt)
+#   run.sh rtlsim <dir> <prog> <img>...   reference: the same bench (Verilator) on the RTL of qb_chip.f (>= 1 image; sim and rtlsim refuse two images with equal img.txt values, img_vals)
 #                                         -> <dir>/qb_chip_fpga_rtl, <dir>/rtlsim/{sim_chip_fpga_rtl.log, logits_img<i>_fpga_rtl.txt}
 #   run.sh srcs   <dir>                   only the resolved defines / sources (<dir>/srcs.tcl; refused next to a synth record)
 #   run.sh check  <dir>                   verify every provenance record <dir>/*.src, <dir>/*.ok (prov_ok) and re-hash every out file
-#   run.sh verdict <synth dir> <impl dir> <sim dir> <power dir>   QB_FPGA_VERDICT PASS | FAIL <reasons> (verdict, below)
+#   run.sh verdict <synth dir> <impl dir> <sim dir> <power dir>   QB_FPGA_VERDICT PASS | FAIL io <io> [<reasons>] (verdict, below)
 # Provenance: every artifact has a record (synth.dcp.src, route.dcp.src, qb_chip_funcsim.v.src (in route.dcp), <saif>.ok (in route.dcp and
 # the netlist), power.src) with
 # "key <prov_key>", "part", "period", "out <basename> <md5>" (the artifact) and "in <basename> <md5>" (its direct inputs), "io".  prov_key =
@@ -40,7 +40,15 @@
 # Log <dir>/<step>.log; exit non-zero unless Vivado exits 0 with QB_FPGA_DONE.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); QROOT=$(dirname "$HERE"); TB=$QROOT/hw/tb
-QB_FPGA_IO=${QB_FPGA_IO:-0.5}                  # port path budget / period (clk.xdc): in the key of synth and impl records
+# posnum <what> <value> [<max>]: <value> as a normalised number (10, 10.0 and 1e1 are "10") > 0 and, with <max>, <= <max>; else a
+# QB_FPGA_FAIL line on stderr
+posnum() {
+    awk -v p="$2" -v m="${3:-}" 'BEGIN { if (p !~ /^([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$/ || p + 0 <= 0 || (m != "" && p + 0 > m + 0)) exit 1; printf "%.10g\n", p + 0 }' ||
+        { echo "QB_FPGA_FAIL: $1 '$2' is not a number > 0${3:+ and <= $3}" >&2; return 1; }
+}
+period() { posnum period "$1"; }
+# port path budget / period (clk.xdc), 0 < io <= 1, normalised: in the key of synth and impl records
+QB_FPGA_IO=$(posnum QB_FPGA_IO "${QB_FPGA_IO:-0.5}" 1) || exit 1
 # The chip defines of the ASIC chip build (asic/flow/synth/run.sh: R10W, then QB_TOP_PTR=1), read from that script
 R10W=$(sed -n "s/^R10W='\(.*\)'\$/\1/p" "$HERE/../asic/flow/synth/run.sh")
 [ -n "$R10W" ] || { echo "QB_FPGA_FAIL: no R10W in asic/flow/synth/run.sh"; exit 1; }
@@ -230,14 +238,20 @@ vivado_run() {
     grep -q "^QB_FPGA_DONE $2" "$2.log"
 }
 vivado_env() { command -v vivado > /dev/null || { set +u; . "${QB_VIVADO_SETTINGS:?vivado not on PATH and no QB_VIVADO_SETTINGS}"; set -u; }; }
-# distinct_imgs <img dir>...: every dir has an img.txt and no two img.txt have the same content.  The bench writes image i >= 1 through
+# img_vals <img.txt>: the values the bench reads (tb_qb_chip.sv: $fscanf "%h\n" per image word, low 512 bits kept): one lowercase hex
+# value per line, no leading zeros, "_" ignored; the bench stops at the first token that is not hex (comments are not skipped)
+img_vals() {
+    awk '{ for (i = 1; i <= NF; i++) { t = tolower($i); gsub(/_/, "", t); if (t !~ /^[0-9a-f]+$/) exit
+            if (length(t) > 128) t = substr(t, length(t) - 127); sub(/^0+/, "", t); print t == "" ? "0" : t } }' "$1"
+}
+# distinct_imgs <img dir>...: every dir has an img.txt and no two img.txt have the same values (img_vals).  The bench writes image i >= 1 through
 # the narrow port while image i - 1 computes: if those writes are lost the buffer keeps image i - 1, and with equal images the
 # logits and the timing still match
 distinct_imgs() {
     local d m
     for d; do [ -f "$d/img.txt" ] || { echo "QB_FPGA_FAIL: no $d/img.txt"; return 1; }; done
-    m=$(for d; do md5 "$d/img.txt"; done | sort | uniq -d | head -1)
-    [ -z "$m" ] || { echo "QB_FPGA_FAIL: two image dirs have the same img.txt (md5 $m): a lost image reload would go unseen"; return 1; }
+    m=$(for d; do img_vals "$d/img.txt" | md5sum; done | sort | uniq -d | head -1)
+    [ -z "$m" ] || { echo "QB_FPGA_FAIL: two image dirs have the same img.txt values (digest ${m%% *}): a lost image reload would go unseen"; return 1; }
 }
 # vcs_env: QB_VCS_HOME first on PATH when set (another tool named vcs may already be on PATH)
 vcs_env() { [ -z "${QB_VCS_HOME:-}" ] || { export VCS_HOME=$QB_VCS_HOME; PATH=$VCS_HOME/bin:$PATH; }; vcs -ID > /dev/null 2>&1 || { echo "QB_FPGA_FAIL: no Synopsys vcs (QB_VCS_HOME)"; return 1; }; }
@@ -268,10 +282,10 @@ rtlsim() {
     "$TB/run_tb_chip.sh" run "$@" || return 1
     grep -q "^QB_CHIP_TB images $(($# - 1)) done $(($# - 1)) .* PASS\$" "$r/sim_chip_fpga_rtl.log"
 }
-# null_names <netlist>: fails on a "\(null)" name (Vivado's name of an unnamed RTL scope: a nested loop without a labelled begin
-# block, see saif_prep), with the count and the first name; caught here and not only by saif_prep after the GLS
+# null_names <netlist>: fails on a (null) anywhere in a name (the pattern of saif_prep: Vivado's name of an unnamed RTL scope, a
+# nested loop without a labelled begin block), with the count and the first name; caught here and not only by saif_prep after the GLS
 null_names() {
-    awk 'BEGIN { p = "\\(null)" } { k = index($0, p); if (k) { n++; if (!f) { f = substr($0, k); sub(/[ \t].*/, "", f) } } }
+    awk '/\(null\)/ { n++; if (!f) { match($0, /[^ \t]*\(null\)[^ \t]*/); f = substr($0, RSTART, RLENGTH) } }
          END { if (n) { printf "QB_FPGA_FAIL: %s: %d lines with (null)-named entries (unnamed RTL scopes), first %s\n", FILENAME, n, f; exit 1 } }' "$1"
 }
 # netlist <dir>: the netlist step of <dir>/route.dcp (dcp_ok: the route.dcp of a PASS impl): write_verilog -mode funcsim of the
@@ -415,11 +429,6 @@ check() {
     done
     [ $n -gt 0 ] || { echo "QB_FPGA_FAIL: no provenance record in $1"; return 1; }
 }
-# period <ns>: the period as the records hold it: a positive number, normalised (10, 10.0 and 1e1 are all 10)
-period() {
-    awk -v p="$1" 'BEGIN { if (p !~ /^[0-9]+(\.[0-9]*)?([eE][-+]?[0-9]+)?$/ || p + 0 <= 0) exit 1; printf "%.10g\n", p + 0 }' ||
-        { echo "QB_FPGA_FAIL: period '$1' is not a positive number" >&2; return 1; }
-}
 # vr <command>...: runs the command; when it fails its output is added to the reasons r of the calling verdict (dynamic scope)
 vr() { local w; w=$("$@") || r+=" [$(tr '\n' ' ' <<< "$w")]"; }
 # verdict <synth dir> <impl dir> <sim dir> <power dir>: QB_FPGA_VERDICT PASS, or FAIL <reasons> (status 1).  PASS needs all of:
@@ -434,7 +443,7 @@ vr() { local w; w=$("$@") || r+=" [$(tr '\n' ' ' <<< "$w")]"; }
 #  - power.src names the route.dcp of the impl dir (md5) and the SAIF; power.log is SAIF mode, confidence High, >= 90 % matched
 # so a power report of an older route (or synth, SAIF) fails by construction
 verdict() {
-    local s i m p r= ms ri ok=() f l
+    local s i m p r= ms ri ok=() f l io
     [ $# = 4 ] || { echo "QB_FPGA_FAIL: verdict <synth dir> <impl dir> <sim dir> <power dir>"; return 1; }
     s=$(realpath -m "$1"); i=$(realpath -m "$2"); m=$(realpath -m "$3"); p=$(realpath -m "$4")
     for f in "$s" "$i" "$m" "$p"; do vr check "$f"; done
@@ -446,7 +455,9 @@ verdict() {
     vr dcp_ok "$m/route.dcp"
     [ -f "$m/qb_chip_funcsim.v.src" ] || r+=" [no $m/qb_chip_funcsim.v.src]"
     vr impl_gate "$i/impl.log"
-    [ "$(rec "$s/synth.dcp.src" io)" = "$(rec "$i/route.dcp.src" io)" ] || r+=" [io differs between synth.dcp.src and route.dcp.src]"
+    io=$(rec "$s/synth.dcp.src" io)
+    [ "$io" = "$(rec "$i/route.dcp.src" io)" ] || r+=" [io differs between synth.dcp.src and route.dcp.src]"
+    [ "$(posnum io "$io" 1 2> /dev/null)" = "$io" ] || r+=" [io '$io' of synth.dcp.src is not a normalised number in (0, 1]]"
     [ "$(rec "$s/synth.dcp.src" period)" = "$(rec "$i/route.dcp.src" period)" ] && [ "$(rec "$i/route.dcp.src" period)" = "$(rec "$p/power.src" period)" ] ||
         r+=" [period differs between synth.dcp.src, route.dcp.src and power.src]"
     awk -v m="$ri" '$1 == "in" && $2 == "route.dcp" && $3 == m { e = 1 } END { exit !e }' "$p/power.src" 2> /dev/null ||
@@ -464,8 +475,8 @@ verdict() {
             [ "${BASH_REMATCH[1]}" -ge 3 ] || r+=" [$f: no GLS PASS line with >= 3 images]"
     fi
     vr power_gate "$p/power.log"
-    [ -z "$r" ] && { echo "QB_FPGA_VERDICT PASS"; return 0; }
-    echo "QB_FPGA_VERDICT FAIL$r"; return 1
+    [ -z "$r" ] && { echo "QB_FPGA_VERDICT PASS io $io"; return 0; }
+    echo "QB_FPGA_VERDICT FAIL io ${io:--}$r"; return 1
 }
 step=${1:-}; dir=${2:-}
 [ "$step" != verdict ] || { verdict "${@:2}"; exit; }
