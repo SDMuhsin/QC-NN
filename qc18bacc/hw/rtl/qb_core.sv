@@ -538,17 +538,19 @@ module qb_core #(
     logic [8*17-1:0]   tbr  [NG][COLS];
     // CREG 1: codes and item controls registered at the port (cycle n), decoded, then BR at edge n + 1, which drives
     // the PE popcounts directly (the PE S0 code / NNw / ctl registers are dropped; code -> popcount latency unchanged)
+    // FPGA Fmax: the item-control port register as one copy per column (qb_rep, same d): column c's decoders and
+    // broadcast registers take copy ctlr[c] only
     logic [COLS*KB*8-1:0] cdr;
-    logic [9:0]           ctlr;
+    logic [COLS-1:0][9:0] ctlr;
     if (CREG != 0) begin : g_creg
-        always_ff @(posedge clk) ctlr <= rst_n ? ctl : {2'b00, ctl[7:1], 1'b0};
+        qb_rep #(.W(10), .N(COLS)) u_ctlr (.clk, .rst_n(1'b1), .en(1'b1), .d(rst_n ? ctl : {2'b00, ctl[7:1], 1'b0}), .q(ctlr));
         if (CREG == 1) begin : g_cdr
             always_ff @(posedge clk) cdr <= cd;
         end else begin : g_nocdr                // CREG 2: the codes are registered after the decoders (g_col.g_dreg)
             assign cdr = '0;
         end
     end else begin : g_nocreg
-        assign cdr = cd; assign ctlr = ctl;
+        assign cdr = cd; assign ctlr = {COLS{ctl}};
     end
     for (genvar c = 0; c < COLS; c++) begin : g_col
         logic [KB*10-1:0]  dc;
@@ -559,10 +561,10 @@ module qb_core #(
             qbc_coldec #(KB) u_dec (.cd(cd[KB*8*c +: KB*8]), .stem(ctl[6]), .g3n(ctl[7]), .c(dcp), .nnw(nwp));
             always_ff @(posedge clk) begin dc <= dcp; nw <= nwp; end
         end else begin : g_dcomb
-            qbc_coldec #(KB) u_dec (.cd(cdr[KB*8*c +: KB*8]), .stem(ctlr[6]), .g3n(ctlr[7]), .c(dc), .nnw(nw));
+            qbc_coldec #(KB) u_dec (.cd(cdr[KB*8*c +: KB*8]), .stem(ctlr[c][6]), .g3n(ctlr[c][7]), .c(dc), .nnw(nw));
         end
         for (genvar g = 0; g < NG; g++) begin : g_grp
-            qbc_br #(KB) u_br (.clk, .rst_n, .c(dc), .nnw(nw), .ctl(ctlr), .t2(t2[8*17*c +: 8*17]),
+            qbc_br #(KB) u_br (.clk, .rst_n, .c(dc), .nnw(nw), .ctl(ctlr[c]), .t2(t2[8*17*c +: 8*17]),
                                .c_q(cbr[g][c]), .nnw_q(nbr[g][c]), .ctl_q(kbr[g][c]), .t2_q(tbr[g][c]));
         end
     end

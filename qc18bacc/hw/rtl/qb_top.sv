@@ -71,6 +71,8 @@
 // port copies (err one cycle later; err inputs registered as FPR).  QB_TOP_FFT = 1: log-depth find-first on the
 // slice-flag queue (ff128).  QB_COL_B2R = 1 (qb_core too, needs WBQ): b2 registered at the column-block pins, b2r a
 // wire.  All exact, same cycles.  Mutants QBT_MUT_WBK, QBT_MUT_WBKE, QBT_MUT_FFT = 1 / 2, QBT_MUT_B2R.
+// FPGA hook (parameter RT, default 0): RT = 1 (qb_chip) adds one reset-tree level, a register copy of rst_n per
+// region (glue, u_act, u_core, sequencer, u_prm; g_rtr): every reset here is released one clock edge after rst_n.
 // R6a hook (parameter HPW, default 0 = the wide host port above): HPW > 0 (qb_chip define QB_HPW, results/r6a.md) =
 // narrow host port: one macro word per write, h_data[HPW-1:0] = data, h_data[HPW +: 5] = lane (all other h_data bits
 // unused).  Weights (h_sel 0): lane 0..15 = weight lane l (144 b), through a registered daisy chain of 8 stages along
@@ -152,7 +154,7 @@
 `define QB_WB_COL 0
 `endif
 module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B = 0, parameter bit HSEL = 0,
-              parameter int HPW = 0) (
+              parameter int HPW = 0, parameter bit RT = 0) (
     input  logic          clk, rst_n,
     input  logic          go,                      // start of an image (descriptors / macros loaded)
     // host load port (descriptor memories, weights, params, image)
@@ -194,6 +196,18 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     initial if (WBC && !(WBQ && `QB_TOP_SROT != 0)) $fatal(1, "qb_top: QB_WB_COL needs QB_TOP_WBQ and QB_TOP_SROT");
     localparam int NLF = 256, NLW = 32;
     initial if (D < 4) $fatal(1, "qb_top: AP + DIST must be >= 2");
+    // reset regions (RT hook): rst_g glue of this module, rr[1] u_act, rr[2] u_core, rr[3] sequencer (+ its lockstep
+    // model), rr[4] u_prm (rr[0] = rst_g).  RT = 1: one register copy of rst_n per region (qb_rep, reset by rst_n, d = 1:
+    // asserts with rst_n, de-asserts one clock edge after it), a level of qb_chip's reset tree; RT = 0: every region
+    // takes rst_n.
+    logic [4:0] rr;
+    logic       rst_g;
+    if (RT) begin : g_rtr
+        qb_rep #(.W(1), .N(5), .RST(1)) u_rr (.clk, .rst_n, .en(1'b1), .d(1'b1), .q(rr));
+    end else begin : g_nrtr
+        assign rr = {5{rst_n}};
+    end
+    assign rst_g = rr[0];
 
     // ================================================================ descriptor memories (host-loaded)
     logic [95:0] pt [32];
@@ -256,8 +270,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     // ================================================================ time base, queues
     logic run;
     logic [2:0] clr;                                     // flag-store clear sequence at go
-    always_ff @(posedge clk or negedge rst_n)
-        if (!rst_n) begin run <= 1'b0; now <= '0; end
+    always_ff @(posedge clk or negedge rst_g)
+        if (!rst_g) begin run <= 1'b0; now <= '0; end
         else if (go) begin run <= 1'b1; now <= '0; end
         else if (run) now <= now + 16'd1;
     logic [10:0] p_ptr [2], t_ptr, c_ptr, f_ptr, w_ptr;
@@ -292,8 +306,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     wire        w_fire = R3B ? s_wfire : w_fire_a;
     wire [32:0] chd = R3B ? {16'd0, s_cct, s_ctp, s_cpi, s_ccmp} : chd_a;
     wire [31:0] fh = R3B ? {16'd0, s_fjob} : fh_a, wh = R3B ? {16'd0, s_wjob} : wh_a;
-    always_ff @(posedge clk or negedge rst_n)
-        if (!rst_n) begin p_ptr[0] <= '0; p_ptr[1] <= '0; t_ptr <= '0; c_ptr <= '0; f_ptr <= '0; w_ptr <= '0; end
+    always_ff @(posedge clk or negedge rst_g)
+        if (!rst_g) begin p_ptr[0] <= '0; p_ptr[1] <= '0; t_ptr <= '0; c_ptr <= '0; f_ptr <= '0; w_ptr <= '0; end
         else if (go) begin p_ptr[0] <= '0; p_ptr[1] <= '0; t_ptr <= '0; c_ptr <= '0; f_ptr <= '0; w_ptr <= '0; end
         else begin
             if (p_fire[0]) p_ptr[0] <= p_ptr[0] + 11'd1;
@@ -371,15 +385,15 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                          (!i8 || fl_quiet[cf == 4'd8 ? 0 : cf == 4'd9 ? 1 : 2]);
         if (c == 0) begin : g_seq0 assign l_seq0 = R3B ? s_lseq0 : e1[41:26]; end
         else begin : g_seq1 assign l_seq1 = R3B ? s_lseq1 : e1[41:26]; end
-        always_ff @(posedge clk or negedge rst_n)
-            if (!rst_n) begin cval[c] <= 1'b0; cpi[c] <= '0; lptr[c] <= '0; lend[c] <= '0; end
+        always_ff @(posedge clk or negedge rst_g)
+            if (!rst_g) begin cval[c] <= 1'b0; cpi[c] <= '0; lptr[c] <= '0; lend[c] <= '0; end
             else if (start[c]) begin
                 cval[c] <= 1'b1; cpi[c] <= ph[4:0]; lptr[c] <= pt_lb(pw_); lend[c] <= pt_lb(pw_) + pt_lc(pw_);
             end else lptr[c] <= cur;
     end
 
     qb_act2 #(.ACT_PIPE(AP), .NSR(32)) u_act (
-        .clk, .rst_n, .start, .c_cfg, .c_nchunk, .c_nct, .c_ntile, .c_int8, .c_stem, .c_base, .busy, .done, .tgo, .l_ok,
+        .clk, .rst_n(rr[1]), .start, .c_cfg, .c_nchunk, .c_nct, .c_ntile, .c_int8, .c_stem, .c_base, .busy, .done, .tgo, .l_ok,
         .l_seq0, .l_seq1, .l_pos0, .l_pos1, .f_clr(fa_clr), .f_we(fa_we), .f_nz(fa_nz), .f_bank(fa_bank), .f_idx(fa_idx), .m_ren, .m_ra, .m_ctx, .m_q, .s_ren,
         .s_ra(s_rac), .s_ctx, .s_q, .d_vld, .d_first, .d_eot, .d_neg, .d_stem, .d_g3n, .d_ctx, .d_plane, .d_chunk, .d_ct,
         .d_tile, .act(a_act), .a_vld, .a_first, .a_eot, .a_neg, .a_stem, .a_g3n, .a_ctx, .a_plane, .a_chunk, .a_ct,
@@ -403,17 +417,24 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     end
     logic        w_ren_q;
     logic [7:0]  w_a_q;
-    logic [1:0]  w_d_q, w_d_m;
+    logic [1:0]  w_d_q;
     always_ff @(posedge clk) begin                       // boundary: address registers
         w_ren_q <= w_req;
         w_a_q   <= 8'(w_row % 10'd204);
         w_d_q   <= 2'(w_row / 10'd204);
-        w_d_m   <= w_d_q;
     end
+    // FPGA Fmax: the address registers again as one copy per weight lane l (its 3 deep macros = one BRAM column; qb_rep,
+    // issue + 2), and the lane's depth select one stage later (w_d_m); the codes go from the macro outputs through the
+    // lane's depth mux straight to the core's code port register (qb_core CREG 1), no output register here: codes reach
+    // the core port in the same cycle as before (address register + output register -> address register + lane copy).
+    // Mutant QBT_MUT_WC: lane 5 addressed from the shared register (one cycle early) instead of its copy.
+    logic [15:0][10:0] w_c;                              // lane l: {ren, depth[1:0], row[7:0]}
+    logic [1:0]  w_d_m [16];
+    qb_rep #(.W(11), .N(16)) u_wc (.clk, .rst_n(1'b1), .en(1'b1), .d({w_ren_q, w_d_q, w_a_q}), .q(w_c));
     wire hw_w = HSEL ? (h_we && h_sel == 4'd0) : h_we;      // host owns the weight-macro address
     wire hw_i = HSEL ? (h_we && h_sel == 4'd2) : h_we;      // host owns the IMG address
     logic [143:0] wqm [16][3];
-    logic [2303:0] cd_m, cd_r;
+    logic [2303:0] cd_m;
     // per-lane host write (wide port: all lanes at once from h_data; R6a narrow port: daisy-chain stage l / 2)
     logic        hw_wl [16], we_wl [16];
     logic [9:0]  ha_wl [16];
@@ -430,8 +451,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         logic [3:0]   wc_l [NWS];
         logic [9:0]   wc_a [NWS];
         logic [143:0] wc_d [NWS];
-        always_ff @(posedge clk or negedge rst_n)
-            if (!rst_n) for (int s = 0; s < NWS; s++) wc_v[s] <= 1'b0;
+        always_ff @(posedge clk or negedge rst_g)
+            if (!rst_g) for (int s = 0; s < NWS; s++) wc_v[s] <= 1'b0;
             else begin
                 wc_v[0] <= h_we && h_sel == 4'd0;
                 for (int s = 1; s < NWS; s++) wc_v[s] <= wc_v[s - 1];
@@ -453,15 +474,21 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     end
     for (genvar l = 0; l < 16; l++) begin : g_wl
         for (genvar dd = 0; dd < 3; dd++) begin : g_wd
-            qbt_rfsp #(144, 204) u_m (.clk, .ren(w_ren_q && w_d_q == dd), .we(we_wl[l] && ha_wl[l] / 10'd204 == dd),
-                                      .a(hw_wl[l] ? 8'(ha_wl[l] % 10'd204) : w_a_q), .wd(hd_wl[l]), .q(wqm[l][dd]));
+`ifdef QBT_MUT_WC
+            qbt_rfsp #(144, 204) u_m (.clk, .ren(w_c[l][10] && w_c[l][9:8] == dd), .we(we_wl[l] && ha_wl[l] / 10'd204 == dd),
+                                      .a(hw_wl[l] ? 8'(ha_wl[l] % 10'd204) : (l == 5 ? w_a_q : w_c[l][7:0])),
+                                      .wd(hd_wl[l]), .q(wqm[l][dd]));
+`else
+            qbt_rfsp #(144, 204) u_m (.clk, .ren(w_c[l][10] && w_c[l][9:8] == dd), .we(we_wl[l] && ha_wl[l] / 10'd204 == dd),
+                                      .a(hw_wl[l] ? 8'(ha_wl[l] % 10'd204) : w_c[l][7:0]), .wd(hd_wl[l]), .q(wqm[l][dd]));
+`endif
         end
-        assign cd_m[144*l +: 144] = wqm[l][w_d_m];
+        always_ff @(posedge clk) w_d_m[l] <= w_c[l][9:8];
+        assign cd_m[144*l +: 144] = wqm[l][w_d_m[l]];   // codes at issue + 4
     end
-    always_ff @(posedge clk) cd_r <= cd_m;                // boundary: output register (codes at issue + 4)
     // align codes / item controls to the ctl cycle (issue + D)
     logic [2303:0] cdp [D - 3];
-    assign cdp[0] = cd_r;
+    assign cdp[0] = cd_m;
     for (genvar k = 0; k < D - 4; k++) begin : g_cdp
         qbt_dreg #(2304) u_d (.clk, .d(cdp[k]), .q(cdp[k + 1]));
     end
@@ -469,7 +496,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     assign ictl[0] = '0;
     assign ictl[1] = {d_g3n, d_stem, d_neg, d_plane, d_first, d_vld};
     for (genvar k = 1; k < D; k++) begin : g_ictl
-        always_ff @(posedge clk or negedge rst_n) if (!rst_n) ictl[k + 1] <= '0; else ictl[k + 1] <= ictl[k];
+        always_ff @(posedge clk or negedge rst_g) if (!rst_g) ictl[k + 1] <= '0; else ictl[k + 1] <= ictl[k];
     end
 
     // ================================================================ capture events (cap at model cap -> ctl cap + D)
@@ -477,7 +504,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     cev_t cdl [D + 5];
     assign cdl[0] = c_fire ? '{v: 1'b1, cmp: chd[0], pi: chd[5:1], tp: chd[12:6], ct: chd[16:13]} : '0;
     for (genvar k = 0; k < D + 4; k++) begin : g_cdl
-        always_ff @(posedge clk or negedge rst_n) if (!rst_n) cdl[k + 1] <= '0; else cdl[k + 1] <= cdl[k];
+        always_ff @(posedge clk or negedge rst_g) if (!rst_g) cdl[k + 1] <= '0; else cdl[k + 1] <= cdl[k];
     end
     cev_t cct;
 `ifdef QBT_MUT_CAP
@@ -504,8 +531,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     stp_t fst, wst;
     logic [1:0] fk;  logic fbusy;  logic [4:0] wk;  logic wbusy;
     stp_t fjob, wjob;
-    always_ff @(posedge clk or negedge rst_n)
-        if (!rst_n) begin fbusy <= 1'b0; fk <= '0; wbusy <= 1'b0; wk <= '0; fjob <= '0; wjob <= '0; end
+    always_ff @(posedge clk or negedge rst_g)
+        if (!rst_g) begin fbusy <= 1'b0; fk <= '0; wbusy <= 1'b0; wk <= '0; fjob <= '0; wjob <= '0; end
         else begin
             if (f_fire) begin : b_kd
                 logic [3:0] kd;
@@ -536,10 +563,10 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     assign fdl[0] = fst;
     assign wdl[0] = wst;
     for (genvar k = 0; k < D + 8; k++) begin : g_fdl
-        always_ff @(posedge clk or negedge rst_n) if (!rst_n) fdl[k + 1] <= '0; else fdl[k + 1] <= fdl[k];
+        always_ff @(posedge clk or negedge rst_g) if (!rst_g) fdl[k + 1] <= '0; else fdl[k + 1] <= fdl[k];
     end
     for (genvar k = 0; k < D + 9; k++) begin : g_wdl
-        always_ff @(posedge clk or negedge rst_n) if (!rst_n) wdl[k + 1] <= '0; else wdl[k + 1] <= wdl[k];
+        always_ff @(posedge clk or negedge rst_g) if (!rst_g) wdl[k + 1] <= '0; else wdl[k + 1] <= wdl[k];
     end
     // PPU ports at step + D + 2
     stp_t fp, wp;
@@ -688,7 +715,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         // instead of rsh_hq (from the column's f_vld_o, a late block output); equal while HQ and S read are exclusive
         // (checked by rsh_err).  QB_TOP_RSH = 1: select rsh_hq (R7e).
         logic rsh_sr, rsh_sel;
-        always_ff @(posedge clk or negedge rst_n) if (!rst_n) rsh_sr <= 1'b0; else rsh_sr <= s_ren;
+        always_ff @(posedge clk or negedge rst_g) if (!rst_g) rsh_sr <= 1'b0; else rsh_sr <= s_ren;
         assign rsh_sel = (`QB_TOP_RSH == 2) ? !rsh_sr : rsh_hq;
         always_comb begin
             logic [2047:0] x;  logic [3:0] s;
@@ -715,15 +742,15 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         // checker sensitivity test (mutant): flag an S-read data cycle and an hm write 11 cycles apart (either order;
         // r7d measured min distance 11), i.e. err must fire if the checker sees both signals aligned
         logic [10:0] hq_h, sr_h;
-        always_ff @(posedge clk or negedge rst_n)
-            if (!rst_n) begin s_ren_q <= 1'b0; rsh_err <= 1'b0; hq_h <= '0; sr_h <= '0; end
+        always_ff @(posedge clk or negedge rst_g)
+            if (!rst_g) begin s_ren_q <= 1'b0; rsh_err <= 1'b0; hq_h <= '0; sr_h <= '0; end
             else begin
                 s_ren_q <= s_ren;  hq_h <= {hq_h[9:0], rsh_hq};  sr_h <= {sr_h[9:0], s_ren_q};
                 rsh_err <= rsh_err | (s_ren_q && hq_h[10]) | (sr_h[10] && rsh_hq);
             end
 `else
-        always_ff @(posedge clk or negedge rst_n)
-            if (!rst_n) begin s_ren_q <= 1'b0; rsh_err <= 1'b0; end
+        always_ff @(posedge clk or negedge rst_g)
+            if (!rst_g) begin s_ren_q <= 1'b0; rsh_err <= 1'b0; end
             else begin s_ren_q <= s_ren; rsh_err <= rsh_err | (s_ren_q && rsh_hq); end
 `endif
     end else begin : g_nrsh_chk
@@ -752,7 +779,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
             for (int l = 0; l < 16; l++) shq[l] <= shm[16 * s_grp + l][s_pa];
             for (int l = 0; l < 32; l++) if (swe_q[l]) shm[l][swa_q[l]] <= (shm[l][swa_q[l]] & ~swm_q[l]) | (swd_q[l] & swm_q[l]);
         end
-        always @(posedge clk) if (rst_n && sren_q) begin
+        always @(posedge clk) if (rst_g && sren_q) begin
             logic [2047:0] x, t;
             for (int l = 0; l < 16; l++) x[128 * l +: 128] = shq[l];
             if (s_rot_q[0]) x = {x[127:0], x[2047:128]};
@@ -774,7 +801,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
             for (int l = 0; l < 32; l++) begin : l_l rshq[l] <= shm[l][rd_a_q[l]];  rda_q[l] <= rd_a_q[l]; end
             rden_q <= rd_en_q & ~(s_ren ? s_rl : 32'd0);
         end
-        always @(posedge clk) if (rst_n) for (int l = 0; l < 32; l++) if (rden_q[l] && s_mq[l] !== rshq[l]) begin
+        always @(posedge clk) if (rst_g) for (int l = 0; l < 32; l++) if (rden_q[l] && s_mq[l] !== rshq[l]) begin
             nrb <= nrb + 1;
             if (nrb < 12) $display("WBCCHK rd now %0d lane %0d a %0d new %h old %h", now, l, rda_q[l], s_mq[l], rshq[l]);
         end
@@ -851,7 +878,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         assign img_wr = 1'b0;
     end else begin : g_hin                                  // R6a: one register stage next to the IMG macros
         logic ic_v;  logic [1:0] ic_l;  logic [6:0] ic_a;  logic [127:0] ic_d;
-        always_ff @(posedge clk or negedge rst_n) if (!rst_n) ic_v <= 1'b0; else ic_v <= h_we && h_sel == 4'd2;
+        always_ff @(posedge clk or negedge rst_g) if (!rst_g) ic_v <= 1'b0; else ic_v <= h_we && h_sel == 4'd2;
         always_ff @(posedge clk)
             if (h_we && h_sel == 4'd2) begin ic_l <= h_data[HPW +: 2]; ic_a <= h_addr[6:0]; ic_d <= h_data[127:0]; end
         for (genvar m = 0; m < 4; m++) begin : g_m
@@ -883,7 +910,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     assign act_c = actd[DIST];
     logic [1087:0] t2_c;  logic [5188:0] pf_c;  logic [5058:0] pw_c;
     qb_core #(.CREG(1), .WTP(1), .FTP(1), .PPOP(1), .BRG(2)) u_core (
-        .clk, .rst_n, .cd(cdp[D - 4]), .ctl, .act(act_c), .t2(t2_c), .b2, .b2_vld, .f_vld, .f_src, .f_sh, .p_ld,
+        .clk, .rst_n(rr[2]), .cd(cdp[D - 4]), .ctl, .act(act_c), .t2(t2_c), .b2, .b2_vld, .f_vld, .f_src, .f_sh, .p_ld,
         .pf(pf_c), .s_rd, .f_vld_o, .f_y, .f_b, .w_vld, .w_sh, .w_ld, .pw(pw_c), .w_r, .w_vld_o, .w_y, .w_b);
 
     // ================================================================ write-back
@@ -911,7 +938,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         always_ff @(posedge clk) begin
             fi_q <= fi;
             if (h_we && h_sel == 4'd3 && h_addr[4:0] == fi) n_fw <= n_fw + 1;
-            if (rst_n && $time > 0) begin
+            if (rst_g && $time > 0) begin
                 n_chk <= n_chk + 1;  if (fo.v) n_v <= n_v + 1;
                 if (fi_q != fo.pi || (fo.v && fo_pq != pt[fo.pi][88:0])) begin
                     n_bad <= n_bad + 1;  if (n_bad < 5) $display("PTR_CHK fo MISMATCH t %0t", $time);
@@ -929,8 +956,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     // core output valids vs tags (sticky err): WBQ registers the compare (err one cycle later), both directions for b2
     logic tchk;
     if (WBQ) begin : g_tchk
-        always_ff @(posedge clk or negedge rst_n)
-            if (!rst_n) tchk <= 1'b0;
+        always_ff @(posedge clk or negedge rst_g)
+            if (!rst_g) tchk <= 1'b0;
             else tchk <= (b2_vld != (bo.v && bo.cmp)) | (f_vld_o != fo.v) | (w_vld_o != wo.v);
     end else begin : g_ntchk
         assign tchk = (b2_vld && !(bo.v && bo.cmp)) | (f_vld_o && !fo.v) | (w_vld_o && !wo.v) | (fo.v && !f_vld_o) |
@@ -1037,7 +1064,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         always_ff @(posedge clk) begin
             pin_q <= pin;
             if (h_we && h_sel == 4'd3 && h_addr[4:0] == pin) n_fw <= n_fw + 1;
-            if (rst_n) begin
+            if (rst_g) begin
                 if (pop && b2f_n == 2'd2) begin n_pop2 <= n_pop2 + 1; if (b2f_pi[1] != b2f_pi[0]) n_dpi <= n_dpi + 1; end
                 if (b2_e && slot == 2'd0) n_cap0 <= n_cap0 + 1;
                 if (b2f_n != 2'd0) begin
@@ -1609,7 +1636,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
             qa <= ka;  qhq <= khq;  qhqd <= khqd;  qz <= kz;  qr <= kr;  qmall <= kmall;  qmlo <= kmlo;  qmhi <= kmhi;
             qstr <= kstr;  qc2 <= kc2;  qmi <= kmi;  qm16 <= km16;  ql0 <= kl0;  qprs <= kprs;  qzon <= kzon;
         end
-        always_ff @(posedge clk or negedge rst_n) if (!rst_n) qconf <= 1'b0; else qconf <= kconf;
+        always_ff @(posedge clk or negedge rst_g) if (!rst_g) qconf <= 1'b0; else qconf <= kconf;
         assign wk_conf = qconf;
         // macro-write cycle: data from fyw / wyw (registered core outputs) through the two rotators + AND-OR
         always_comb begin : b_xw_pr
@@ -1658,7 +1685,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         end
 `ifndef SYNTHESIS
 `ifndef QBT_NOWBKCHK
-        always @(posedge clk) if (rst_n) begin
+        always @(posedge clk) if (rst_g) begin
             for (int l = 0; l < 32; l++)
                 if (wr_en[l] && (wk_d[l] !== wr_d[l] || wk_m[l] !== wr_m[l] || wk_a[l] !== wr_a[l]))
                     $error("qb_top WBK: lane %0d write request differs from WBR (now %0d)", l, now);
@@ -1707,8 +1734,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     wire [7:0]   u_hqd = WBQ ? wq_hqd : `QB_TOP_WBR ? wr_hqd : hit_hqd;
     wire [127:0] u_z = WBQ ? wq_z : `QB_TOP_WBR ? wr_z : hit_z;
     // b2 capture FIFO (2 deep) + line counter
-    always_ff @(posedge clk or negedge rst_n)
-        if (!rst_n) begin b2f_n <= '0; b2_j <= '0; b2_ovf <= 1'b0; b2fv <= 1'b0; end
+    always_ff @(posedge clk or negedge rst_g)
+        if (!rst_g) begin b2f_n <= '0; b2_j <= '0; b2_ovf <= 1'b0; b2fv <= 1'b0; end
         else begin : b_pop
             logic pop;
             pop = (b2f_n != 2'd0) && (b2_j == b2_nl);
@@ -1746,11 +1773,11 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         // column): {hjob, k[1:0], ct[0]} of fdl[FOBI] (WBC needs WBQ: fob = fdl[FOBI], fvw = fob.v), each copy loaded
         // every cycle from fdl[FOBI - 1] with fdl's reset, so it equals fob's fields in every cycle.
         logic [7:0][3:0] fbc;
-        qb_rep #(.W(4), .N(8), .RST(1)) u_fbc (.clk, .rst_n, .en(1'b1), .q(fbc),
+        qb_rep #(.W(4), .N(8), .RST(1)) u_fbc (.clk, .rst_n(rst_g), .en(1'b1), .q(fbc),
             .d({fdl[FOBI - 1].v && fdl[FOBI - 1].hm, fdl[FOBI - 1].k[1:0], fdl[FOBI - 1].ct[0]}));
 `ifndef SYNTHESIS
         always_ff @(posedge clk)
-            if (rst_n) for (int c = 0; c < 8; c++)
+            if (rst_g) for (int c = 0; c < 8; c++)
                 if (fbc[c] != {hjob, fob.k[1:0], fob.ct[0]}) $error("qb_top: fob copy %0d differs", c);
 `endif
         always_comb begin : b_busy
@@ -1836,8 +1863,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                 for (int c = 0; c < 8; c++) for (int pl = 0; pl < 8; pl++) for (int q = 0; q < 4; q++)
                     zb[c][pl][8 * q + 7 - wob.k[2:0]] <= wyw[19 * (8 * q + c) + pl];
         end
-        always_ff @(posedge clk or negedge rst_n)
-            if (!rst_n) begin hpend <= '0;  hs0v <= 1'b0;  zpend <= '0;  hdpend <= '0;  hdsv <= 1'b0;  hoy <= '0;  hh <= 1'b0;  c_err <= 1'b0;  htp <= '0;  hct <= '0;  zy <= '0;  zct <= '0;  zkh <= 1'b0; end
+        always_ff @(posedge clk or negedge rst_g)
+            if (!rst_g) begin hpend <= '0;  hs0v <= 1'b0;  zpend <= '0;  hdpend <= '0;  hdsv <= 1'b0;  hoy <= '0;  hh <= 1'b0;  c_err <= 1'b0;  htp <= '0;  hct <= '0;  zy <= '0;  zct <= '0;  zkh <= 1'b0; end
             else begin : b_hp_zp
                 logic [7:0] hp, zp, dp;  logic e;
                 hp = hpend & ~hclr;  zp = zpend & ~zclr;  dp = hdpend & ~dclr;  e = cerr;
@@ -1870,7 +1897,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         // read of the kind after its last drain, minus that drain), max / min over the run
         int tc [3], lmax [3], ldone [3], smin [3];  logic [2:0] wait_rd;
         initial for (int k = 0; k < 3; k++) begin : l_k lmax[k] = 0;  smin[k] = 1 << 30;  ldone[k] = 0; end
-        always @(posedge clk) if (rst_n) begin
+        always @(posedge clk) if (rst_g) begin
             logic [7:0] pn [3], pc [3];  int kr;
             pn[0] = hpend;  pc[0] = hclr;  pn[1] = hdpend;  pc[1] = dclr;  pn[2] = zpend;  pc[2] = zclr;
             if (hjob && fob.k[1:0] == 2'd3) tc[0] = int'(now);
@@ -1923,13 +1950,13 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     // ================================================================ slice-flag queue -> qb_act2 flag port (1 / cycle)
     if (`QB_TOP_FPR) begin : g_fpr
 `ifdef QBT_MUT_FPR
-        always_ff @(posedge clk or negedge rst_n)                         // mutant: index not registered with the rest
-            if (!rst_n) begin fa_clr <= 1'b0; fa_we <= 1'b0; end
+        always_ff @(posedge clk or negedge rst_g)                         // mutant: index not registered with the rest
+            if (!rst_g) begin fa_clr <= 1'b0; fa_we <= 1'b0; end
             else begin fa_clr <= f_clr; fa_we <= f_we; fa_nz <= f_nz; fa_bank <= f_bank; end
         assign fa_idx = f_idx;
 `else
-        always_ff @(posedge clk or negedge rst_n)
-            if (!rst_n) begin fa_clr <= 1'b0; fa_we <= 1'b0; end
+        always_ff @(posedge clk or negedge rst_g)
+            if (!rst_g) begin fa_clr <= 1'b0; fa_we <= 1'b0; end
             else begin fa_clr <= f_clr; fa_we <= f_we; fa_nz <= f_nz; fa_bank <= f_bank; fa_idx <= f_idx; end
 `endif
     end else begin : g_nfpr
@@ -1977,8 +2004,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
             else for (int i = 127; i >= 0; i--) if (fp_z[i]) f_idx = 7'(i);
         end
     end
-    always_ff @(posedge clk or negedge rst_n)
-        if (!rst_n) begin clr <= '0; fp_hq <= '0; fs_hq <= '0; fp_hqd <= '0; fs_hqd <= '0; fp_z <= '0; fs_z <= '0; quiet <= '{2'd0, 2'd0, 2'd0}; end
+    always_ff @(posedge clk or negedge rst_g)
+        if (!rst_g) begin clr <= '0; fp_hq <= '0; fs_hq <= '0; fp_hqd <= '0; fs_hqd <= '0; fp_z <= '0; fs_z <= '0; quiet <= '{2'd0, 2'd0, 2'd0}; end
         else if (go) begin clr <= 3'd3; fp_hq <= '0; fs_hq <= '0; fp_hqd <= '0; fs_hqd <= '0; fp_z <= '0; fs_z <= '0; quiet <= '{2'd0, 2'd0, 2'd0}; end
         else begin : b_nh_nd
             logic [63:0] nh;  logic [7:0] nd;  logic [127:0] nz;
@@ -2011,7 +2038,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         assign fe_ = fdl[D];  assign we_ = wdl[D];  assign ce_ = cdl[D];  assign cu_ = cdl[D + 2];
         if (`QB_SEQ_RT == 0) begin : g_s0
         qb_seq #(.NT(`QB_SEQ_NT), .NLT(`QB_SEQ_NLT), .DSCM(`QB_SEQ_DSCM)) u_seq (
-            .clk, .rst_n, .go, .run, .now, .h_we, .h_sel, .h_addr, .h_d(h_data[95:0]), .pt, .done, .p_fire(s_pfire),
+            .clk, .rst_n(rr[3]), .go, .run, .now, .h_we, .h_sel, .h_addr, .h_d(h_data[95:0]), .pt, .done, .p_fire(s_pfire),
             .p_pi(s_ppi), .tgo(s_tgo), .l_pos0, .l_pos1, .fl_quiet, .l_ok(s_lok), .l_seq0(s_lseq0), .l_seq1(s_lseq1),
             .d_vld, .d_eot, .fs_hq, .fs_hqd, .fs_z, .c_fire(s_cfire), .c_cmp(s_ccmp), .c_pi(s_cpi), .c_tp(s_ctp),
             .c_ct(s_cct), .f_fire(s_ffire), .f_job(s_fjob), .w_fire(s_wfire), .w_job(s_wjob), .err(seq_err));
@@ -2020,7 +2047,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         // lockstep on the same inputs and any output difference sets err (QBT_NOLOCK: off, for mutant runs)
         logic seq_err_rt, lk_err;
         qb_seq_rt #(.NT(`QB_SEQ_NT), .NLT(`QB_SEQ_NLT), .LSW(`QB_SEQ_LSW)) u_seq (
-            .clk, .rst_n, .go, .run, .now, .h_we, .h_sel, .h_addr, .h_d(h_data[95:0]), .pt, .done, .p_fire(s_pfire),
+            .clk, .rst_n(rr[3]), .go, .run, .now, .h_we, .h_sel, .h_addr, .h_d(h_data[95:0]), .pt, .done, .p_fire(s_pfire),
             .p_pi(s_ppi), .tgo(s_tgo), .l_pos0, .l_pos1, .fl_quiet, .l_ok(s_lok), .l_seq0(s_lseq0), .l_seq1(s_lseq1),
             .d_vld, .d_eot, .fs_hq, .fs_hqd, .fs_z, .c_fire(s_cfire), .c_cmp(s_ccmp), .c_pi(s_cpi), .c_tp(s_ctp),
             .c_ct(s_cct), .f_fire(s_ffire), .f_job(s_fjob), .w_fire(s_wfire), .w_job(s_wjob), .err(seq_err_rt));
@@ -2029,7 +2056,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         logic [1:0]  r_pfire, r_tgo, r_lok;  logic [4:0] r_ppi [2];  logic [15:0] r_lseq0, r_lseq1, r_fjob, r_wjob;
         logic        r_cfire, r_ccmp, r_ffire, r_wfire, r_err;  logic [4:0] r_cpi;  logic [6:0] r_ctp;  logic [3:0] r_cct;
         qb_seq #(.NT(`QB_SEQ_NT), .NLT(`QB_SEQ_NLT), .DSCM(0)) u_ref (
-            .clk, .rst_n, .go, .run, .now, .h_we, .h_sel, .h_addr, .h_d(h_data[95:0]), .pt, .done, .p_fire(r_pfire),
+            .clk, .rst_n(rr[3]), .go, .run, .now, .h_we, .h_sel, .h_addr, .h_d(h_data[95:0]), .pt, .done, .p_fire(r_pfire),
             .p_pi(r_ppi), .tgo(r_tgo), .l_pos0, .l_pos1, .fl_quiet, .l_ok(r_lok), .l_seq0(r_lseq0), .l_seq1(r_lseq1),
             .d_vld, .d_eot, .fs_hq, .fs_hqd, .fs_z, .c_fire(r_cfire), .c_cmp(r_ccmp), .c_pi(r_cpi), .c_tp(r_ctp),
             .c_ct(r_cct), .f_fire(r_ffire), .f_job(r_fjob), .w_fire(r_wfire), .w_job(r_wjob), .err(r_err));
@@ -2038,8 +2065,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                     s_tgo != r_tgo || s_lok != r_lok || (s_lok[0] && s_lseq0 != r_lseq0) || (s_lok[1] && s_lseq1 != r_lseq1) ||
                     s_cfire != r_cfire || (s_cfire && {s_ccmp, s_cpi, s_ctp, s_cct} != {r_ccmp, r_cpi, r_ctp, r_cct}) ||
                     s_ffire != r_ffire || (s_ffire && s_fjob != r_fjob) || s_wfire != r_wfire || (s_wfire && s_wjob != r_wjob);
-        always_ff @(posedge clk or negedge rst_n)
-            if (!rst_n) lk_err <= 1'b0;
+        always_ff @(posedge clk or negedge rst_g)
+            if (!rst_g) lk_err <= 1'b0;
             else if (run && lk_d) begin
                 lk_err <= 1'b1;
                 nlk <= nlk + 1;
@@ -2056,7 +2083,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         assign seq_err = seq_err_rt | lk_err;
         end
         qb_prm #(.HSEL(HSEL), .NFF(`QB_PRM_NFF), .NFW(`QB_PRM_NFW), .NFT(`QB_PRM_NFT), .HPW(HPW), .COL(`QB_PRM_COL)) u_prm (
-            .clk, .rst_n, .go, .h_we, .h_sel, .h_addr, .h_d(h_data[1295:0]),
+            .clk, .rst_n(rr[4]), .go, .h_we, .h_sel, .h_addr, .h_d(h_data[1295:0]),
             .u_early({ce_.v && ce_.cmp, we_.v && we_.k == 5'd0, fe_.v && (fe_.hm ? fe_.k == 5'd3 : fe_.k == 5'd0)}),
             .u_use({cu_.v && cu_.cmp, wp.v && wp.k == 5'd0, fp.v && (fp.hm ? fp.k == 5'd3 : fp.k == 5'd0)}),
             .tag_f({fp.hm ? 4'd0 : fp.ct, fp.pi}), .tag_w({wp.ct, wp.pi}), .tag_t({cu_.ct, cu_.pi}),
@@ -2083,8 +2110,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     if (WBK) begin : g_errk
         logic [31:0] q_sren, q_swe;  logic [7:0] q_sra [32], q_swa [32];  logic [7:0] q_bren, q_bwe;  logic [6:0] q_bra, q_bwa [8];
         logic q_mren, q_imgwr;
-        always_ff @(posedge clk or negedge rst_n)
-            if (!rst_n) begin q_sren <= '0; q_swe <= '0; q_bren <= '0; q_bwe <= '0; q_mren <= 1'b0; q_imgwr <= 1'b0; end
+        always_ff @(posedge clk or negedge rst_g)
+            if (!rst_g) begin q_sren <= '0; q_swe <= '0; q_bren <= '0; q_bwe <= '0; q_mren <= 1'b0; q_imgwr <= 1'b0; end
             else begin
                 q_sren <= s_mren;  q_swe <= s_we;  q_mren <= m_ren;  q_imgwr <= img_wr;
                 for (int mp = 0; mp < 2; mp++) for (int m = 0; m < 4; m++) begin : l_m3
@@ -2112,12 +2139,12 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
                  tchk | c_conf | c_err;
     logic err_q;                                           // R8a FPR: err inputs through one register
     if (`QB_TOP_FPR || WBK) begin : g_errq                // R8d WBK: also
-        always_ff @(posedge clk or negedge rst_n) if (!rst_n) err_q <= 1'b0; else err_q <= err_i;
+        always_ff @(posedge clk or negedge rst_g) if (!rst_g) err_q <= 1'b0; else err_q <= err_i;
     end else begin : g_nerrq
         assign err_q = err_i;
     end
-    always_ff @(posedge clk or negedge rst_n)
-        if (!rst_n) err <= 1'b0;
+    always_ff @(posedge clk or negedge rst_g)
+        if (!rst_g) err <= 1'b0;
         else err <= err | err_q;
 
     // ================================================================ bench taps

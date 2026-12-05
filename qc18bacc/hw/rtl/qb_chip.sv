@@ -17,8 +17,12 @@
 //            host side); the head of image i delivers during image i + 1.
 //   err: sticky (qb_top checks, head conflicts, host contract: h_go while busy, IMG write while not free).
 // Port registers (FPGA Fmax): rst_n enters through a reset synchroniser of RSYNC = 2 flops (asserts asynchronously,
-// de-asserts on the 2nd clock edge after rst_n rises; the internal reset rst_s keeps the RTL's mixed async / sync use),
-// so the first host write may be given in the RSYNC-th cycle after rst_n rises (hw/tb/tb_qb_chip.sv PORT_RST).  h_go
+// de-asserts on the 2nd clock edge after rst_n rises), then a register tree (qb_rep copies, each reset by its parent,
+// d = 1: asserts asynchronously through the tree, de-asserts one edge per level): level 1 here, one copy per region
+// (chip glue, u_top, u_head), level 2 inside u_top (qb_top RT = 1, one copy per region there), so no reset net spans
+// the die from one flop.  The internal resets keep the RTL's mixed async / sync use; all are released RREL = RSYNC + 2
+// clock edges after rst_n rises (glue / head one edge earlier), so the first host write may be given in the RREL-th
+// cycle after rst_n rises (hw/tb/tb_qb_chip.sv PORT_RST).  h_go
 // is registered once (go_q): the engine starts 1 cycle after h_go (image end, head latency and logits 1 cycle later
 // than h_go-relative before; tile ends relative to now unchanged).  st_idle / st_img_free fall in the cycle after h_go
 // as before (masked by go_q); the host-contract checks of h_go are evaluated one cycle later on registered copies
@@ -75,11 +79,13 @@ module qb_chip #(parameter int DIST = 1, parameter int AP = 1, parameter int HPW
     output logic [15:0]   now
 );
     // ---------------------------------------------------------------- reset synchroniser, h_go register
-    localparam int RSYNC = 2;
+    localparam int RSYNC = 2, RREL = RSYNC + 2;
     (* ASYNC_REG = "TRUE" *) logic [RSYNC-1:0] rs;                          // Vivado: synchroniser flops kept together, not retimed
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) rs <= '0; else rs <= {rs[RSYNC-2:0], 1'b1};
-    wire  rst_s = rs[RSYNC-1];
+    logic [2:0] rt;                                                      // reset tree level 1: glue, u_top, u_head
+    qb_rep #(.W(1), .N(3), .RST(1)) u_rt (.clk, .rst_n(rs[RSYNC-1]), .en(1'b1), .d(1'b1), .q(rt));
+    wire  rst_s = rt[0];
     logic go_q, nidle_q;                                                 // h_go; !st_idle of the h_go cycle
     always_ff @(posedge clk or negedge rst_s)
         if (!rst_s) begin go_q <= 1'b0; nidle_q <= 1'b0; end else begin go_q <= h_go; nidle_q <= !st_idle; end
@@ -140,8 +146,8 @@ module qb_chip #(parameter int DIST = 1, parameter int AP = 1, parameter int HPW
 `else
     localparam bit HS = 1'b1;
 `endif
-    qb_top #(.DIST(DIST), .AP(AP), .R3B(1), .HSEL(HS), .HPW(HPW)) u_top (
-        .clk, .rst_n(rst_s), .go(go_q), .h_we(i_we && !i_sel[4]), .h_sel(i_sel[3:0]), .h_addr(i_addr[9:0]), .h_data(i_data), .now,
+    qb_top #(.DIST(DIST), .AP(AP), .R3B(1), .HSEL(HS), .HPW(HPW), .RT(1)) u_top (
+        .clk, .rst_n(rt[1]), .go(go_q), .h_we(i_we && !i_sel[4]), .h_sel(i_sel[3:0]), .h_addr(i_addr[9:0]), .h_data(i_data), .now,
         .err(t_err), .wb_fv, .dbg_wv, .dbg_bv, .wb_fpi, .dbg_wpi, .dbg_bpi, .dbg_ftp, .wb_fct, .wb_fk, .wb_fy,
         .dbg_fb, .dbg_wy, .dbg_wb, .dbg_b2, .dbg_av, .ae_ctx, .ae_eot, .dbg_af, .dbg_aneg, .dbg_astem, .dbg_ag3n,
         .dbg_apl, .dbg_act_ct, .dbg_ach, .dbg_atile, .dbg_act, .ae_pic0, .ae_pic1, .dbg_sa(8'd0), .dbg_sq);
@@ -186,7 +192,7 @@ module qb_chip #(parameter int DIST = 1, parameter int AP = 1, parameter int HPW
         assign fc_a  = i_addr;
     end
     qb_head #(.HP(`QB_HEAD_HP), .FW(FW), .PCOL(`QB_HEAD_PCOL), .IREG(`QB_HEAD_IREG)) u_head (
-        .clk, .rst_n(rst_s), .fc_we, .h_addr(fc_a), .h_d(i_data[FW-1:0]), .c_m0, .c_sh, .c_last, .c_ncls,
+        .clk, .rst_n(rt[2]), .fc_we, .h_addr(fc_a), .h_d(i_data[FW-1:0]), .c_m0, .c_sh, .c_last, .c_ncls,
         .c_nrows, .f_v(wb_fv), .f_pi(wb_fpi), .f_ct(wb_fct), .f_k(wb_fk), .f_y(wb_fy), .lo_vld, .lo_idx, .lo_val,
         .pool_done, .fc_busy, .busy(st_head_busy), .err(h_err));
 

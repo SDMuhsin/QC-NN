@@ -19,12 +19,12 @@
 // R6a (+define+QB_HPW=W, qb_chip narrow host port): every wide word is written as macro words (weights 16 x 144 b,
 // params 9 x 144, IMG line 4 x 128, h_lane = index; other selects one write), the next image one 128-b word per
 // cycle; h_go of image 0 waits the port latency (10 cycles).  Reports the program / image load cycles (QB_CHIP_HPW).
-// Port latency: qb_chip's reset synchroniser releases the internal reset PORT_RST (= qb_chip RSYNC) cycles after rst_n
-// rises; the bench waits that many cycles more before the first host write.  The engine starts PORT_GO (= 1, qb_chip
+// Port latency: qb_chip's reset synchroniser + reset tree release the internal resets PORT_RST (= qb_chip RREL) cycles
+// after rst_n rises; the bench waits that many cycles more before the first host write.  The engine starts PORT_GO (= 1, qb_chip
 // h_go register) cycles after h_go: the internal img_free tap is read from then on; the host side needs no offset
 // (st_idle / st_img_free fall in the cycle after h_go as before; reported image end / logit cycles are PORT_GO later).
 module tb_qb_chip;
-    localparam int AP = 1, NP = 32, MAXI = 8, PORT_RST = 2, PORT_GO = 1;
+    localparam int AP = 1, NP = 32, MAXI = 8, PORT_RST = 4, PORT_GO = 1;
     logic clk = 0, rst_n = 0, h_we = 0, h_go = 0;
     logic [4:0] h_sel = 0;
     logic [10:0] h_addr = 0;
@@ -187,9 +187,9 @@ module tb_qb_chip;
         end
         ndist = N;
         tick(); tick(); rst_n = 1; tick();
-        repeat (PORT_RST) tick();                                         // qb_chip reset synchroniser
+        repeat (PORT_RST) tick();                                         // qb_chip reset synchroniser + tree
 `ifndef QBT_GLS
-        if (dut.RSYNC != PORT_RST) $fatal(1, "PORT_RST %0d != qb_chip RSYNC %0d", PORT_RST, dut.RSYNC);
+        if (dut.RREL != PORT_RST) $fatal(1, "PORT_RST %0d != qb_chip RREL %0d", PORT_RST, dut.RREL);
 `endif
         // ---- program load (once)
         load_f("w_rows.txt", 0, -1, 0);
