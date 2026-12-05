@@ -3,14 +3,16 @@
 #   qc18bacc/fpga/test_run.sh [<qc18bacc root>]     default: the root of this script; another root (e.g. an older commit) runs
 #                                                   the same cases against it: its seeded cases must fail there
 # With QB_TEST_PROG=<prog dir> QB_TEST_IMGS="<image dir> <image dir> <image dir>" (>= 3 distinct images; vectors of export_top3.py)
-# and Verilator also the real bench cases.
+# and Verilator also the real bench cases: the bench's own distinct-images check (equal img.txt words or equal logits.txt,
+# tb_qb_chip.sv) is tested there; the stub bench / simv only emit its PASS token ("distinct <N>"), STUB_SIM=old / STUB_VCS=old
+# emit the line of a bench without it (run.sh refuses it).
 # Prints "ok" / "BAD" per case (expected exit status accept / refuse), exit status 0 = all ok.  Work dir: QB_TEST_WORK or mktemp.
 set -u
 ROOT=$(cd "${1:-$(dirname "$0")/..}" && pwd)
 T=${QB_TEST_WORK:-$(mktemp -d)}; mkdir -p "$T/bin" "$T/tree/qc18bacc/asic/flow/synth" "$T/v/prog" "$T/v/img0" "$T/v/img1" "$T/v/img2"
 cp -r "$ROOT/fpga" "$ROOT/hw" "$T/tree/qc18bacc/" && cp -r "$ROOT/asic/tech" "$T/tree/qc18bacc/asic/" && cp "$ROOT/asic/flow/synth/run.sh" "$T/tree/qc18bacc/asic/flow/synth/" || exit 1
 Q=$T/tree/qc18bacc; RUN=$Q/fpga/run.sh; V=$T/v; nbad=0
-for i in 0 1 2; do printf 'a%d\nB%d\n' $i $i > "$V/img$i/img.txt"; done        # distinct images (run.sh refuses equal values)
+for i in 0 1 2; do printf 'a%d\nB%d\n' $i $i > "$V/img$i/img.txt"; done        # stub vectors (the stubs read no image)
 
 cat > "$T/bin/vivado" << 'EOF'
 #!/usr/bin/env bash
@@ -37,7 +39,8 @@ cat > "$T/bin/vcs" << 'EOF'
 cat > simv << 'EOS'
 #!/usr/bin/env bash
 for a; do case $a in +n=*) n=${a#+n=} ;; +out=*) out=${a#+out=} ;; +tag=*) tag=${a#+tag=} ;; +vsaif=*) cp "$STUB_SAIF" "${a#+vsaif=}" ;; -l) ;; esac; done
-echo "QB_CHIP_TB GLS images $n done $n err 0 timeout 0 extra_logits 0 PASS" > sim.log
+d=" distinct $n"; [ -z "$STUB_VCS_OLD" ] || d=
+echo "QB_CHIP_TB GLS images $n done $n err 0 timeout 0 extra_logits 0$d (logits, intervals; no internal taps) PASS" > sim.log
 for ((i = 0; i < n; i++)); do echo 1 > "${out:-.}/logits_img$i$tag.txt"; done
 EOS
 chmod +x simv
@@ -48,10 +51,11 @@ while [ $# -gt 0 ]; do [ "$1" = --Mdir ] && m=$2; shift; done
 mkdir -p "$m" && cat > "$m/sim" << 'EOS'
 #!/usr/bin/env bash
 for a; do case $a in +n=*) n=${a#+n=} ;; +out=*) out=${a#+out=} ;; +tag=*) tag=${a#+tag=} ;; +dir*=*) d[${a%%=*}]=${a#*=} ;; esac; done
-ok="QB_CHIP_TB images $n done $n err 0 PASS"
+ok="QB_CHIP_TB images $n done $n err 0 distinct $n PASS"
 case ${STUB_SIM:-pass} in
 pass)  echo "$ok" ;;
-short) echo "QB_CHIP_TB images $n done $((n - 1)) err 0 PASS" ;;
+short) echo "QB_CHIP_TB images $n done $((n - 1)) err 0 distinct $n PASS" ;;
+old)   echo "QB_CHIP_TB images $n done $n err 0 PASS" ;;
 rc1)   echo "$ok"; exit 1 ;;
 many)  for ((i = 0; i < 20000; i++)); do echo "QB_CHIP noise $i"; done; echo "$ok" ;;
 race)  echo "QB_CHIP_TB images $n done $n err 1 FAIL"; sleep 0.3; echo "$ok" > "$STUB_RACE_LOG" ;;
@@ -96,17 +100,15 @@ t "B2 seeded: PASS line, 1 of 3 images done"  1 env STUB_SIM=short "$RUN" rtlsim
 t "L10 seeded: PASS line, exit status 1"      1 env STUB_SIM=rc1 "$RUN" rtlsim "$D" $(img)
 t "L10 good: 20000 log lines (head / SIGPIPE)" 0 env STUB_SIM=many "$RUN" rtlsim "$D" $(img)
 
-# ---- F22 B1: equal images hide a lost image reload (the buffer keeps image i - 1): refused
-D=$T/f22b1; mkdir -p "$V/dup" "$V/noimg"; cp "$V/img0/img.txt" "$V/dup/img.txt"
+# ---- F22 B1: the bench's distinct-images token ("distinct <N>") is required by rtlsim, sim and the verdict: an older bench is refused
+D=$T/f22b1
 t "F22 B1 good: synth"                                     0 "$RUN" synth "$D" xcstub 10
 t "F22 B1 good: impl"                                      0 "$RUN" impl "$D" 10
-t "F22 B1 seeded: rtlsim, img0 and a dir with the same img.txt" 1 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/dup"
-t "F22 B1 seeded: rtlsim, the same dir twice"                    1 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/img0"
-t "F22 B1 seeded: rtlsim, a dir without img.txt"                 1 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/noimg"
-t "F22 B1 good: rtlsim, 3 distinct images"                       0 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/img2"
-t "F22 B1 seeded: sim, equal img.txt"                            1 "$RUN" sim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/dup"
-t "F22 B1 good: sim, 3 distinct images"                          0 "$RUN" sim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/img2"
-t "F22 B1 seeded: sim with SAIF, equal img.txt"                  1 env QB_FPGA_SAIF="$D/b1.saif" "$RUN" sim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/dup"
+t "F22 B1 good: rtlsim, 3 images (PASS line with distinct 3)" 0 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/img2"
+t "F22 B1 seeded: rtlsim, bench without the distinct token" 1 env STUB_SIM=old "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/img2"
+t "F22 B1 good: sim, 3 images (GLS PASS line with distinct 3)" 0 "$RUN" sim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/img2"
+t "F22 B1 seeded: sim, bench without the distinct token"   1 env STUB_VCS_OLD=1 "$RUN" sim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/img2"
+t "F22 B1 seeded: sim with SAIF, bench without the token"  1 env STUB_VCS_OLD=1 QB_FPGA_SAIF="$D/b1.saif" "$RUN" sim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/img2"
 
 # ---- B3: outputs under <dir> only; the legacy call (no QBT_OUT) keeps the prog / image locations
 D=$T/b3
@@ -253,13 +255,13 @@ cp "$P/sim/k3.saif" "$P/sim/k3.saif.ok" "$P/stage/"
 t "F21 good: prod power in p, dcp i/route.dcp, staged SAIF" 0 "$RUN" power "$P/p" "$P/i/route.dcp" 10 "$P/stage/k3.saif"
 for x in s i sim p; do t "F21 good: prod check $x" 0 "$RUN" check "$P/$x"; done
 # ---- F22 L3 / L4: the done verdict (prod layout s / i / sim / p from above)
-vd() { "$RUN" verdict "$@" | tee -a "$T/vd.out" | grep -q '^QB_FPGA_VERDICT PASS io 0.5$'; }
+vd() { "$RUN" verdict "$@" | tee -a "$T/vd.out" | grep -q '^QB_FPGA_VERDICT PASS part xcstub period 10 io 0.5$'; }
 t "F22 L3 good: verdict PASS of the production layout" 0 vd "$P/s" "$P/i" "$P/sim" "$P/p"
 cp -r "$P/i" "$P/i2"; env STUB_ROUTE=2 "$RUN" impl "$P/i2" 10 > /dev/null
 t "F22 L3 seeded: power of an older route (re-impl in i2)" 1 vd "$P/s" "$P/i2" "$P/sim" "$P/p"
 cp -r "$P/sim" "$P/sim2"; echo other > "$P/sim2/synth.dcp"
 t "F22 L3 seeded: sim dir with another synth.dcp"        1 vd "$P/s" "$P/i" "$P/sim2" "$P/p"
-cp -r "$P/sim" "$P/sim3"; sed -i 's/images 3 done 3/images 2 done 2/' "$P/sim3/k3.saif.ok"
+cp -r "$P/sim" "$P/sim3"; sed -i 's/images 3 done 3\(.*\)distinct 3/images 2 done 2\1distinct 2/' "$P/sim3/k3.saif.ok"
 t "F22 L3 seeded: SAIF record with a 2-image PASS line"  1 vd "$P/s" "$P/i" "$P/sim3" "$P/p"
 cp -r "$P/i" "$P/i4"; "$RUN" impl "$P/i4" 12 > /dev/null; "$RUN" power "$P/p4" "$P/i4/route.dcp" 12 "$P/stage/k3.saif" > /dev/null
 t "F22 L3 seeded: impl and power at 12 ns, synth at 10 ns"  1 vd "$P/s" "$P/i4" "$P/sim" "$P/p4"
@@ -323,11 +325,11 @@ t "F23 L2 seeded: verdict, two records of the SAIF of power.src (ambiguous)" 1 v
 cp -r "$P/i" "$P/i10"
 t "F23 L3 good: impl and power at 10.0 (synth 10)"            0 bash -c "'$RUN' impl '$P/i10' 10.0 && '$RUN' power '$P/p10' '$P/i10/route.dcp' 10.0 '$P/stage/k3.saif'"
 t "F23 L3 good: verdict PASS with 10.0 vs 10"                 0 vd "$P/s" "$P/i10" "$P/sim" "$P/p10"
-t "F23 L3 good: verdict PASS with 1e1 vs 10 (power)"          0 bash -c "'$RUN' power '$P/p10b' '$P/i10/route.dcp' 1e1 '$P/stage/k3.saif' && '$RUN' verdict '$P/s' '$P/i10' '$P/sim' '$P/p10b' | grep -q '^QB_FPGA_VERDICT PASS io 0.5$'"
+t "F23 L3 good: verdict PASS with 1e1 vs 10 (power)"          0 bash -c "'$RUN' power '$P/p10b' '$P/i10/route.dcp' 1e1 '$P/stage/k3.saif' && '$RUN' verdict '$P/s' '$P/i10' '$P/sim' '$P/p10b' | grep -q '^QB_FPGA_VERDICT PASS part xcstub period 10 io 0.5$'"
 cp -r "$P/i" "$P/i11"
 t "F23 L3 seeded: impl at 0"                                  1 "$RUN" impl "$P/i11" 0
 t "F23 L3 seeded: impl at abc"                                1 "$RUN" impl "$P/i11" abc
-t "F23 L3 seeded: impl at 12 (period differs): verdict"       1 bash -c "'$RUN' impl '$P/i11' 12 && '$RUN' power '$P/p11' '$P/i11/route.dcp' 12 '$P/stage/k3.saif' && '$RUN' verdict '$P/s' '$P/i11' '$P/sim' '$P/p11' | grep -q '^QB_FPGA_VERDICT PASS io 0.5$'"
+t "F23 L3 seeded: impl at 12 (period differs): verdict"       1 bash -c "'$RUN' impl '$P/i11' 12 && '$RUN' power '$P/p11' '$P/i11/route.dcp' 12 '$P/stage/k3.saif' && '$RUN' verdict '$P/s' '$P/i11' '$P/sim' '$P/p11' | grep -q '^QB_FPGA_VERDICT PASS part xcstub period 10 io 0.5$'"
 
 # ---- F23 L4: a SAIF input that is the output power.saif of the power dir
 mkdir -p "$P/p_l4"; cp "$P/stage/k3.saif" "$P/p_l4/power.saif"; cp "$P/stage/k3.saif.ok" "$P/p_l4/power.saif.ok"
@@ -396,21 +398,6 @@ t "F28 L4 good: the record holds io 0.5"             0 grep -qx 'io 0.5' "$D/syn
 t "F28 B1 seeded: impl at QB_FPGA_IO=10"             1 env QB_FPGA_IO=10 "$RUN" impl "$D" 10
 t "F28 B1 seeded: verdict at QB_FPGA_IO=10"          1 env QB_FPGA_IO=10 "$RUN" verdict "$D" "$D" "$D" "$D"
 
-# ---- F28 B2: equal image values in another format are the same image (the bench reads %h, low 512 bits)
-D=$T/f28img; mkdir -p "$V/lz" "$V/up" "$V/sp" "$V/hi" "$V/hz" "$V/lz1"
-sed 's/^/0/' "$V/img0/img.txt" > "$V/lz/img.txt"                                   # leading zero on each line
-tr 'a-f' 'A-F' < "$V/img0/img.txt" | sed 's/^/ /; s/$/  /' > "$V/up/img.txt"        # case, blanks around
-tr '\n' ' ' < "$V/img0/img.txt" > "$V/sp/img.txt"                                  # all words on one line
-printf '%0128d\n' 7 > "$V/hz/img.txt"; printf 'f%0128d\n' 7 > "$V/hi/img.txt"     # differ only above bit 511
-sed 's/^/0/' "$V/img1/img.txt" > "$V/lz1/img.txt"
-t "F28 B2 good: synth"                                    0 "$RUN" synth "$D" xcstub 10
-t "F28 B2 good: impl"                                     0 "$RUN" impl "$D" 10
-for x in lz up sp; do t "F28 B2 seeded: rtlsim, img0 and its reformatted copy ($x)" 1 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/$x"; done
-t "F28 B2 seeded: sim, img0 and its leading-zero copy"    1 "$RUN" sim "$D" "$V/prog" "$V/img0" "$V/img1" "$V/lz"
-t "F28 B2 seeded: bits above 511 only differ"             1 "$RUN" rtlsim "$D" "$V/prog" "$V/hz" "$V/img1" "$V/hi"
-t "F28 B2 good: leading zeros but another value (img1)"   0 "$RUN" rtlsim "$D" "$V/prog" "$V/img0" "$V/lz1" "$V/img2"
-t "F28 B2 good: sim, 3 distinct images"                   0 "$RUN" sim "$D" "$V/prog" "$V/img0" "$V/lz1" "$V/img2"
-
 # ---- F28 L3: the netlist check matches (null) anywhere in a name, like saif_prep
 D=$T/f28nn
 t "F28 L3 good: synth"                                    0 "$RUN" synth "$D" xcstub 10
@@ -418,15 +405,29 @@ t "F28 L3 good: impl"                                     0 "$RUN" impl "$D" 10
 t "F28 L3 seeded: sim, (null) inside an escaped name"     1 env STUB_NULL=1 STUB_NULL_PRE='\g_wbc.' "$RUN" sim "$D" $(img)
 t "F28 L3 good: sim, no (null)"                           0 "$RUN" sim "$D" $(img)
 
-# ---- B2 / L4 / F22 B1 of the real bench (Verilator, real vectors): 3 distinct images
+# ---- the real bench (Verilator, real vectors): 3 distinct images pass; its distinct-images check ($fatal, before any simulation)
+# refuses equal img words in any format the bench reads equal (raw copy, CR, leading zeros, bits above 511), equal logits.txt with
+# another img.txt, and an image dir without img.txt
 if [ -n "${QB_TEST_PROG:-}" ] && [ -n "${QB_TEST_IMGS:-}" ] && [ -x "${QB_TEST_VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}" ]; then
     export VERILATOR=${QB_TEST_VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}; unset STUB_SIM
     P=$QB_TEST_PROG; read -r I1 I2 I3 <<< "$QB_TEST_IMGS"; D=$T/real; mkdir -p "$T/nosched"; ln -sf "$I1/img.txt" "$I1/logits.txt" "$T/nosched/"
+    # cpimg <img dir> <new dir> <sed script | -> : a copy of an image dir with the img.txt transformed (logits.txt / sched.txt copied)
+    cpimg() { mkdir -p "$2"; cp "$1/logits.txt" "$1/sched.txt" "$2/"; case $3 in -) cp "$1/img.txt" "$2/img.txt" ;; *) sed "$3" "$1/img.txt" > "$2/img.txt" ;; esac; }
+    cpimg "$I1" "$T/rawc" -;  cpimg "$I1" "$T/lzreal" 's/^/0/';  cpimg "$I1" "$T/crreal" '2s/$/\r/';  cpimg "$I1" "$T/hireal" 's/^/f/'
+    cpimg "$I3" "$T/eqlg" -; cp "$I1/logits.txt" "$T/eqlg/logits.txt"                   # img.txt of image 3, logits.txt of image 1
+    mkdir -p "$T/noimgreal"; cp "$I1/logits.txt" "$I1/sched.txt" "$T/noimgreal/"
     t "real good: rtlsim 3 distinct images"         0 "$RUN" rtlsim "$D" "$P" "$I1" "$I2" "$I3"
-    t "real B1 seeded: rtlsim, the same image 3 times" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$I1" "$I1"
-    t "real B1 seeded: rtlsim, image 1 repeated at the end" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$I2" "$I1"
-    mkdir -p "$T/lzreal"; sed 's/^/0/' "$I1/img.txt" > "$T/lzreal/img.txt"; cp "$I1/logits.txt" "$I1/sched.txt" "$T/lzreal/"
-    t "real F28 B2 seeded: rtlsim, image 1 again with a leading 0 per line" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$I2" "$T/lzreal"
+    t "real good: the PASS line has distinct 3"     0 grep -q '^QB_CHIP_TB images 3 done 3 .* distinct 3 PASS$' "$D/rtlsim/sim_chip_fpga_rtl.log"
+    t "real good: rtlsim 1 image (nothing to compare)" 0 "$RUN" rtlsim "$D" "$P" "$I1"
+    t "real seeded: rtlsim, the same image 3 times"  1 "$RUN" rtlsim "$D" "$P" "$I1" "$I1" "$I1"
+    t "real seeded: rtlsim, image 1 repeated at the end" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$I2" "$I1"
+    t "real seeded: rtlsim, img0 and a raw copy"    1 "$RUN" rtlsim "$D" "$P" "$I1" "$I2" "$T/rawc"
+    t "real seeded: rtlsim, img0 and a CR-on-one-line copy" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$T/crreal"
+    t "real seeded: rtlsim, img0 and a leading-zero copy" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$I2" "$T/lzreal"
+    t "real seeded: rtlsim, img0 and a copy with bits above 511 only" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$T/hireal"
+    t "real seeded: rtlsim, equal logits.txt, other img.txt" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$T/eqlg"
+    t "real seeded: the refusal is the bench's (names the images and why)" 0 grep -q 'have equal expected logits' "$D/rtlsim/sim_chip_fpga_rtl.log"
+    t "real seeded: rtlsim, an image dir without img.txt" 1 "$RUN" rtlsim "$D" "$P" "$I1" "$T/noimgreal"
     t "real B2 seeded: rtlsim 0 images"            1 "$RUN" rtlsim "$D" "$P"
     t "real L4 seeded: image dir without sched.txt" 1 "$RUN" rtlsim "$D" "$P" "$T/nosched"
 fi

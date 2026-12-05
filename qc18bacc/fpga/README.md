@@ -25,7 +25,7 @@ run.sh rtlsim <dir> <prog> <img>...   # reference: hw/tb/run_tb_chip.sh (Verilat
 run.sh sim    <dir> <prog> <img>...   # <dir>/route.dcp -> qb_chip_funcsim.v (write_verilog -mode funcsim) -> VCS (or xsim); after impl
 ```
 
-* `rtlsim` and `sim` refuse two image dirs with the same `img.txt` (md5) and a dir without one: image `i >= 1` is written through the narrow port while image `i - 1` computes; when those writes are lost the buffer keeps the previous image, which with equal images leaves logits and timing unchanged.
+* The bench refuses (`$fatal`) two images with equal `img.txt` words or equal `logits.txt`, on the data it loaded (`../hw/tb/tb_qb_chip.sv` header) and prints `distinct <N>` on its PASS line, which `rtlsim`, `sim` and the verdict require (an older bench never passes): image `i >= 1` is written through the narrow port while image `i - 1` computes; when those writes are lost the buffer keeps the previous image, which with equal logits leaves logits and timing unchanged.
 * `rtlsim` builds with `run_tb_chip.sh` (defines of `<dir>/rtlsim/srcs.tcl` of the current tree, `mem/qb_mem_fpga.sv` as extra Verilator source; it
   checks that the script's `hw/rtl` list is the one of `srcs.tcl`); PASS = logits of every image equal `logits.txt`,
   every tile end cycle-exact vs `sched.txt` (a missing `sched.txt` is an error); needs at least one image, the bench's exit status 0 and its PASS
@@ -59,7 +59,7 @@ period, md5 of the artifact (`out`) and of its direct inputs (`in`).  Every cons
 the step that wrote the record, so an impl period other than the synth period is accepted).  Editing any covered file
 (this README included) invalidates the records: re-run from `synth`.
 
-Done verdict: `run.sh verdict <synth dir> <impl dir> <sim dir> <power dir>` prints `QB_FPGA_VERDICT PASS io <io>` only if every record of the four dirs passes `check`; the impl and sim dirs hold the synth dir's `synth.dcp` (md5); the impl gate of `impl.log` passes; the SAIF record of the sim dir (the SAIF `power.src` names) is a GLS PASS of that `synth.dcp` with at least 3 images; `power.src` names the `route.dcp` of the impl dir; the power is SAIF mode, confidence High, >= 90 % nets matched; QB_FPGA_IO and period agree across synth, impl and power. Otherwise `QB_FPGA_VERDICT FAIL <reasons>` (exit 1): a power report of an older route fails by construction.
+Done verdict: `run.sh verdict <synth dir> <impl dir> <sim dir> <power dir>` prints `QB_FPGA_VERDICT PASS part <p> period <ns> io <io>` only if every record of the four dirs passes `check`; the impl and sim dirs hold the synth dir's `synth.dcp` (md5); the impl gate of `impl.log` passes; the SAIF record of the sim dir (the SAIF `power.src` names) is a GLS PASS of that `synth.dcp` with at least 3 distinct images; `power.src` names the `route.dcp` of the impl dir; the power is SAIF mode, confidence High, >= 90 % nets matched; QB_FPGA_IO and period agree across synth, impl and power. Otherwise `QB_FPGA_VERDICT FAIL <reasons>` (exit 1): a power report of an older route fails by construction.
 
 Status (of the commit that last changed this section): **xcvu23p-vsva1365-2-e, 10 ns**, one run (synth, impl, sim, power from the same synth.dcp):
 * `impl` PASS: WNS +0.141, WHS +0.003, WPWS 4.300; 0 unrouted / routing errors / DRC errors.

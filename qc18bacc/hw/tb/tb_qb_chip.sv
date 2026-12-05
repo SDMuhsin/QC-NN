@@ -9,7 +9,12 @@
 //     +out=<out dir> <out dir>/logits_img<i><+tag>.txt; needs 1..MAXI images, every one completed (done = images), and a sched.txt
 //     with tile ends of every image;
 //   * every array tile end of every image cycle-exact vs that image's static-order model (sched.txt X);
-//   * no IMG read while the host may write IMG; err never set.
+//   * no IMG read while the host may write IMG; err never set;
+//   * the images are distinct, on the data this bench loaded (img.txt as $fscanf "%h" reads it, logits.txt as %d): after loading
+//     all +n images, $fatal if two images i != j have equal img arrays (128 words of 512 b) OR equal expected logits (classes
+//     0..ncls-1).  Image i >= 1 is written while image i - 1 computes; with equal logits a lost write is invisible (logits and
+//     timing match), so the images must differ in the observable output (this also covers images that differ only in padding
+//     channels).  Always on; the PASS line reports "distinct <N>" (N images, pairwise distinct).
 // Reports per image: go cycle, interval to the next go, image cycles (RTL end, model M), head latency.
 // R6a (+define+QB_HPW=W, qb_chip narrow host port): every wide word is written as macro words (weights 16 x 144 b,
 // params 9 x 144, IMG line 4 x 128, h_lane = index; other selects one write), the next image one 128-b word per
@@ -63,7 +68,7 @@ module tb_qb_chip;
     int go_c [MAXI], end_c [MAXI], end_now [MAXI], M [MAXI], M0 [MAXI];
     int X_pi [MAXI][1024], X_tp [MAXI][1024], X_ct [MAXI][1024], X_ce [MAXI][1024], nX [MAXI];
     int ce_rtl [NP][64][8], cyc_err [MAXI], lg_err [MAXI], img_rd_err, cur, ld_img, ld_line, lo_img, timeout;
-    int free_c [MAXI], pq0_c [MAXI], fcd_c [MAXI], nfcd;
+    int free_c [MAXI], pq0_c [MAXI], fcd_c [MAXI], nfcd, ndist;
 `ifdef QBT_WBSTAT
     // R7d measurement hook (default off): per-cycle S write-request classes of the QB_TOP_WBR write-back (0 HQ, 1 HQD,
     // 2 Z, 3 stream, 4 r, 5 b6.c2; 6 = S-read rotator in use = s_ren one cycle earlier), co-occurrence matrix, shift
@@ -170,6 +175,17 @@ module tb_qb_chip;
             nlg[i] = 0; lg_err[i] = 0; idx_err[i] = 0; cyc_err[i] = 0; lg_last[i] = -1; pq0_c[i] = -1; fcd_c[i] = -1; end_c[i] = -1; go_c[i] = -1; free_c[i] = -1;
             for (int j = 0; j < 100; j++) begin rlg[i][j] = 'x; lg_seen[i][j] = 0; end
         end
+        // ---- distinct images (the loaded data): equal img arrays or equal expected logits are refused
+        for (int i = 0; i < N; i++) for (int j = i + 1; j < N; j++) begin
+            bit same_img, same_lg;                                       // (a declaration initialiser would run once)
+            same_img = 1; same_lg = 1;
+            for (int l = 0; l < 128; l++) if (img[i][l] !== img[j][l]) same_img = 0;
+            for (int c = 0; c < ncls; c++) if (xlg[i][c] != xlg[j][c]) same_lg = 0;
+            if (same_img || same_lg)
+                $fatal(1, "images %0d (%s) and %0d (%s) have equal %s: a lost image reload would go unseen", i, dir[i], j, dir[j],
+                       same_img ? "img.txt words" : "expected logits");
+        end
+        ndist = N;
         tick(); tick(); rst_n = 1; tick();
         repeat (PORT_RST) tick();                                         // qb_chip reset synchroniser
 `ifndef QBT_GLS
@@ -328,11 +344,11 @@ module tb_qb_chip;
             end
 `endif
 `ifndef QBT_GLS
-            $display("QB_CHIP_TB images %0d done %0d err %0d img_read_err %0d timeout %0d extra_logits %0d head_err %0d %s", N, lo_img, err, img_rd_err,
-                     timeout, lg_xtra, dut.h_err, pass_all ? "PASS" : "FAIL");
+            $display("QB_CHIP_TB images %0d done %0d err %0d img_read_err %0d timeout %0d extra_logits %0d head_err %0d distinct %0d %s", N, lo_img, err, img_rd_err,
+                     timeout, lg_xtra, dut.h_err, ndist, pass_all ? "PASS" : "FAIL");
 `else
-            $display("QB_CHIP_TB GLS images %0d done %0d err %0d timeout %0d extra_logits %0d (logits, intervals; no internal taps) %s", N, lo_img, err,
-                     timeout, lg_xtra, pass_all ? "PASS" : "FAIL");
+            $display("QB_CHIP_TB GLS images %0d done %0d err %0d timeout %0d extra_logits %0d distinct %0d (logits, intervals; no internal taps) %s", N, lo_img, err,
+                     timeout, lg_xtra, ndist, pass_all ? "PASS" : "FAIL");
 `endif
         end
         $finish;
