@@ -28,7 +28,9 @@ Flow `qc18bacc/fpga/run.sh` (synth, impl, sim, power, verdict); done = `QB_FPGA_
   argmax run on the host. Latency: start to last logit 7,094 cycles mean (3,842 + 3,252 head; 6,943..7,247 over test[:1000]), ~50 us, after a
   512-write image load; one-time program load 16,387 host writes (16,899 including the first image).
 - **Power.** Whole-device static; I/O, clock generation, a routed clock tree and glitch power (zero-delay SAIF) are
-  excluded. Process max: 15.8 W; process max at Tj 100 C: 31.0 W. One image window.
+  excluded. Process max: 15.8 W; process max at Tj 100 C: 31.0 W. One image window per
+  SAIF; a second point (CIFAR-100 test image 1, window 3,795 cycles, same route.dcp) gives 14.388 W (12.321 dynamic, High,
+  same nets matched): +0.5 % image to image.
 - **Accuracy** is that of the integer golden (63.38 % test), not of the float checkpoint (63.33 % test, selected on val
   63.96 %); the two disagree on 1,776 / 10,000 test images (17.8 %). The chip outputs integer logits; it does not output a class.
 - **Activations.** 1-bit except the stem (int8 image) and block 6 (int8, processed one bit-plane per cycle; all-zero planes
