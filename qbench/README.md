@@ -3,8 +3,8 @@
 Image classification on MNIST, CIFAR-10, CIFAR-100 and ImageNet-1k with ResNet-18, BNext-Tiny and FasterNet-T0.
 Every quantization method plugs in through one interface (`qbench.methods.Method`).  The fairness knobs are shared
 by all methods: data, splits, augmentation, epochs, model, init checkpoint, the first/last-layer policy and
-distillation.  Implemented so far: `fp` (full precision; baseline and KD teacher) and the ternary methods `ttq`, `pttq`,
-`ema_pttq`, `attq`.
+distillation.  Implemented so far: `fp` (full precision; baseline and KD teacher), the ternary methods `ttq`, `pttq`,
+`ema_pttq`, `attq` and the binary methods `cyclebnn`, `esbnn`, `fsg`.
 
 ## Usage
 
@@ -37,7 +37,7 @@ Use `CUDA_VISIBLE_DEVICES` to pick the GPU; one run uses one GPU.
 | `data/` | dataset registry (`mnist`, `cifar10`, `cifar100`, `imagenet`), transforms, holdout split, loaders |
 | `models/` | model registry (`resnet18`, `bnext_tiny`, `fasternet_t0`) and thin wrappers around the sources |
 | `third_party/` | vendored source files, verbatim, with origin / commit / license headers |
-| `methods/` | `Method` interface (`base.py`), layer policy (`layers.py`), registry, `fp.py`, `ternary/` (TTQ family) |
+| `methods/` | `Method` interface (`base.py`), layer policy (`layers.py`), registry, `fp.py`, `ternary/` (TTQ family), `binary/` (CycleBNN, ES-BNN, FSG) |
 | `distill/` | KD loss, frozen teacher loading, `Distiller` (with a feature-term hook) |
 | `engine/` | trainer, evaluation, optimizers / schedules, AMP, seeding, checkpoints, final evaluation |
 | `results/` | run directory layout, provenance (git, environment) |
@@ -188,6 +188,97 @@ Deviations from the sources, each forced by the benchmark:
 Source behaviour kept (faithful reproduction, noted for the paper): EMA-pTTQ's initial quantization uses layer id 0
 for every layer (layer 0's EMA state starts as a blend of all layers' statistics); TTQ with weight normalization trains
 on kernels divided by their max magnitude but evaluates the undivided ones.
+
+### Binary methods (`cyclebnn`, `esbnn`, `fsg`)
+
+| method | source (vendored in `third_party/`) | bits | recipe (`configs/method/<name>.yaml`, method parameters) | init |
+|---|---|---|---|---|
+| `cyclebnn` | fedeloper/CycleBNN @ 24bea3c: `bin_recu.py` (whole file), `cyclic_adjust_precision` of `main.py` | W1A1 | AdamW lr 1e-3, wd 1e-5, cosine to 0, no warm-up; precision 2..6 bits, gradients 8 bits, 8 cycles per run | scratch |
+| `esbnn` | imfinethanks/ESBNN @ 972eecd: `bnext_rep_ops.py` (whole file) | W1A1 | AdamW lr 1e-3, wd 1e-3 / 1e-8 (4-D and `binary_conv` parameters), warm-up 5/512 of the run then cosine to 1e-7, grad-norm clip 5; `rep_beta` 2 | scratch |
+| `fsg` | two-tiger/FSG @ 9559b30: `MetaQuantConv` / `MetaQuantLinear`, `MetaMultiFC` / `MetaMambaHistory`, `meta_fast_slow_gradient_generation`, `update_parameters`, `Adam`, `Function_STE` | W1A32 | the source Adam (`get_refine_gradient` + `update_parameters`) lr 1e-3, x0.1 at 0.3 / 0.6 / 0.9 of the run; meta Adam 1e-2 (fast) / 1e-3 (slow); `-meta MetaFastAndSlow -hidden 100`, history 5, Mamba d_state 16, d_conv 8, expand 100 | FP (`model.init`) |
+
+Each method's module docstring (`methods/binary/*.py`) describes the forward / backward / update in detail.
+`stats()` logs: CycleBNN the precision in effect (current, and min / mean / max over the epoch), the fraction of +1
+weights per layer and the mean `alpha`; ES-BNN the temperature and, per layer, the fraction of +1 entries and of exactly
+binary entries of the kernel the forward pass uses; FSG the fraction of +1 weights per layer and the epoch means of the
+fast / slow meta-gradients and of the natural gradient, plus the meta-network parameter norms.
+
+**Model mapping.**  Each method is applied to the shared target layers (first conv and classifier full precision).
+* **ResNet-18 activations.**  `sign` of a ReLU output is never -1 (`torch.sign(0) = 0`), so for the two W1A1 methods
+  ResNet-18's ReLUs become the source's activation: `nn.Hardtanh` (CycleBNN's ResNets) for `cyclebnn`, per-channel
+  `nn.PReLU` (BNext's activation; `channels * rep_beta` wide) for `esbnn`.  torchvision applies one activation module
+  twice per BasicBlock, so its two positions share the PReLU parameters.  BNext-Tiny (Hardtanh(-1.5, 1.5) in the real
+  form) and FasterNet-T0 (GELU) keep theirs.  FSG binarizes weights only and keeps every activation.
+* **ES-BNN network** (`methods/binary/es_mapping.py`).  `bnext_tiny`: the source's own `BNext(size="tiny",
+  rep_beta=2)` (identical parameter names / shapes, checked), with the benchmark stem stride / input channels.
+  ResNet-18 and FasterNet-T0: the ES rules of the source applied to the model: every target conv `C_in -> C_out`
+  becomes `LearnableBias(C_in*b) -> HardSign -> HardBinaryConv(C_in*b, C_out/b) -> repeat(b^2)` (the source block
+  sequence, same number of binary weights), every BatchNorm (and ResNet's PReLU) is `b` times wider, the stem output is
+  repeated `b` times and the classifier reads the first `C` channels; FasterNet's partial-conv channel split is
+  widened too.  The 2x2 / stride-2 patch-merging conv keeps padding 0 (`HardBinaryConv` computes `kernel // 2`).
+* **CycleBNN / FSG** replace the target convs in place (same shapes); FSG's slow network gets one layer embedding per
+  target layer, in module order (the source orders its embeddings conv1, fc, then the blocks).
+
+**Deviations from the sources** (besides the shared data, batch size, epochs, AMP and layer policy):
+* **Run-length proportions.**  Schedules defined in epochs or iterations follow the same fractions of `train.epochs`:
+  CycleBNN's 8 precision cycles per run, ES-BNN's 5-of-512 warm-up, FSG's x0.1 at epochs 30 / 60 / 90 of 100.  The
+  per-epoch schedules of ES-BNN (timm `CosineLRScheduler`, warm-up from 1e-5) and FSG become per-step schedules here
+  (warm-up from 0; FSG's milestones at `ceil(fraction * epochs)`); CycleBNN steps its cosine before the optimizer step
+  (step `i` uses position `i + 1`), here step `i` uses position `i`.
+* **Backbones.**  The sources' own ResNets (CycleBNN: option-A shortcuts, BatchNorm1d before the classifier; FSG:
+  ResNet-20/56; ES-BNN: BNext) are not used; the shared models are, mapped as above.
+* **Initialisation.**  CycleBNN and ES-BNN train from scratch as their sources; ES-BNN rejects `model.init` (every body
+  tensor changes shape).  The new layers use the source initialisation, the rest the shared model's.
+* **Distillation.**  ES-BNN's README run distils from EfficientNet teachers with a hard-knowledge curriculum; here the
+  shared KD toggle (FP teacher of the same architecture) applies to every method.  CycleBNN and FSG use plain cross
+  entropy.
+* **Not supported (unused by the README commands).**  CycleBNN `--clamping_tau yes`, `--warmup`; FSG's other
+  meta-networks, quantizers (`BWN`) and LoRA; ES-BNN's `bnext_quant_rep_ops.py` (the multi-bit `QuantizeConv` variant,
+  not used by its training script); fp16 AMP for FSG (the loss scale would reach the meta-networks; bf16 / off only).
+* **FSG memory.**  `checkpoint_meta` (default on) recomputes each layer's meta-network outputs in the backward pass
+  (identical values, tested).  `meta_amp` (default off) runs the meta-networks under the run's autocast.
+
+**Source bugs** (source behaviour kept by default, opt-in fix where it changes the stated method):
+* **ES-BNN temperature curriculum is a no-op.**  `train_assistant_group_amp_rep_ops.py`'s `adjust_temperature`
+  checks `isinstance` against `bnext.py`'s `HardSign` / `HardBinaryConv` while the model comes from
+  `bnext_rep_ops.py` (tested against the source).  The temperature stays 1, so every binary conv convolves with
+  `w.clamp(-1, 1)`: real-valued weights for the whole run (the reported ES-BNext-T would be W32A1, unless trained with
+  another script).  **Corrected by default:** `method.params.fix_temperature_curriculum=true` (false = the source) applies x0.9 per source epoch, scaled to the run
+  (`0.9 ** (epoch * 512 / epochs)`), which reaches sign kernels below 1e-7.
+* **CycleBNN weight clamping is inverted.**  `BinarizeConv2d` clamps the weights at `-EW log(2 - 2 tau)` only when
+  `tau == 1`, where that bound is infinite; with `--clamping_tau yes` (`tau < 1`) it skips the clamp.  The ReCU clamp
+  therefore never acts.  The README commands use `--clamping_tau no`, so the paper recipe is unaffected; not
+  supported here.
+* **CycleBNN train / eval activation path differs.**  Training normalises the activations per sample before the
+  `num_bits` quantization (with batch ranges), evaluation quantizes the raw activations with the running ranges of the
+  normalised ones.  Kept (source).  Evaluation uses the precision of the last training step: 2 bits when the run length
+  is not a multiple of the 8 cycles (the source's CIFAR-10 command ends at 2 bits too).
+* **FSG's ImageNet slow network** (`MambaForImageNet`, 200 weights per token) cannot run with the released gradient
+  generation (its reshaping is commented out); the CIFAR one (`MetaMambaHistory`, one weight per token) is used for
+  every dataset.
+
+**FSG cost.**  The slow network is a Mamba over the flattened gradient history of each layer (`length * numel`
+tokens, d_inner 100; `mamba_ssm` without the `causal_conv1d` fast path, which does not support the source's
+`d_conv` 8): about 4.4 GB of fp32 activations per million tokens and step.  With per-layer checkpointing the peak is
+set by the largest layer: ResNet-18 (2.36 M weights) needs `length` <= 2 on a 46 GB A40 (`length` 5 runs out of
+memory), BNext-Tiny (9.4 M) only fits with `length` 1 and `meta_amp`; FasterNet-T0 (0.41 M) fits the source's 5.
+
+**Installing `mamba_ssm`** (FSG only; the rest of the package does not need it): the source pins mamba-ssm
+1.2.0.post1, whose PyPI archive has no CUDA sources.  Build it from the tag:
+`git clone --branch v1.2.0.post1 https://github.com/state-spaces/mamba && cd mamba &&
+MAMBA_FORCE_BUILD=TRUE pip install --no-build-isolation --no-deps .` (about 10 minutes; restricting `setup.py`'s
+`-gencode` list to the local GPU, e.g. `compute_86`, shortens it).  `causal_conv1d` is not needed.
+
+The equivalence tests (`tests/test_{cyclebnn,esbnn,fsg}_equivalence.py`) import the original modules from `./temp`:
+* CycleBNN: 4 steps through 2, 3, 4 and 5 bits; exact equality of the precision, logits, the binary activations and
+  weights entering each conv, all gradients (same seed for the stochastic gradient rounding) and the parameters /
+  buffers after AdamW.
+* ES-BNN: 3 steps of BNext-Tiny (CPU and CUDA) with the source's AdamW groups and clipping; exact equality of logits,
+  all 31 binary activations, gradients, parameters, buffers.  The generic ES layer equals the source block sequence.
+* FSG: 6 steps of the source training-loop body vs the method (with and without checkpointing); exact equality of the
+  meta-gradients, binary / pre-quantized weights, natural gradients and parameters for the first two steps.  The
+  source's own slow-network gradients differ between two identical runs (the selective-scan backward accumulates with
+  atomics; checked), so its gradients and every later step are compared with rtol 1e-5.
 
 **Adding a method `foo`:**
 1. Clone its source to `./temp`.

@@ -1,0 +1,8 @@
+# ES-BNN, recipe of the ESBNN repository (src/script/BNext-Tiny/..._rep_ops.sh -> train_assistant_group_amp_rep_ops.py):
+# AdamW, lr 1e-3 (weight decay per group: 1e-3, and 1e-8 for 4-D / binary_conv parameters, see ``ESBNNParams``),
+# cosine to lr_min 1e-7 after a linear warm-up of 5 of 512 epochs (``warmup_fraction``; the warm-up length is set from
+# train.epochs), gradient norm clipped at 5, cross entropy.  rep_beta = 2.
+common:
+  optim: {name: adamw, lr: 1.0e-3, weight_decay: 0.0, betas: [0.9, 0.999]}  # weight decay: per group (ESBNNParams)
+  sched: {name: cosine, min_lr: 1.0e-7}
+  train: {grad_clip: 5.0}

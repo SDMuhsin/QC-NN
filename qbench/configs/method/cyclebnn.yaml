@@ -1,0 +1,7 @@
+# CycleBNN, recipe of the CycleBNN repository README (CIFAR-10 and ImageNet ResNet-18 commands are identical apart from
+# --iters): AdamW, lr 1e-3, weight decay 1e-5 (argparse default; not set by the commands), cosine LR to 0 over the run
+# (--num_cyclic_annealing 1, --warmup 0), cross entropy.  The precision schedule (--cyclic_num_bits_schedule 2 6
+# --cyclic_num_grad_bits_schedule 8 8 --num_cyclic_period 8) is the default of ``CycleBNNParams``.
+common:
+  optim: {name: adamw, lr: 1.0e-3, weight_decay: 1.0e-5, betas: [0.9, 0.999]}
+  sched: {name: cosine, warmup_epochs: 0.0, min_lr: 0.0}

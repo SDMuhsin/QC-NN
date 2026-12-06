@@ -45,6 +45,7 @@ class Trainer:
         self.method: Method = build_method(cfg, get_model_spec(cfg.model.name)).to(device)
         self.stages = self.method.stages()
         self.model: nn.Module = build_model(cfg.model.name, self.data.spec)
+        self.targets = self.method.target_layers(self.model)  # before ``prepare`` may wrap or rebuild them
         if cfg.model.init:
             self.method.load_init(self.model, load_checkpoint(cfg.model.init)["model"])
         teacher = load_teacher(cfg, self.data.spec, device) if cfg.distill.enabled else None
@@ -99,7 +100,7 @@ class Trainer:
     def _model_info(self) -> dict[str, Any]:
         return {"model": {"name": self.cfg.model.name, "small_input": self.data.spec.small_input,
                           "params": sum(p.numel() for p in self.model.parameters()),
-                          "target_layers": self.method.target_layers(self.model)}}
+                          "target_layers": self.targets}}
 
     # ------------------------------------------------------------------------------------------- epoch
     def _epoch(self, run: RunDir, epoch: int) -> None:
