@@ -3,7 +3,8 @@
 Image classification on MNIST, CIFAR-10, CIFAR-100 and ImageNet-1k with ResNet-18, BNext-Tiny and FasterNet-T0.
 Every quantization method plugs in through one interface (`qbench.methods.Method`).  The fairness knobs are shared
 by all methods: data, splits, augmentation, epochs, model, init checkpoint, the first/last-layer policy and
-distillation.  Implemented so far: `fp` (full precision; baseline and KD teacher).
+distillation.  Implemented so far: `fp` (full precision; baseline and KD teacher) and the ternary methods `ttq`, `pttq`,
+`ema_pttq`, `attq`.
 
 ## Usage
 
@@ -36,7 +37,7 @@ Use `CUDA_VISIBLE_DEVICES` to pick the GPU; one run uses one GPU.
 | `data/` | dataset registry (`mnist`, `cifar10`, `cifar100`, `imagenet`), transforms, holdout split, loaders |
 | `models/` | model registry (`resnet18`, `bnext_tiny`, `fasternet_t0`) and thin wrappers around the sources |
 | `third_party/` | vendored source files, verbatim, with origin / commit / license headers |
-| `methods/` | `Method` interface (`base.py`), layer policy (`layers.py`), registry, `fp.py` |
+| `methods/` | `Method` interface (`base.py`), layer policy (`layers.py`), registry, `fp.py`, `ternary/` (TTQ family) |
 | `distill/` | KD loss, frozen teacher loading, `Distiller` (with a feature-term hook) |
 | `engine/` | trainer, evaluation, optimizers / schedules, AMP, seeding, checkpoints, final evaluation |
 | `results/` | run directory layout, provenance (git, environment) |
@@ -132,6 +133,62 @@ The method's recipe (optimizer, LR, schedule, epochs) goes in `configs/method/<n
 * SGD with momentum 0.9, LR 0.1 and a cosine schedule.  Weight decay is 5e-4 (1e-4 on ImageNet).
 * Real-valued BNext diverges under SGD at LR 0.1 (NaN within 15 steps, also in fp32).  It therefore uses the BNext
   source optimizer instead: AdamW, LR 1e-3, weight decay 0.
+
+### Ternary methods (`ttq`, `pttq`, `ema_pttq`, `attq`)
+
+Sources: TTQ, pTTQ and EMA-pTTQ from the EMA-pTTQ repository (`third_party/ema_pttq`, commit 1603187); aTTQ from the
+aTTQ repository (`third_party/attq`, commit 36e3f4f).  Vendored verbatim: the quantizer / gradient / initial-scale
+methods of each source `Experiment` class (`rules.py`: `TTQRules`, `PTTQRules`, `EmaPTTQRules`, `ATTQRules`) and the
+pruning functions (`model_compression.py`).  `methods/ternary/` holds the glue: `TernaryLayer` (the conv / linear with
+its full-precision latent weights, the learned scales and, for pTTQ / EMA-pTTQ, the learned threshold factors) and
+`TernaryMethod` (parameter groups, the per-step hooks, statistics).  The quantized kernel is the layer's own weight, as
+in the sources; `after_backward` turns its gradient into the gradients of the latent weights, scales and thresholds,
+`on_step_end` recomputes the kernel from the updated latent weights.  `stats()` logs per-layer and overall sparsity,
+scale and threshold summaries and a ternary check (at most 3 distinct values per kernel) every epoch.
+
+| method | recipe (`configs/method/<name>.yaml`) | source |
+|---|---|---|
+| `ttq` | Adamax lr 1e-4, `t` 0.05, quantized weights divided by their max magnitude before every forward | `parameters_files/*/*_TTQ.json` |
+| `pttq` | Adamax lr 5e-6 (weights, scales, thresholds), alpha 1e4, init_x = init_y = 1, k 1 | `*_pTTQ.json` (ResNet entries) |
+| `ema_pttq` | as `pttq`, k 1, beta 0.9 | `*_experimental.json`, `--k_override 1 --beta 0.9` |
+| `attq` | Adamax lr 1e-3, t_min -1, t_max 0.5 | `parameters_files/MNIST/mnist_aTTQ.json` |
+
+All four: no weight decay, constant LR (the sources' `ReduceLROnPlateau` is stepped only when a separate validation set
+is configured, which no recipe does), scales initialised to (1, 1), initialised from the FP checkpoint (`model.init`).
+The equivalence tests (`tests/test_ternary_equivalence.py`) run the source `createOptimizer` / `optimize_step` and ours
+for 4 steps on a tiny network and require exact equality (CPU and CUDA) of logits, loss, kernels, latent weights,
+scales, thresholds, their gradients, EMA states and the remaining parameters.
+
+Deviations from the sources, each forced by the benchmark:
+
+* **Layers.** The sources quantize every `conv`-named weight (first conv included, `fc` not); here the shared policy
+  applies (first conv and classifier full precision, every other conv / linear quantized).
+* **Batch size, data, augmentation, epochs, AMP.** Shared by all methods (`data.batch_size`, the dataset transforms,
+  `train.epochs`, bf16 autocast); the sources use batch 32, no augmentation, 50 / 200 epochs, fp32.  The quantizers
+  and the gradient conversion run in fp32 outside autocast.
+* **Constant LR.** See above; equal to the sources' behaviour.
+* **One optimizer.** The sources use four Adamax optimizers (main parameters, latent weights, scales, thresholds); one
+  Adamax with four parameter groups is identical because Adamax updates every tensor independently.  The quantized
+  kernels stay in the main group with zero gradient, as in the sources, so that the GradScaler unscales them.
+* **Not supported (unused by every recipe).** `optimize_alpha` (alpha is fixed), `optimizer_pruning_params` other than
+  Adamax, `quantize_fc`, the unused `experimental_*` pruning functions, grid / random search.
+* **pTTQ on ImageNet.** The ConvNeXt entries use lr 1e-4 and `smart_initial_scales` because ConvNeXt has no BatchNorm;
+  the BatchNorm models here use the ResNet recipe for every dataset (`method.params.smart_initial_scales` and the
+  learning rates are available as parameters).
+* **aTTQ recipe.** Only MNIST and ESR (signal) parameter files exist; the MNIST (image) one is used for all datasets.
+  TTQ's weight normalization of all parameters in the aTTQ repository (`do_normalization_weights`, off in its aTTQ
+  files) is not supported.
+
+* **`method.params.fix_scale_sign` (opt-in, default false = source).** In TTQ, pTTQ and EMA-pTTQ the quantizer uses
+  `-w_n` but `get_grads` returns `+sum(b * grad)` for `w_n` (the TropComplique sign bug), so `w_n` moves the wrong way.
+  aTTQ's quantizer is `w_p*a + w_n*b`, so negatives map to `+w_n` (its docstring and paper say `-w_n`).  With the flag
+  on, the `w_n` gradient is negated (all four) and aTTQ's quantizer becomes `w_p*a - w_n*b`; nothing else changes.
+  A test checks the hand-written scale gradients against autograd of the quantizer with the flag on.
+
+Source behaviour kept by default (faithful reproduction, noted for the paper): aTTQ's quantizer has no minus sign for
+`w_n` and `w_n` starts at +1, so negative weights initially map to +1 (and `w_n`'s gradient sign above); EMA-pTTQ's initial quantization uses layer id 0
+for every layer (layer 0's EMA state starts as a blend of all layers' statistics); TTQ with weight normalization trains
+on kernels divided by their max magnitude but evaluates the undivided ones.
 
 **Adding a method `foo`:**
 1. Clone its source to `./temp`.

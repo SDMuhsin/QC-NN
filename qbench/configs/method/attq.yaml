@@ -1,0 +1,5 @@
+# aTTQ, recipe of the aTTQ repository (parameters_files/MNIST/mnist_aTTQ.json): Adamax, lr 1e-3 for all groups, no
+# weight decay, no LR schedule.  t_min = -1, t_max = 0.5 are the defaults of ``ATTQParams``.
+common:
+  optim: {name: adamax, lr: 1.0e-3, weight_decay: 0.0}
+  sched: {name: constant}

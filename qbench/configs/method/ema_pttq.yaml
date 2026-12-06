@@ -1,0 +1,7 @@
+# EMA-pTTQ, recipe of the EMA-pTTQ repository (parameters_files/CIFAR10/cifar10_experimental.json, CIFAR100, MNIST,
+# TinyImageNet/tinyimagenet_resnet50_experimental_prod.json; paper defaults k = 1 and beta = 0.9): Adamax, lr 5e-6 for
+# the weights, scales and thresholds, no weight decay, no LR schedule.  Method parameters (alpha 1e4,
+# init_x = init_y = 1, k = 1, beta = 0.9) are the defaults of ``EmaPTTQParams``.
+common:
+  optim: {name: adamax, lr: 5.0e-6, weight_decay: 0.0}
+  sched: {name: constant}

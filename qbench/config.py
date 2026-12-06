@@ -61,7 +61,7 @@ class MethodConfig:
 
 @dataclass
 class OptimConfig:
-    """Optimizer (``sgd`` | ``adam`` | ``adamw``)."""
+    """Optimizer (``sgd`` | ``adam`` | ``adamw`` | ``adamax``)."""
 
     name: str = "sgd"
     lr: float = 0.1

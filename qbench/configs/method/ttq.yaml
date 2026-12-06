@@ -1,0 +1,6 @@
+# TTQ, recipe of the EMA-pTTQ repository (parameters_files/CIFAR10/cifar10_TTQ.json, MNIST/mnist_TTQ.json; identical
+# optimizer settings in every *_TTQ.json): Adamax, lr 1e-4 for all groups, no weight decay, no LR schedule.
+# Method parameters t = 0.05 and normalize_weights = true are the defaults of ``TTQParams``.
+common:
+  optim: {name: adamax, lr: 1.0e-4, weight_decay: 0.0}
+  sched: {name: constant}

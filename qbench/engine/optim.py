@@ -8,15 +8,16 @@ import torch
 
 from ..config import OptimConfig, SchedConfig
 
+_ADAPTIVE = {"adam": torch.optim.Adam, "adamw": torch.optim.AdamW, "adamax": torch.optim.Adamax}
+
 
 def build_optimizer(param_groups: list[dict[str, Any]], cfg: OptimConfig) -> torch.optim.Optimizer:
-    """``sgd`` | ``adam`` | ``adamw`` with the configured defaults (groups may override lr / weight_decay)."""
+    """``sgd`` | ``adam`` | ``adamw`` | ``adamax`` with the configured defaults (groups may override lr / weight_decay)."""
     if cfg.name == "sgd":
         return torch.optim.SGD(param_groups, lr=cfg.lr, momentum=cfg.momentum, nesterov=cfg.nesterov,
                                weight_decay=cfg.weight_decay)
-    if cfg.name in ("adam", "adamw"):
-        cls = torch.optim.Adam if cfg.name == "adam" else torch.optim.AdamW
-        return cls(param_groups, lr=cfg.lr, betas=tuple(cfg.betas), weight_decay=cfg.weight_decay)
+    if cfg.name in _ADAPTIVE:
+        return _ADAPTIVE[cfg.name](param_groups, lr=cfg.lr, betas=tuple(cfg.betas), weight_decay=cfg.weight_decay)
     raise KeyError(f"unknown optimizer {cfg.name!r}")
 
 
