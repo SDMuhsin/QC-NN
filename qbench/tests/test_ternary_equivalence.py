@@ -149,7 +149,8 @@ def deterministic_cudnn(monkeypatch: pytest.MonkeyPatch) -> None:
 ])
 def test_matches_source(name: str, overrides: dict[str, Any], device: str) -> None:
     lr = 1e-2
-    cfg = config_mod.resolve(overrides=[f"method.name={name}", "data.name=cifar10", f"optim.lr={lr}"]
+    cfg = config_mod.resolve(overrides=[f"method.name={name}", "data.name=cifar10", f"optim.lr={lr}",
+                                        "method.params.fix_scale_sign=false"]
                              + [f"method.params.{k}={v}" for k, v in overrides.items()])
     method = METHODS[name](cfg, SPEC)
     params = {**vars(method.params)}

@@ -17,12 +17,13 @@ from .layer import TernaryLayer, ternary_layers
 class TernaryParams:
     """Parameters every ternary method has.  ``lr_scales`` / ``lr_thresholds`` 0 means ``optim.lr`` (the source).
 
-    ``fix_scale_sign`` (opt-in, default = source behaviour): the sources return ``+sum(b * grad)`` as the gradient of
+    ``fix_scale_sign`` (default true = the papers' method): the sources return ``+sum(b * grad)`` as the gradient of
     ``w_n`` although their quantizer uses ``-w_n`` (aTTQ: ``+w_n``, so negatives start at +1); true sign: negated.
+    ``false`` reproduces the source code exactly (used by the source-equivalence tests).
     """
 
     lr_scales: float = 0.0
-    fix_scale_sign: bool = False
+    fix_scale_sign: bool = True
 
 
 class TernaryMethod(Method):

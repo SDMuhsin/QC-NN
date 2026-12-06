@@ -179,14 +179,13 @@ Deviations from the sources, each forced by the benchmark:
   TTQ's weight normalization of all parameters in the aTTQ repository (`do_normalization_weights`, off in its aTTQ
   files) is not supported.
 
-* **`method.params.fix_scale_sign` (opt-in, default false = source).** In TTQ, pTTQ and EMA-pTTQ the quantizer uses
+* **`method.params.fix_scale_sign` (default true = the papers' method; false = the source code exactly).** In TTQ, pTTQ and EMA-pTTQ the quantizer uses
   `-w_n` but `get_grads` returns `+sum(b * grad)` for `w_n` (the TropComplique sign bug), so `w_n` moves the wrong way.
   aTTQ's quantizer is `w_p*a + w_n*b`, so negatives map to `+w_n` (its docstring and paper say `-w_n`).  With the flag
   on, the `w_n` gradient is negated (all four) and aTTQ's quantizer becomes `w_p*a - w_n*b`; nothing else changes.
   A test checks the hand-written scale gradients against autograd of the quantizer with the flag on.
 
-Source behaviour kept by default (faithful reproduction, noted for the paper): aTTQ's quantizer has no minus sign for
-`w_n` and `w_n` starts at +1, so negative weights initially map to +1 (and `w_n`'s gradient sign above); EMA-pTTQ's initial quantization uses layer id 0
+Source behaviour kept (faithful reproduction, noted for the paper): EMA-pTTQ's initial quantization uses layer id 0
 for every layer (layer 0's EMA state starts as a blend of all layers' statistics); TTQ with weight normalization trains
 on kernels divided by their max magnitude but evaluates the undivided ones.
 

@@ -5,10 +5,10 @@ LR schedule, thresholds ``delta_min = mean + t_min * std``, ``delta_max = mean +
 full-precision weights (``t_min`` = -1, ``t_max`` = 0.5), scales initialised to (1, 1), no weight normalization.
 The ESR parameter files use other ``t_min`` / ``t_max`` for other signals; the image one (MNIST) is used here.
 
-Source quirk kept as is: the quantizer returns ``w_p * [W > delta_max] + w_n * [W < delta_min]`` (no minus sign)
-and ``w_n`` starts at +1, so at initialisation negative weights map to +1 as well; the sign of ``w_n`` can only
-change through training.  ``fix_scale_sign=true`` (opt-in) gives ``w_p*a - w_n*b`` and the gradient
-``-sum(b * grad)`` for ``w_n``.
+Source bug, corrected by default (``fix_scale_sign=true``, the paper's ``{0, w_p, -w_n}``): the source quantizer
+returns ``w_p * [W > delta_max] + w_n * [W < delta_min]`` (no minus sign) with ``w_n`` starting at +1, so negative
+weights map to +1.  The fix gives ``w_p*a - w_n*b`` and the gradient ``-sum(b * grad)`` for ``w_n``;
+``fix_scale_sign=false`` reproduces the source exactly.
 """
 from __future__ import annotations
 
