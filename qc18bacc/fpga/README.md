@@ -18,7 +18,8 @@ copies or forks it; FPGA-specific files (memory mapping, constraints, build scri
 ## Netlist equivalence (image to logits)
 
 The routed netlist (what `opt_design`, `place_design`, `phys_opt_design` and `route_design` made of the synthesis) is checked against the RTL with the shared bit-exact bench `../hw/tb/tb_qb_chip.sv` (vectors of
-`../hw/tb/export_top3.py --lat-d D`: `prog` dir + per-image `img.txt`, `logits.txt`, `sched.txt`); nothing of `hw/tb` is copied.
+`../hw/tb/export_top3.py RUN/best.pt OUT --cache DIR --images I0 I1 I2 --fc 128 --prm-col --lat-d D`; `--fc 128 --prm-col` match this flow's
+defines QB_HEAD_FW=128 / QB_PRM_COL=1: `prog` dir + per-image `img.txt`, `logits.txt`, `sched.txt`); nothing of `hw/tb` is copied.
 The vectors hold the write-back latency they were built for (`prog/lat.txt`, `sched.txt` `D` line); the bench refuses (`$fatal`) a value other than the DUT's `qb_top` `D` (its only producer) and names the DUT's value to re-export with (`rtlsim`; the netlist `sim` has no `D` and checks `lat.txt` against every `sched.txt`).
 
 ```
@@ -68,6 +69,7 @@ Status (of the commit that last changed this section): **xcvu23p-vsva1365-2-e, 7
   The margin is within the run-to-run band: the 8 ns route of the same synth.dcp hit Route 35-447 (congestion) and WNS -0.600.
 * `sim` (GLS of the routed netlist) PASS on 3 / 3 images, distinct 3.
 * `power`, SAIF: **14.315 W** (dynamic 12.251, static 2.064), confidence High, nets matched 1181368 / 1182561.
+Paper claims, caveats and evidence: `../results/fpga_7ns.md`.
 Earlier: 8 ns (125 MHz) verdict PASS on edeb85c (WNS +0.169, SAIF 12.823 W).
 
 Tests of the shell logic (fake vivado / vcs / verilator; seeded faults must be refused, known-good cases accepted): `test_run.sh [<qc18bacc root>]`;
