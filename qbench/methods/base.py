@@ -8,7 +8,7 @@ Lifecycle, as driven by ``qbench.engine.trainer.Trainer``::
         model = method.prepare(model, s)                 # structural: swap layers for stage s
         method.on_stage_start(ctx)                       # data/weight-dependent set-up (not replayed on resume)
         optimizer = method.build_optimizer(model, stage.optim)    # from method.param_groups(...)
-        scheduler = build_scheduler(optimizer, stage.sched, ...)
+        scheduler = method.build_scheduler(optimizer, stage, steps_per_epoch)
         for each epoch:  on_epoch_start(ctx)
             for each step:  on_step_start(ctx); forward; loss = task loss (CE or KD) + sum(method.loss_terms(ctx, out))
                             backward; after_backward(ctx); [grad clip]; optimizer.step(); scheduler.step()
@@ -28,19 +28,25 @@ import torch
 from torch import nn
 
 from ..config import Config, OptimConfig, SchedConfig, from_dict
-from ..engine.optim import build_optimizer
+from ..data import BatchToDevice, TrainData
+from ..engine.optim import build_optimizer, build_scheduler
 from ..models.registry import ModelSpec
 from .layers import target_layers
 
 
 @dataclass
 class Stage:
-    """One training stage: its own epochs, optimizer and LR schedule (a fresh optimizer starts every stage)."""
+    """One training stage: its own epochs, optimizer and LR schedule (a fresh optimizer starts every stage).
+
+    ``select_best`` false: the stage trains an intermediate network (e.g. QC's FP-activation stage), whose epochs are
+    never chosen as the run's best checkpoint.
+    """
 
     name: str
     epochs: int
     optim: OptimConfig
     sched: SchedConfig
+    select_best: bool = True
 
 
 @dataclass
@@ -67,6 +73,8 @@ class TrainContext:
     steps_per_epoch: int = 0
     optimizer: torch.optim.Optimizer | None = None
     scheduler: torch.optim.lr_scheduler.LRScheduler | None = None
+    data: TrainData | None = None  # the run's train / validation data (e.g. for BatchNorm recalibration)
+    to_device: BatchToDevice | None = None  # moves and normalises a loader batch on the run's device
 
 
 @dataclass
@@ -118,6 +126,11 @@ class Method:
     def build_optimizer(self, model: nn.Module, optim: OptimConfig) -> torch.optim.Optimizer:
         """The optimizer of one stage; default the configured optimizer over :meth:`param_groups`."""
         return build_optimizer(self.param_groups(model, optim), optim)
+
+    def build_scheduler(self, optimizer: torch.optim.Optimizer, stage: Stage,
+                        steps_per_epoch: int) -> torch.optim.lr_scheduler.LRScheduler:
+        """The per-step LR schedule of one stage; default ``stage.sched`` applied to every group alike."""
+        return build_scheduler(optimizer, stage.sched, steps_per_epoch, stage.epochs)
 
     def loss_terms(self, ctx: TrainContext, out: StepOutput) -> dict[str, torch.Tensor]:
         """Extra loss terms added to the task loss (e.g. regularisers); default none."""

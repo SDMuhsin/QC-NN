@@ -1,0 +1,18 @@
+# QC (ours), the final recipe of this repository (qc18b/final.sh s8kd, then qc18b/final_bin.sh bin; options of
+# qc18/train.py and qc18b/train_bin.py).  Main optimiser (BatchNorm, BinAct thresholds, full-precision layers):
+# nesterov SGD lr 0.1, momentum 0.9, weight decay 5e-4 on full-precision conv / linear weights only (--lr, --wd);
+# linear warmup over min(2, epochs / 10) epochs then cosine (--warmup).  QC latents theta: AdamW lr 1e-2 (--qlr),
+# weight decay 0.1 (--qwd), cosine.  Distillation on: alpha 0.5, T 4 (--kd 0.5 --kd-t 4) from the FP run of the same
+# model.  Method parameters (QCParams defaults): b 8, signed, STE; binary stage: BinAct clip STE, K 0.6, learnable
+# thresholds, pre-activation wiring, every QC-conv input binary (the "bin" recipe); BatchNorm recalibration on 10k
+# unaugmented training images before every validation (--recal 10000).
+common:
+  optim: {name: sgd, lr: 0.1, momentum: 0.9, nesterov: true, weight_decay: 5.0e-4}
+  sched: {name: cosine, warmup_epochs: 2.0, min_lr: 0.0}
+  distill: {enabled: true, alpha: 0.5, temperature: 4.0}
+models:
+  # BNext-Tiny's real-valued parameters (SE, PReLU, ELM scale) diverge under SGD lr 0.1 with QC weights too (measured
+  # on MNIST: gradients x8 within 20 steps, parameters 1.6e17 and NaN at step 25 of the warmup, lr 0.06), as in the
+  # FP recipe (fp.yaml): the main optimiser is the BNext source's AdamW lr 1e-3, weight decay 0; theta keeps AdamW 1e-2.
+  bnext_tiny:
+    optim: {name: adamw, lr: 1.0e-3, weight_decay: 0.0}

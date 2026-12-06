@@ -22,7 +22,8 @@ from __future__ import annotations
 
 from torch import nn
 
-from ..third_party.bnext.bnext import BNext, HardBinaryConv, HardSign
+from ..third_party.bnext.bnext import (BasicBlock, BasicBlock_No_ELM_Attention, BasicBlock_No_Extra_Design,
+                                      BasicBlock_No_Infor_Recoupling, BNext, HardBinaryConv, HardSign)
 from .registry import ModelSpec, register
 from .stem import replace_conv
 
@@ -51,9 +52,13 @@ def bnext_tiny(num_classes: int, in_chans: int, small_input: bool) -> nn.Module:
     return model
 
 
+_BLOCKS = (BasicBlock, BasicBlock_No_ELM_Attention, BasicBlock_No_Infor_Recoupling, BasicBlock_No_Extra_Design)
+
+
 def _is_binary_conv_position(name: str, module: nn.Module) -> bool:
     return name.endswith("binary_conv")
 
 
 register(ModelSpec("bnext_tiny", bnext_tiny, first_layer=STEM, last_layer="fc",
-                   is_body_layer=_is_binary_conv_position))
+                   is_body_layer=_is_binary_conv_position,
+                   is_block=lambda name, module: isinstance(module, _BLOCKS)))

@@ -84,13 +84,15 @@ class SchedConfig:
 
 @dataclass
 class DistillConfig:
-    """Logit knowledge distillation: loss = (1 - alpha) CE + alpha T^2 KL(teacher || student)."""
+    """Knowledge distillation: loss = (1 - alpha) CE + alpha T^2 KL(teacher || student) [+ block-level terms]."""
 
     enabled: bool = False
     teacher: str = ""  # FP checkpoint; empty -> <out_root>/<data>/<model>/<teacher_run>/checkpoints/best.pt
     teacher_run: str = "fp_s0"
     alpha: float = 0.5
     temperature: float = 4.0
+    feature_weight: float = 0.0  # block-output feature matching (qbench.distill.features; 0 = off)
+    attention_weight: float = 0.0  # block attention-map matching (qbench.distill.features; 0 = off)
 
 
 @dataclass

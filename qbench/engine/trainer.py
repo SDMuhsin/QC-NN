@@ -16,7 +16,7 @@ from torch import nn
 
 from ..config import Config
 from ..data import BatchToDevice, TrainData, build_train_data
-from ..distill import Distiller, load_teacher, teacher_path
+from ..distill import Distiller, build_feature_terms, load_teacher, teacher_path
 from ..methods import Method, StepOutput, TrainContext, build_method
 from ..models import build_model, get_model_spec
 from ..results.rundir import RunDir
@@ -24,7 +24,6 @@ from .amp import autocast, grad_scaler
 from .checkpoint import load_checkpoint, save_checkpoint
 from .evaluate import evaluate
 from .metrics import RunningSums, topk_correct
-from .optim import build_scheduler
 from .seed import rng_state, seed_everything, set_rng_state
 
 
@@ -51,9 +50,11 @@ class Trainer:
         teacher = load_teacher(cfg, self.data.spec, device) if cfg.distill.enabled else None
         if teacher is not None:
             teacher.to(memory_format=memory_format(cfg))
-        self.distiller = Distiller(cfg.distill, teacher)
+        self.distiller = Distiller(cfg.distill, teacher,
+                                   build_feature_terms(cfg.distill, get_model_spec(cfg.model.name), self.model))
         self.scaler = grad_scaler(cfg.train.amp, device)
-        self.ctx = TrainContext(cfg, self.model, device, steps_per_epoch=len(self.data.train))
+        self.ctx = TrainContext(cfg, self.model, device, steps_per_epoch=len(self.data.train), data=self.data,
+                                to_device=self.to_device)
         self.best: dict[str, Any] = {"epoch": -1, "val_acc1": -math.inf}
 
     # ------------------------------------------------------------------------------------------- run
@@ -83,7 +84,7 @@ class Trainer:
                 self.distiller.attach(self.model)
                 ctx.model, ctx.stage_index, ctx.stage = self.model, si, stage
                 ctx.optimizer = method.build_optimizer(self.model, stage.optim)
-                ctx.scheduler = build_scheduler(ctx.optimizer, stage.sched, ctx.steps_per_epoch, stage.epochs)
+                ctx.scheduler = method.build_scheduler(ctx.optimizer, stage, ctx.steps_per_epoch)
                 if ckpt and first <= start:  # the stage in which training resumes
                     self.scaler.load_state_dict(ckpt["scaler"])
                     set_rng_state(ckpt["rng"])
@@ -113,7 +114,7 @@ class Trainer:
         train_s = time.time() - t0
         images = train.pop("images")
         val = evaluate(self.model, self.data.val, self.to_device, cfg.train.amp)
-        is_best = val["acc1"] > self.best["val_acc1"]
+        is_best = ctx.stage.select_best and val["acc1"] > self.best["val_acc1"]
         if is_best:
             self.best = {"epoch": epoch, "val_acc1": val["acc1"], "val_acc5": val["acc5"], "val_loss": val["loss"]}
         record = {"epoch": epoch, "stage": ctx.stage_index, "stage_name": ctx.stage.name,
@@ -164,6 +165,7 @@ class Trainer:
                 print(f"  epoch {ctx.epoch} step {step + 1}/{ctx.steps_per_epoch} loss {float(loss):.4f} "
                       f"lr {ctx.optimizer.param_groups[0]['lr']:.4g} {rate:.0f} img/s", flush=True)
                 t_log = time.time()
+        method.on_epoch_end(ctx)
         out = sums.means()
         if not math.isfinite(out["loss"]):
             raise FloatingPointError(f"non-finite mean training loss in epoch {ctx.epoch}")

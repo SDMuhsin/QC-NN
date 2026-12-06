@@ -64,6 +64,14 @@ def build_train_data(cfg: DataConfig) -> TrainData:
                      _loader(val_ds, cfg, cfg.eval_batch_size, False), gen, info)
 
 
+def unaugmented_train_loader(data: TrainData, cfg: DataConfig, n: int, batch_size: int) -> DataLoader:
+    """The first ``n`` training images in split order with the eval transform, unshuffled (e.g. BatchNorm
+    recalibration on clean training images).  Never touches the validation or test images."""
+    train = data.train.dataset  # Subset(official train set with the train transform, train indices)
+    images = Subset(_with_transform(train.dataset, data.spec.eval_transform()), list(train.indices[:n]))
+    return _loader(images, cfg, batch_size, False)
+
+
 def build_test_loader(cfg: DataConfig) -> DataLoader:
     """The official test set (ImageNet: the official val set).  For the final ``eval --split test`` only."""
     spec = get_dataset_spec(cfg.name)

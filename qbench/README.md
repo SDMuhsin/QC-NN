@@ -4,7 +4,7 @@ Image classification on MNIST, CIFAR-10, CIFAR-100 and ImageNet-1k with ResNet-1
 Every quantization method plugs in through one interface (`qbench.methods.Method`).  The fairness knobs are shared
 by all methods: data, splits, augmentation, epochs, model, init checkpoint, the first/last-layer policy and
 distillation.  Implemented so far: `fp` (full precision; baseline and KD teacher), the ternary methods `ttq`, `pttq`,
-`ema_pttq`, `attq` and the binary methods `cyclebnn`, `esbnn`, `fsg`.
+`ema_pttq`, `attq`, the binary methods `cyclebnn`, `esbnn`, `fsg`, and ours, `qc`.
 
 ## Usage
 
@@ -37,8 +37,8 @@ Use `CUDA_VISIBLE_DEVICES` to pick the GPU; one run uses one GPU.
 | `data/` | dataset registry (`mnist`, `cifar10`, `cifar100`, `imagenet`), transforms, holdout split, loaders |
 | `models/` | model registry (`resnet18`, `bnext_tiny`, `fasternet_t0`) and thin wrappers around the sources |
 | `third_party/` | vendored source files, verbatim, with origin / commit / license headers |
-| `methods/` | `Method` interface (`base.py`), layer policy (`layers.py`), registry, `fp.py`, `ternary/` (TTQ family), `binary/` (CycleBNN, ES-BNN, FSG) |
-| `distill/` | KD loss, frozen teacher loading, `Distiller` (with a feature-term hook) |
+| `methods/` | `Method` interface (`base.py`), layer policy (`layers.py`), registry, `fp.py`, `ternary/` (TTQ family), `binary/` (CycleBNN, ES-BNN, FSG), `qc/` (ours) |
+| `distill/` | KD loss, frozen teacher loading, `Distiller` (with a feature-term hook), block-level feature / attention terms |
 | `engine/` | trainer, evaluation, optimizers / schedules, AMP, seeding, checkpoints, final evaluation |
 | `results/` | run directory layout, provenance (git, environment) |
 | `bench.py` | throughput measurement |
@@ -117,11 +117,12 @@ Changes to the sources (also in each wrapper's docstring):
 | hook | purpose |
 |---|---|
 | `Params` (dataclass) | method-specific `method.params`, validated (unknown keys are errors) |
-| `stages()` | list of `Stage(name, epochs, optim, sched)`; each stage gets a fresh optimizer / schedule |
+| `stages()` | list of `Stage(name, epochs, optim, sched, select_best)`; each stage gets a fresh optimizer / schedule; epochs of a `select_best=False` stage (an intermediate network) are never the run's best checkpoint |
 | `prepare(model, stage)` | structural change when entering a stage (swap `target_layers(model)` for quantized layers); must be replayable (resume / eval) |
 | `load_init(model, state)` | how `model.init` weights are loaded (default: strict, into the unprepared FP model) |
 | `on_stage_start(ctx)` | weight- or data-dependent set-up when a stage really starts (e.g. thresholds from FP weights) |
 | `param_groups(model, optim)`, `build_optimizer(...)` | the method's own optimizer / parameter groups (e.g. separate LR for scales) |
+| `build_scheduler(optimizer, stage, steps_per_epoch)` | the stage's per-step LR schedule (default `stage.sched` for every group; QC: per-group source schedules) |
 | `on_epoch_start`, `on_step_start`, `after_backward`, `on_step_end`, `on_epoch_end` | per-epoch / per-step hooks (precision schedules, gradient rewriting, threshold updates, clamps) |
 | `loss_terms(ctx, out)` | extra loss terms, logged as `loss_<name>` |
 | `stats(model)` | per-epoch statistics (sparsity, bit-widths, ...) in `metrics.jsonl` |
@@ -280,6 +281,66 @@ The equivalence tests (`tests/test_{cyclebnn,esbnn,fsg}_equivalence.py`) import 
   source's own slow-network gradients differ between two identical runs (the selective-scan backward accumulates with
   atomics; checked), so its gradients and every later step are compared with rtol 1e-5.
 
+### QC (`qc`, ours)
+
+Source: this repository, **imported, not vendored**: `qc/structure.py` (QC format, `decompose` / `expand`),
+`qc18/qcconv.py` (`QCConv2d`), `qc18/train.py` (`make_optimizers`, `lr_lambdas`, `train_loss`, `tau_at`; the first
+three were extracted from `main()` by pure code motion, proven by a test that trains the pre-extraction file from git
+9422175 and the current one and compares checkpoints / histories bit for bit), `qc18b/binact.py` (`BinAct`),
+`qc18b/bnopt.py` (`bn_params`), `qc18b/distill.py` (`att`).  `methods/qc/`: `layer.py` (`QCConv`, the QC proof),
+`wiring.py` (binary activations per model), `optim.py` (the source optimisers as one `ChainedOptimizer`),
+`method.py` (stages, hooks, BatchNorm recalibration, statistics).
+
+| stage | network | recipe (`configs/method/qc.yaml`, `QCParams`) | source |
+|---|---|---|---|
+| `s8kd` (`stage1_fraction` 0.5 of `train.epochs`) | every target conv -> signed QC conv (b 8, <= 2 shifts per 8x8 block, STE), FP activations | nesterov SGD lr 0.1, momentum 0.9, wd 5e-4 on FP conv / linear weights only; warmup `int(min(2, E/10) * spe)` steps then cosine over the stage (unshifted); theta: AdamW lr 1e-2, wd 0.1, cosine; KD alpha 0.5, T 4 | `qc18b/final.sh s8kd`, `qc18/train.py` |
+| `bin` (the rest) | + every QC-conv input `BinAct` {0, 1} (clip STE, K 0.6, w 1, learnable thresholds from 0), pre-activation wiring | the same, fresh optimisers / schedule, continues from stage 1 | `qc18b/final_bin.sh bin` |
+
+Every epoch, as `qc18.train.main`: tau from the tau schedule (Gibbs estimator only), hard coefficients refreshed into
+`v` at the end (eval mode and checkpoints use `v`), flip rate, BatchNorm statistics recalibrated on the first 10k
+unaugmented training images (`bn_recal_images`; batches of 500, exact average) before validation.  The best
+checkpoint is chosen among stage-2 epochs only.  Options (off in the final recipe): `fp_blocks` (`--fp-blocks`),
+`bn_opt=adam` (`--bn-opt`), `estimator=gibbs`, `ste` shapes, `stage1_fraction=1` (QC weights only).  `stats()`:
+coefficient / block occupancy (`coef_nonzero`, `coef_zero`, `block_nonzero`, `shifts_per_block`, per layer),
+`flip_rate` of `v` per epoch, `qc_proof` (every layer proven QC every epoch, else the run fails), stage 2: fraction of
+ones of every QC-conv input (`ones/<layer>`, mean `ones`), `nonbinary_input_frac` (max over binary inputs; 0) and
+`binary_inputs` (count).
+
+**Model mapping** (`wiring.py`).  ResNet-18: the source wiring exactly (each block's binarizer `b1` reads the pre-ReLU
+block input and feeds `conv1` and the shortcut conv, `b2` replaces the inner ReLU, identity path `relu(s)`, stem ReLU
+moved to the first block, a ReLU before the pool).  BNext-Tiny: `BinAct` replaces the `binary_activation` (Hardtanh,
+BNext's sign position) in front of every `binary_conv`, reading `move(x)`.  FasterNet-T0 (any other model): an
+activation directly before a QC conv in an `nn.Sequential` (MLP GELU) is replaced by `BinAct`, otherwise `BinAct` is
+inserted in front of the conv (partial conv, first MLP conv, patch merging, pre-head conv).  Every QC-conv input is
+binary in all three.  `QCConv` additionally pads output channels to a multiple of b (FasterNet's 10 / 20-channel
+partial convs; padded rows unused), and a QC conv whose output no BatchNorm reads (27 FasterNet convs: partial convs,
+second MLP convs, pre-head conv; detected by one dummy forward) becomes the source's ConvBN unit `(QCConv,
+BatchNorm2d)`: the BatchNorm is the per-channel scale of the QC weight `{-1, 0, 1} x scale`.  A bare learnable scale
+instead diverged in stage 2 (MNIST FasterNet-T0, SGD lr 0.1: one scale 0.74 -> 229 in 160 steps, residual stream
+~100x, val 36-47 %).
+
+**Equivalence tests** (`tests/test_qc_equivalence.py`, against `qc18` / `qc18b` on ResNet-18 with `quantize_first`,
+deterministic cuDNN, exact equality): QC conv init / hard coefficients / forward / input and theta gradients
+(incl. padded output channels); the stage-2 network vs `qc18b.binact.binarize(preact=1)` (logits, all 16 binary
+activations, every gradient); 4 steps of the full update (KD loss, backward, SGD + AdamW, both schedules across the
+warmup) in stage 1 and stage 2, fp32 and bf16, vs `qc18.train.make_optimizers` / `train_loss`; BatchNorm
+recalibration vs `qc18.train.recal_bn`.  `tests/test_qc_method.py`: QC proof of every layer on all models (and
+rejection of a 3-shift block), binary inputs (train and eval), `fp_blocks`, the pre-activation wiring with ReLU =
+the stage-1 function, a trained network on all models, exact resume across the stage boundary.
+
+**Deviations from the source** (besides the shared data, batch size, AMP, eager instead of `torch.compile`):
+* Stage lengths are fractions of `train.epochs` (source 200 + 200); stage 2 continues from the last stage-1 weights
+  (the source initialises it from the best-validation stage-1 checkpoint).
+* First conv and classifier stay full precision (shared policy; the source's stem conv is QC, its input the FP image).
+* The QC latents start from the FP checkpoint (`model.init`) through the source's own projection
+  (`circulant_projection / std`), not from a fresh Kaiming draw; the KD teacher is the FP run of the same model.
+* Non-ResNet models: the wiring, padding and added BatchNorms above.  BNext-Tiny's main optimiser is the BNext
+  source's AdamW lr 1e-3, weight decay 0 (`models.bnext_tiny` in `qc.yaml`, as in `fp.yaml`): under SGD lr 0.1 its
+  real-valued SE / PReLU / scale parameters diverge with QC weights too (MNIST: NaN at warmup step 25, lr 0.06).
+* Not supported (unused by the final recipe): `--relax`, `--homotopy`, `--freeze-v-epoch`, `--qopt sgd/sgdeq/sphere`,
+  `--qinit-k`, `--bn-sign`, unsigned mode, `--prog`, multi-bit / thermometer / cross-feedback activations, the
+  QC-teacher logit term `--tkd`.
+
 **Adding a method `foo`:**
 1. Clone its source to `./temp`.
 2. Vendor the quantizer / layer code verbatim into `third_party/<repo>/`, with a header.
@@ -300,6 +361,12 @@ The equivalence tests (`tests/test_{cyclebnn,esbnn,fsg}_equivalence.py`) import 
 * The teacher is frozen and in eval mode, and it is not part of the student.
 * Feature-level terms implement `distill.FeatureTerm` (`attach` hooks, then return a loss) and are passed to
   `Distiller`.
+* Two block-level terms from this repository's QC experiments (`qc18b/distill.py`, `--fkd` / `--atkd`) are available
+  to every method (`distill/features.py`; off by default, and off in QC's final recipe): `distill.feature_weight`
+  (`mean_k MSE(s_k / r_k, t_k / r_k)`, `r_k = rms(t_k)`) and `distill.attention_weight` (larq_zoo attention-map
+  matching), over the residual blocks `ModelSpec.blocks` (ResNet-18: 8 BasicBlocks, BNext-Tiny: 13 blocks,
+  FasterNet-T0: 13 MLP blocks).  Each network's blocks are compared as they are (QC's stage-2 ResNet blocks emit
+  pre-ReLU sums, the torchvision teacher's post-ReLU ones; the source compares two pre-activation networks).
 
 ## Runs
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from torch import nn
 from torchvision.models import resnet18 as tv_resnet18
+from torchvision.models.resnet import BasicBlock
 
 from .registry import ModelSpec, register
 from .stem import replace_conv
@@ -30,4 +31,5 @@ def resnet18(num_classes: int, in_chans: int, small_input: bool) -> nn.Module:
     return model
 
 
-register(ModelSpec("resnet18", resnet18, first_layer="conv1", last_layer="fc"))
+register(ModelSpec("resnet18", resnet18, first_layer="conv1", last_layer="fc",
+                   is_block=lambda name, module: isinstance(module, BasicBlock)))

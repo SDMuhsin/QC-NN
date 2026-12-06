@@ -83,6 +83,47 @@ def flip_rate(model, prev):
     return d / n if n else 0.0
 
 
+def lr_lambdas(epochs, spe, warmup):
+    """LR multipliers at step t: (main SGD, theta).  Main = linear warmup over int(min(warmup, epochs / 10) * spe)
+    steps, then the cosine over all epochs * spe steps (not shifted by the warmup); theta = that cosine, no warmup."""
+    steps, warm = epochs * spe, int(min(warmup, epochs / 10) * spe)
+    cos = lambda t: 0.5 * (1 + math.cos(math.pi * t / steps))
+    return (lambda t: (t + 1) / warm if t < warm else cos(t)), cos
+
+
+def make_optimizers(model, a, spe):
+    """(opts, sched, theta): the main SGD (+ the theta optimiser, see the module doc) with their per-step LambdaLR."""
+    theta = [p for n, p in model.named_parameters() if n.endswith("theta")]
+    if a.qopt == "sphere":                  # per-row unit RMS (hard weights unchanged: projection is scale-invariant)
+        assert a.qwd == 0 and a.relax == "none", "--qopt sphere: no weight decay, QC (scale-invariant) forward only"
+        for t in theta:
+            sphere_(t)
+    decay = [m.weight for m in model.modules() if isinstance(m, QCConv2d) and m.mode == "dense"] + [model.fc.weight]
+    other = [p for p in model.parameters() if all(p is not q for q in theta + decay)]
+    groups = [dict(params=decay, weight_decay=a.wd), dict(params=other, weight_decay=0.0)]
+    if theta and a.qopt == "sgdeq":
+        groups.append(dict(params=theta, lr=a.eq_lr * a.lr / a.b, weight_decay=a.eq_wd * a.wd * a.b))
+    opts = [torch.optim.SGD(groups, lr=a.lr, momentum=0.9, nesterov=True)]
+    main_lr, cos = lr_lambdas(a.epochs, spe, a.warmup)
+    sched = [torch.optim.lr_scheduler.LambdaLR(opts[0], main_lr)]
+    if theta and a.qopt != "sgdeq":
+        opts.append(torch.optim.AdamW(theta, lr=a.qlr, weight_decay=a.qwd) if a.qopt in ("adam", "sphere") else
+                    torch.optim.SGD(theta, lr=a.qlr, momentum=0.9))
+        sched.append(torch.optim.lr_scheduler.LambdaLR(opts[1], cos))
+    return opts, sched, theta
+
+
+def train_loss(out, y, tout=None, kd=0.0, T=4.0):
+    """CE of the fp32 logits; with teacher logits tout: (1 - kd) CE + kd T^2 KL(softmax(tout / T) || softmax(out / T))
+    (batchmean)."""
+    loss = F.cross_entropy(out.float(), y)
+    if tout is None:
+        return loss
+    kl = F.kl_div(F.log_softmax(out.float() / T, 1), F.log_softmax(tout.float() / T, 1),
+                  reduction="batchmean", log_target=True)
+    return (1 - kd) * loss + kd * T * T * kl
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", default="signed", choices=["dense", "signed", "unsigned"])
@@ -156,25 +197,9 @@ def main():
             for _, cb in model.convbns():
                 cb.bn.weight.copy_(torch.randint(0, 2, cb.bn.weight.shape, device=dev) * 2.0 - 1)
 
-    theta = [p for n, p in model.named_parameters() if n.endswith("theta")]
-    if a.qopt == "sphere":                  # per-row unit RMS (hard weights unchanged: projection is scale-invariant)
-        assert a.qwd == 0 and a.relax == "none", "--qopt sphere: no weight decay, QC (scale-invariant) forward only"
-        for t in theta:
-            sphere_(t)
-    decay = [m.weight for m in model.modules() if isinstance(m, QCConv2d) and m.mode == "dense"] + [model.fc.weight]
-    other = [p for p in model.parameters() if all(p is not q for q in theta + decay)]
-    groups = [dict(params=decay, weight_decay=a.wd), dict(params=other, weight_decay=0.0)]
-    if theta and a.qopt == "sgdeq":
-        groups.append(dict(params=theta, lr=a.eq_lr * a.lr / a.b, weight_decay=a.eq_wd * a.wd * a.b))
-    opts = [torch.optim.SGD(groups, lr=a.lr, momentum=0.9, nesterov=True)]
     spe = len(xtr) // a.bs
-    steps, warm = a.epochs * spe, int(min(a.warmup, a.epochs / 10) * spe)
-    cos = lambda t: 0.5 * (1 + math.cos(math.pi * t / steps))
-    sched = [torch.optim.lr_scheduler.LambdaLR(opts[0], lambda t: (t + 1) / warm if t < warm else cos(t))]
-    if theta and a.qopt != "sgdeq":
-        opts.append(torch.optim.AdamW(theta, lr=a.qlr, weight_decay=a.qwd) if a.qopt in ("adam", "sphere") else
-                    torch.optim.SGD(theta, lr=a.qlr, momentum=0.9))
-        sched.append(torch.optim.lr_scheduler.LambdaLR(opts[1], cos))
+    steps = a.epochs * spe
+    opts, sched, theta = make_optimizers(model, a, spe)
     hsteps = int(round(a.h_frac * steps)) if a.homotopy != "none" else 0
     assert not hsteps or (qc and a.estimator == "ste" and a.relax == "none"), "--homotopy: QC, --estimator ste"
 
@@ -220,14 +245,11 @@ def main():
                 tau = set_h(ep * spe + i)
             with torch.autocast("cuda", torch.bfloat16, enabled=bool(a.amp)):
                 out = fwd(x)
-            loss = F.cross_entropy(out.float(), y)
+            tout = None
             if tfwd is not None:
                 with torch.no_grad(), torch.autocast("cuda", torch.bfloat16, enabled=bool(a.amp)):
                     tout = tfwd(x)
-                T = a.kd_t
-                kl = F.kl_div(F.log_softmax(out.float() / T, 1), F.log_softmax(tout.float() / T, 1),
-                              reduction="batchmean", log_target=True)
-                loss = (1 - a.kd) * loss + a.kd * T * T * kl
+            loss = train_loss(out, y, tout, a.kd, a.kd_t)
             for o in opts:
                 o.zero_grad(set_to_none=True)
             loss.backward()

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from torch import nn
 
-from ..third_party.fasternet.fasternet import FasterNet
+from ..third_party.fasternet.fasternet import FasterNet, MLPBlock
 from .registry import ModelSpec, register
 from .stem import replace_conv
 
@@ -33,4 +33,5 @@ def fasternet_t0(num_classes: int, in_chans: int, small_input: bool) -> nn.Modul
     return model
 
 
-register(ModelSpec("fasternet_t0", fasternet_t0, first_layer=STEM, last_layer="head"))
+register(ModelSpec("fasternet_t0", fasternet_t0, first_layer=STEM, last_layer="head",
+                   is_block=lambda name, module: isinstance(module, MLPBlock)))

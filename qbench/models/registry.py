@@ -1,7 +1,8 @@
 """Model registry.  Every model is built from plain ``nn.Conv2d`` / ``nn.Linear`` layers so that methods can swap them.
 
 A :class:`ModelSpec` names the first conv and the final classifier (the layers the shared first/last-layer policy
-keeps full precision by default) and which other conv / linear layers form the quantizable body.
+keeps full precision by default), which other conv / linear layers form the quantizable body, and which modules are
+the residual blocks (for block-level distillation terms and block-level method options).
 """
 from __future__ import annotations
 
@@ -27,6 +28,11 @@ class ModelSpec:
     first_layer: str  # qualified name of the first conv
     last_layer: str  # qualified name of the final classifier
     is_body_layer: Callable[[str, nn.Module], bool] = all_conv_linear
+    is_block: Callable[[str, nn.Module], bool] = lambda name, module: False  # residual blocks (block-level KD terms)
+
+    def blocks(self, model: nn.Module) -> list[str]:
+        """Qualified names of the residual blocks of ``model``, in module order."""
+        return [name for name, module in model.named_modules() if self.is_block(name, module)]
 
 
 MODELS: dict[str, ModelSpec] = {}
