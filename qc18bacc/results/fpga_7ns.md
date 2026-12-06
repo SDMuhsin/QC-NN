@@ -55,7 +55,7 @@ run.sh synth <s> xcvu23p-vsva1365-2-e 7; run.sh impl <i> 7 (copy of <s>); run.sh
   (QB_FPGA_SAIF=<g>/win.saif; <g> holds synth.dcp + route.dcp); run.sh power <p> <i>/route.dcp 7 <g>/win.saif; run.sh verdict <s> <i> <g> <p>
 ```
 
-## Evidence locations (engr-tau hosts, user ckp908)
+## Evidence locations (lab compute hosts, home dir of the run account)
 
 - `~/qb_evidence/fpga_7ns_41da222/g23.tar.gz` + `MANIFEST.md5`: the sign-off run dirs (s, i7, sim7, p7, vectors, tree, job logs).
 - `~/qb_evidence/fpga_7ns_41da222/gls_extra/tau{09,10,17,18}/`: sim logs of the 122 further routed-netlist images, the impl
