@@ -39,6 +39,7 @@ class DataConfig:
     prefetch_factor: int = 4
     val_per_class: int = 500  # images per class held out from the official train set as validation
     split_seed: int = 0  # seed of the train / validation holdout (independent of train.seed)
+    train_per_class: int = 0  # train on a fixed random subset of this many images per class, drawn after the holdout (0 = all)
 
 
 @dataclass

@@ -20,6 +20,9 @@ python -m qbench train --resume runs/qbench/cifar10/resnet18/fp_s0
 python -m qbench eval runs/qbench/cifar10/resnet18/fp_s0 --split test --ckpt best
 # throughput: loader alone, training step alone, end to end -> estimated epoch time
 python -m qbench bench data.name=imagenet model.name=resnet18 --iters 300
+# a whole grid of runs over the GPUs (finished runs are skipped, interrupted ones resume), then its summary + anomaly checks
+python -m qbench grid qbench/configs/grid/smoke5.yaml
+python -m qbench report qbench/configs/grid/smoke5.yaml
 # tests
 python -m pytest qbench/tests
 ```
@@ -41,6 +44,9 @@ Use `CUDA_VISIBLE_DEVICES` to pick the GPU; one run uses one GPU.
 | `distill/` | KD loss, frozen teacher loading, `Distiller` (with a feature-term hook), block-level feature / attention terms |
 | `engine/` | trainer, evaluation, optimizers / schedules, AMP, seeding, checkpoints, final evaluation |
 | `results/` | run directory layout, provenance (git, environment) |
+| `grid/` | grid spec (`spec.py`), expansion into runs (`jobs.py`), scheduler over the GPUs (`scheduler.py`) |
+| `report/` | per-run summaries (`collect.py`), anomaly checks (`anomalies.py`), Markdown / CSV tables (`render.py`) |
+| `configs/grid/<name>.yaml` | grid specs; `smoke5.yaml`: 4 datasets x 3 models x (fp + 8 methods x KD off / on), 5 epochs |
 | `bench.py` | throughput measurement |
 | `tests/` | pytest suite (synthetic dataset for the engine tests; real data / ./temp sources when present) |
 
@@ -62,6 +68,9 @@ directory as `config.yaml`; `--resume` and `eval` read it back from there.
 
 * Nothing is downloaded.  The validation images are a class-stratified random draw from the official training set
   (`data.split_seed`, default 0, independent of the training seed).  The draw's digest is recorded in `meta.json`.
+* `data.train_per_class` (default 0 = all) trains on a fixed random subset of that many images per class, drawn from
+  the train split after the holdout (the validation images are unchanged; the draw depends on `data.split_seed` only).
+  Its digest is recorded in `meta.json` (`split.train_digest`).
 * Training reads only the train / validation split.  The official test set is built only by `eval --split test`.
 * Augmentation (`data/transforms.py`):
   * MNIST: zero-pad to 32x32, no augmentation.
@@ -413,3 +422,21 @@ sits on a SATA SSD and the server has 48 logical CPUs.
 The loader limits training: the dataset (113 GB) does not fit in the page cache, so most reads are cold.  One
 ImageNet epoch therefore takes about 15 to 21 minutes on one GPU.  A second concurrent ImageNet run shares the same
 disk and CPUs.
+
+## Grids
+
+`python -m qbench grid SPEC.yaml` expands a spec (`grid/spec.py`) into runs `runs/qbench/<dataset>/<model>/<method>[_kd]_s<seed>`
+and schedules them (`grid/scheduler.py`):
+
+* The FP run of every (dataset, model) goes first.  It is the KD teacher and, for the methods in `init_from_fp`, `model.init`;
+  those jobs start only when it has finished.
+* Each job belongs to a cost class (`rules`: the first matching rule that names one wins; the rules' `set` overrides are added to the run) that takes `slots` of a GPU (`gpu_slots` each) and
+  `workers` of the global dataloader budget (`worker_budget`); it goes to the GPU with the most free slots.
+* Finished runs are skipped, runs with a checkpoint resume (`train --resume`), runs without one start over, a failed run
+  blocks its dependants (state in `grid_<name>_state.json`, one log per run in `grid_<name>_logs/`).  Running the command
+  again retries failed runs.  The scheduler stops its jobs on SIGTERM; start it detached with `setsid nohup`.
+* `python -m qbench report SPEC.yaml` writes `grid_<name>_summary.md / .csv` (best / last validation accuracy, epochs, s / epoch,
+  method statistics) and an ANOMALIES section (`report/anomalies.py`: missing / failed / non-finite runs, accuracy at chance + 2,
+  a quantized run above its FP run by more than 1 point, KD vs no KD differing by more than 15 points, an accuracy fall of more
+  than 20 points between epochs of one stage, train - validation accuracy above 30 points, a ternary layer with more than 3
+  values, a binary input outside {0, 1}, a failed QC proof, s / epoch above 3x the median of the same dataset and model).

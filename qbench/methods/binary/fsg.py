@@ -193,6 +193,9 @@ class FSG(Method):
             optimizer.zero_grad()
         if not self.started:
             return
+        for _, layer in self._layers:  # channels_last weights give channels_last tensors; the source ``view``s them flat
+            layer.quantized_grads = layer.quantized_grads.contiguous()
+            layer.pre_quantized_weight = layer.pre_quantized_weight.contiguous()
         table = LayerTable([[name, name] for name, _ in self._layers], ctx.model)
         with autocast(self.cfg.train.amp if self.params.meta_amp else "off", ctx.device):
             fast, slow, self.history, _ = meta_fast_slow_gradient_generation(

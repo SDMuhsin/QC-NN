@@ -1,15 +1,19 @@
-"""Command line: ``python -m qbench {train,eval,bench} ...``.
+"""Command line: ``python -m qbench {train,eval,bench,grid,report} ...``.
 
     python -m qbench train [-c FILE.yaml ...] key.sub=value ...    # new run (presets + files + overrides)
     python -m qbench train --resume RUN_DIR                         # continue RUN_DIR from checkpoints/last.pt
     python -m qbench eval RUN_DIR --split val|test [--ckpt best|last]
     python -m qbench bench [-c FILE.yaml ...] key.sub=value ... [--iters 300]
+    python -m qbench grid SPEC.yaml [--dry-run]      # run (or continue) every run of a grid, scheduled over the GPUs
+    python -m qbench report SPEC.yaml                # summary table + anomaly checks of a grid
 """
 from __future__ import annotations
 
 import argparse
 import dataclasses
 import json
+import os
+import signal
 from pathlib import Path
 
 import torch
@@ -53,6 +57,41 @@ def _bench(args: argparse.Namespace) -> None:
     print(json.dumps(run_bench(_resolve(args), _device(), args.iters, args.warmup), indent=2))
 
 
+def _grid(args: argparse.Namespace) -> None:
+    from .grid import expand, load_spec
+    from .grid.scheduler import Scheduler, check_not_running
+
+    spec = load_spec(args.spec)
+    jobs = expand(spec)
+    if args.dry_run:
+        for job in jobs:
+            print(f"{job.key:50s} {job.cost:8s} needs {job.needs or '-'}")
+        return
+    check_not_running(spec.pid_path)
+    spec.root.mkdir(parents=True, exist_ok=True)
+    spec.pid_path.write_text(str(os.getpid()))
+    scheduler = Scheduler(spec, jobs)
+    signal.signal(signal.SIGTERM, lambda *_: scheduler.terminate())
+    try:
+        status = scheduler.run()
+    finally:
+        spec.pid_path.unlink(missing_ok=True)
+    print(json.dumps({s: sum(v == s for v in status.values()) for s in sorted(set(status.values()))}))
+
+
+def _report(args: argparse.Namespace) -> None:
+    from .grid import expand, load_spec
+    from .report import check, collect, write_report
+
+    spec = load_spec(args.spec)
+    runs = collect(spec, expand(spec))
+    anomalies = check(runs)
+    md, _ = write_report(spec, runs, anomalies)
+    print(f"{len(runs)} runs, {sum(r.epochs_done >= r.epochs for r in runs)} finished, {len(anomalies)} anomalies -> {md}")
+    for a in anomalies:
+        print(f"  {a.run}: {a.rule}: {a.detail}")
+
+
 def main(argv: list[str] | None = None) -> None:
     """Entry point."""
     parser = argparse.ArgumentParser(prog="qbench", description=__doc__,
@@ -80,6 +119,15 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--iters", type=int, default=300)
     p.add_argument("--warmup", type=int, default=30)
     p.set_defaults(fn=_bench)
+
+    p = sub.add_parser("grid", help="run every run of a grid spec over the GPUs (skips finished runs, resumes the rest)")
+    p.add_argument("spec", help="grid spec YAML (configs/grid/*.yaml)")
+    p.add_argument("--dry-run", action="store_true", help="print the expanded jobs and exit")
+    p.set_defaults(fn=_grid)
+
+    p = sub.add_parser("report", help="summary table and anomaly checks of a grid")
+    p.add_argument("spec", help="grid spec YAML")
+    p.set_defaults(fn=_report)
 
     args = parser.parse_args(argv)
     args.fn(args)

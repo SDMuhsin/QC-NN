@@ -50,6 +50,22 @@ class RunDir:
         meta = {"command": sys.argv, "git": git_info(REPO_ROOT), "env": env_info(), **extra}
         (self.path / name).write_text(json.dumps(meta, indent=2, default=str))
 
+    def records(self) -> list[dict[str, Any]]:
+        """The epoch records of ``metrics.jsonl`` (empty when the run has none yet; a torn last line is ignored)."""
+        if not self.metrics.exists():
+            return []
+        out = []
+        for line in self.metrics.read_text().splitlines():
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                break
+        return out
+
+    def is_finished(self, epochs: int) -> bool:
+        """True when all ``epochs`` epochs have a record."""
+        return len(self.records()) >= epochs
+
     def truncate_metrics(self, epochs: int) -> None:
         """Keep only the records of the first ``epochs`` epochs (records written after the resumed checkpoint)."""
         if self.metrics.exists():

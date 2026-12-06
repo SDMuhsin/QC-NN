@@ -14,7 +14,7 @@ from torch.utils.data import DataLoader, Dataset, Subset
 from ..config import DataConfig
 from .device import collate_uint8
 from .registry import DatasetSpec, Transform, get_dataset_spec
-from .splits import digest, holdout
+from .splits import digest, holdout, subsample
 
 
 @dataclass
@@ -55,11 +55,13 @@ def build_train_data(cfg: DataConfig) -> TrainData:
     spec = get_dataset_spec(cfg.name)
     base = spec.load(cfg.root, True)
     train_idx, val_idx = holdout(base.targets, cfg.val_per_class, cfg.split_seed)
+    train_idx = subsample(base.targets, train_idx, cfg.train_per_class, cfg.split_seed)
     train_ds = Subset(_with_transform(base, spec.train_transform()), train_idx.tolist())
     val_ds = Subset(_with_transform(base, spec.eval_transform()), val_idx.tolist())
     gen = torch.Generator()
     info = {"train_size": len(train_idx), "val_size": len(val_idx), "val_per_class": cfg.val_per_class,
-            "split_seed": cfg.split_seed, "val_digest": digest(val_idx)}
+            "split_seed": cfg.split_seed, "val_digest": digest(val_idx),
+            "train_per_class": cfg.train_per_class, "train_digest": digest(train_idx)}
     return TrainData(spec, _loader(train_ds, cfg, cfg.batch_size, True, gen),
                      _loader(val_ds, cfg, cfg.eval_batch_size, False), gen, info)
 

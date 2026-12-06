@@ -11,7 +11,7 @@ from torchvision import transforms as T
 
 from qbench import config as config_mod
 from qbench.data import BatchToDevice, build_test_loader, build_train_data, collate_uint8, get_dataset_spec
-from qbench.data.splits import holdout
+from qbench.data.splits import holdout, subsample
 from qbench.data.transforms import to_chw_uint8
 
 from .conftest import LOADED_SPLITS
@@ -25,6 +25,26 @@ def test_holdout_is_stratified_deterministic_and_disjoint() -> None:
     tr2, va2 = holdout(targets, 7, seed=3)
     assert (va == va2).all() and (tr == tr2).all()
     assert not (holdout(targets, 7, seed=4)[1] == va).all()
+
+
+def test_subsample_is_stratified_deterministic_and_inside_the_train_split() -> None:
+    targets = np.repeat(np.arange(10), 100)
+    tr, va = holdout(targets, 7, seed=3)
+    sub = subsample(targets, tr, 20, seed=3)
+    assert np.bincount(targets[sub]).tolist() == [20] * 10 and set(sub) <= set(tr) and not set(sub) & set(va)
+    assert (sub == np.sort(sub)).all() and (sub == subsample(targets, tr, 20, seed=3)).all()
+    assert not (subsample(targets, tr, 20, seed=4) == sub).all()
+    assert subsample(targets, tr, 0, seed=3) is tr
+    assert (subsample(targets, tr, 1000, seed=3) == tr).all()  # more than the class holds: keep all
+
+
+def test_train_per_class_knob_changes_only_the_train_split(synth_cfg) -> None:
+    full = build_train_data(synth_cfg.data)
+    cfg = config_mod.from_dict(config_mod.DataConfig, {**synth_cfg.data.__dict__, "train_per_class": 30})
+    sub = build_train_data(cfg)
+    assert sub.split_info["train_size"] == 120 and sub.split_info["train_per_class"] == 30
+    assert sub.split_info["val_digest"] == full.split_info["val_digest"]
+    assert sub.split_info["train_digest"] != full.split_info["train_digest"]
 
 
 def test_training_never_loads_the_test_set(synth_cfg) -> None:

@@ -140,6 +140,15 @@ def test_fsg_swap(model_name: str, cuda: torch.device) -> None:
         assert 0.3 < stats["plus_one"] < 0.7 and stats["meta/fast_abs"] > 0 and stats["meta/slow_abs"] > 0
 
 
+def test_fsg_steps_with_channels_last_weights(cuda: torch.device) -> None:
+    """ImageNet trains channels_last: the source's ``grad.view(-1, 1)`` needs the recorded tensors contiguous."""
+    pytest.importorskip("mamba_ssm")
+    cfg, spec, method, model, targets, ctx = _setup("fsg", "fasternet_t0", cuda, "method.params.length=1")
+    model.to(memory_format=torch.channels_last)
+    _steps(method, model, ctx, 2)
+    assert method.stats(model)["meta/fast_abs"] > 0
+
+
 def test_fsg_state_round_trip(cuda: torch.device) -> None:
     """A reloaded method state reproduces the next step's meta-gradients (the generation is deterministic)."""
     pytest.importorskip("mamba_ssm")

@@ -1,0 +1,51 @@
+# 5-epoch smoke grid: 4 datasets x 3 models x (fp + 8 methods x distillation off / on) = 204 runs.
+# Run it with ``python -m qbench grid qbench/configs/grid/smoke5.yaml``; summary with ``python -m qbench report <this file>``.
+name: smoke5
+out_root: runs/qbench
+seed: 0
+epochs: 5  # total per run; multi-stage methods (qc) split these epochs over their stages
+datasets: [mnist, cifar10, cifar100, imagenet]
+models: [resnet18, bnext_tiny, fasternet_t0]
+methods: [ttq, pttq, ema_pttq, attq, cyclebnn, esbnn, fsg, qc]
+
+# Methods that start from the FP run of the same (dataset, model): model.init = its best.pt (CycleBNN and ES-BNN train
+# from scratch, as their sources).  Every method's KD teacher is that same FP run.
+init_from_fp: [ttq, pttq, ema_pttq, attq, fsg, qc]
+
+# Rules: ``set`` adds dotted overrides, ``cost`` picks the cost class (first rule naming one that matches wins).
+# Grid-only settings (everything else is each method's own default recipe):
+#  * ImageNet subset: 100 random training images per class (100,000) drawn after the 10 / class validation holdout
+#    (unchanged, 10,000 images); the full set takes 15-21 min / epoch on this machine's disk.
+#  * FSG: the source history length 5 runs out of memory on a 46 GB A40 for ResNet-18 (the Mamba meta-network sees
+#    length x numel tokens per layer); history length 1 with the meta-networks in bf16.  The camera-ready machine
+#    should use the source's length 5.
+#  * CycleBNN / ES-BNN on ImageNet with BNext-Tiny: batch 128 instead of 256 (alone on a 46 GB A40, batch 256 takes
+#    45 GB without and runs out of memory with distillation).
+# Cost classes are sized from the GPU memory measured alone on an A40 (peak of nvidia-smi over 40 training steps,
+# 1 slot = 46 GB / 12 = 3.8 GB).
+rules:
+  - {dataset: imagenet, set: [data.train_per_class=100]}
+  - {method: fsg, set: [method.params.length=1, method.params.meta_amp=true]}
+  - {dataset: imagenet, model: bnext_tiny, method: fsg, cost: full}                                    # 42-44 GB
+  - {dataset: imagenet, model: bnext_tiny, method: esbnn, cost: img_bnext, set: [data.batch_size=128]}   # 26 GB
+  - {dataset: imagenet, model: bnext_tiny, method: cyclebnn, cost: img_bnext, set: [data.batch_size=128]}  # 23 GB
+  - {dataset: imagenet, model: bnext_tiny, cost: img_bnext}                                            # 24-27 GB
+  - {dataset: imagenet, method: esbnn, cost: img_wide}                                                 # 9-14 GB
+  - {dataset: imagenet, method: cyclebnn, cost: img_wide}                                              # 11-13 GB
+  - {dataset: imagenet, cost: img}                                                                     # 3.5-9 GB (fp: 14 GB)
+  - {model: bnext_tiny, method: fsg, cost: fsg_bnext}                                                  # 27.5 GB
+  - {method: fsg, cost: fsg_small}                                                                     # 1.7-7.6 GB
+default_cost: light                                                                                    # <= 3.2 GB
+
+# Scheduling over the GPUs (see qbench/grid/scheduler.py): 12 slots per GPU, 32 dataloader workers in total.
+gpus: [0, 1]
+gpu_slots: 12
+worker_budget: 32
+cost_classes:
+  light: {slots: 1, workers: 2}
+  fsg_small: {slots: 3, workers: 2}
+  fsg_bnext: {slots: 8, workers: 2}
+  img: {slots: 4, workers: 8}
+  img_wide: {slots: 5, workers: 8}
+  img_bnext: {slots: 8, workers: 8}
+  full: {slots: 12, workers: 8}
