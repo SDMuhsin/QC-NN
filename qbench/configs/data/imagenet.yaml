@@ -1,0 +1,11 @@
+# ImageNet-1k: official train minus 10 images per class (10k) held out as validation; test = official 50k val set.
+data:
+  name: imagenet
+  root: /workspace/EMA-pTTQ/data/ImageNet
+  batch_size: 256
+  eval_batch_size: 500
+  num_workers: 32
+  val_per_class: 10
+train:
+  channels_last: true
+  log_every: 200

@@ -1,0 +1,7 @@
+# MNIST: 55k train / 5k validation (500 per class) held out from the official 60k train set; test = official 10k.
+data:
+  name: mnist
+  root: /workspace/PulseGrad/data
+  batch_size: 128
+  num_workers: 8
+  val_per_class: 500

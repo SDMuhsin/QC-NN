@@ -34,6 +34,7 @@ SDF), and OpenROAD place and route (not finished) for the two compute clusters t
 | `nn/` | MLPerf Tiny ResNet-8 on the KUL GeMMX cluster: model, int8 quantization, compiler, C runtime, host-side bit-exact checks ([README](nn/README.md)) |
 | `qc/` | ResNet-8 with quasi-cyclic (QC) conv weights: training, QC verifier, int8 export through `nn/quant`, storage/addition stats ([README](qc/README.md), [results](qc/RESULTS.md)) |
 | `qcacc/` | QC-GeMMX: GeMMX with a QC butterfly array for `qc/` s2 (compiler, Chisel RTL, full-SoC RTL, TSMC 65 synthesis / GLS / power, array ablation) ([README](qcacc/README.md), [results](qcacc/RESULTS.md)) |
+| `qbench/` | image-classification benchmark of binary / ternary / QC quantization methods on MNIST, CIFAR-10/100, ImageNet ([README](qbench/README.md)) |
 | `third_party/` | chimera submodule, bender overrides, `Bender.lock` patch |
 | `tools/` | git-ignored local tools; only `convolve_private_stubs/` is tracked |
 

@@ -1,0 +1,13 @@
+# Full-precision baseline / KD teacher: SGD + momentum, cosine schedule (the standard torchvision / CIFAR recipe).
+common:
+  optim: {name: sgd, lr: 0.1, momentum: 0.9, nesterov: false, weight_decay: 5.0e-4}
+  sched: {name: cosine, warmup_epochs: 0, min_lr: 0.0}
+datasets:
+  imagenet:
+    optim: {weight_decay: 1.0e-4}
+models:
+  # Real-valued BNext diverges under SGD lr 0.1 (loss NaN within 15 steps on CIFAR-10, also in fp32): use the BNext
+  # source's optimizer (hpi-xnor/BNext train_assistant_group_amp.py: AdamW, lr 1e-3; weight decay 1e-8 on conv /
+  # linear weights, here 0 for all parameters).
+  bnext_tiny:
+    optim: {name: adamw, lr: 1.0e-3, weight_decay: 0.0}
