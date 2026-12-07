@@ -28,11 +28,20 @@ def _spec(tmp_path: Path, **kw) -> GridSpec:
     return load_spec(path)
 
 
-def test_smoke5_expands_to_204_unique_runs_with_fp_first() -> None:
+def test_smoke5_expands_to_108_unique_kd_runs_with_fp_first() -> None:
     jobs = expand(load_spec(SMOKE5))
-    assert len(jobs) == 204 == len({j.key for j in jobs}) == len({j.run_dir for j in jobs})
+    assert len(jobs) == 108 == len({j.key for j in jobs}) == len({j.run_dir for j in jobs})
     assert all(j.method == "fp" for j in jobs[:12]) and all(j.method != "fp" for j in jobs[12:])
-    assert sum(j.kd for j in jobs) == 96
+    assert all(j.kd for j in jobs[12:])
+
+
+def test_distill_defaults_to_off_and_on_and_rejects_empty_or_repeated(tmp_path: Path) -> None:
+    jobs = expand(_spec(tmp_path))
+    methods = [j for j in jobs if j.method != "fp"]
+    assert sum(j.kd for j in methods) == sum(not j.kd for j in methods) > 0
+    for bad in ([], [True, True]):
+        with pytest.raises(ValueError, match="distill"):
+            _spec(tmp_path, distill=bad)
 
 
 def test_job_names_dirs_and_overrides_equal_the_resolved_train_config() -> None:

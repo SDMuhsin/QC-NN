@@ -38,12 +38,13 @@ class Rule:
 
 @dataclass
 class GridSpec:
-    """A grid: ``datasets x models x (fp + methods x distill off / on)``, one seed."""
+    """A grid: ``datasets x models x (fp + methods x distill)``, one seed."""
 
     name: str
     datasets: list[str]
     models: list[str]
     methods: list[str]
+    distill: list[bool] = field(default_factory=lambda: [False, True])  # KD settings run for every method (not fp)
     epochs: int = 5
     seed: int = 0
     out_root: str = "runs/qbench"  # relative paths are relative to the repository root
@@ -96,6 +97,8 @@ def _validate(spec: GridSpec) -> None:
             raise ValueError(f"rules: unknown cost class {rule.cost!r}")
     if spec.default_cost not in spec.cost_classes:
         raise ValueError(f"default_cost: unknown cost class {spec.default_cost!r}")
+    if not spec.distill or len(set(spec.distill)) != len(spec.distill):
+        raise ValueError(f"distill: needs distinct values from [false, true], got {spec.distill}")
     for name, cls in spec.cost_classes.items():
         if cls.slots > spec.gpu_slots or cls.workers > spec.worker_budget:
             raise ValueError(f"cost class {name!r} exceeds the GPU / worker budget and could never run")

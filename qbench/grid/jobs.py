@@ -51,9 +51,9 @@ def _job(spec: GridSpec, dataset: str, model: str, method: str, kd: bool) -> Job
 
 def expand(spec: GridSpec) -> list[Job]:
     """All jobs in scheduling order: every FP run first (they are the teachers), then dataset by dataset the
-    methods without and with distillation."""
+    methods with each ``distill`` setting."""
     cells = [(d, m) for d in spec.datasets for m in spec.models]
     jobs = [_job(spec, d, m, "fp", False) for d, m in cells]
     for d, m in cells:
-        jobs += [_job(spec, d, m, method, kd) for method in spec.methods for kd in (False, True)]
+        jobs += [_job(spec, d, m, method, kd) for method in spec.methods for kd in spec.distill]
     return jobs
