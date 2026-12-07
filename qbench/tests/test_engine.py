@@ -71,6 +71,27 @@ def test_resume_is_exact(synth_cfg: Config, cuda: torch.device, monkeypatch: pyt
     _assert_same_run(synth_cfg.run_dir.parent / "full", synth_cfg.run_dir.parent / "resumed")
 
 
+def test_resume_after_stop_between_metrics_and_checkpoint_is_exact(synth_cfg: Config, cuda: torch.device,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run stopped after logging an epoch but before checkpointing it redoes that epoch: no record lost or repeated."""
+    Trainer(_with(synth_cfg, run={"name": "full"}), cuda).fit()
+    cfg = _with(synth_cfg, run={"name": "resumed"})
+    original = Trainer._save
+
+    def save_or_stop(self: Trainer, run, epoch: int, is_best: bool) -> None:
+        if epoch == 1:
+            raise Interrupt
+        original(self, run, epoch, is_best)
+
+    with monkeypatch.context() as m:
+        m.setattr(Trainer, "_save", save_or_stop)
+        with pytest.raises(Interrupt):
+            Trainer(cfg, cuda).fit()
+    assert len((cfg.run_dir / "metrics.jsonl").read_text().splitlines()) == 2
+    Trainer(_with(cfg, run={"resume": True}), cuda).fit()
+    _assert_same_run(synth_cfg.run_dir.parent / "full", cfg.run_dir)
+
+
 class _Scaled(nn.Conv2d):
     """Stage-1 layer of the two-stage test method: a conv with a learned output scale."""
 

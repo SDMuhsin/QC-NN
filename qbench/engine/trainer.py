@@ -121,9 +121,10 @@ class Trainer:
                   "lr_start": lr, "train": train, "val": val,
                   "method": method.stats(self.model), "train_time_s": train_s,
                   "train_img_s": images / train_s, "epoch_time_s": time.time() - t0}
-        self._save(run, epoch, is_best)
+        # Metrics before the checkpoint: a run stopped in between resumes at this epoch and truncates its record.
         run.log_epoch(record)
         run.write_json("summary.json", self._summary_dict(val, epoch))
+        self._save(run, epoch, is_best)
         print(f"epoch {epoch} [{ctx.stage.name}] train loss {train['loss']:.4f} acc {train['acc1']:.2f} | "
               f"val loss {val['loss']:.4f} acc1 {val['acc1']:.2f} acc5 {val['acc5']:.2f} | "
               f"{record['train_img_s']:.0f} img/s, {record['epoch_time_s']:.0f} s", flush=True)
