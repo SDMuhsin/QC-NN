@@ -94,7 +94,8 @@ def _widen_fasternet(model: nn.Module, rep_beta: int) -> None:
             module.dim_untouched *= rep_beta
 
 
-_WIDEN: dict[str, Callable[[nn.Module, int], None]] = {"resnet18": _widen_resnet, "fasternet_t0": _widen_fasternet}
+_WIDEN: dict[str, Callable[[nn.Module, int], None]] = {"resnet18": _widen_resnet, "fasternet_t0": _widen_fasternet,
+                                                       "fasternet_t0_bn": _widen_fasternet}
 
 
 def _es_bnext(model: nn.Module, rep_beta: int) -> nn.Module:

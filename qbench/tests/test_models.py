@@ -44,3 +44,28 @@ def test_bnext_is_real_valued() -> None:
 
     model = build_model("bnext_tiny", get_dataset_spec("cifar10"))
     assert not any(isinstance(m, (HardBinaryConv, HardSign)) for m in model.modules())
+
+
+def test_fasternet_t0_bn_is_fasternet_t0_with_a_batchnorm_after_every_conv() -> None:
+    from qbench.methods.qc.layer import convs_read_by_batchnorm
+    from qbench.models.fasternet import PRE_HEAD_BN_WEIGHT
+
+    cifar = get_dataset_spec("cifar10")
+    torch.manual_seed(0)
+    base = build_model("fasternet_t0", cifar)
+    torch.manual_seed(0)
+    ours = build_model("fasternet_t0_bn", cifar)
+    convs = lambda m: [n for n, c in m.named_modules() if isinstance(c, nn.Conv2d)]  # noqa: E731
+    assert len(convs_read_by_batchnorm(base, convs(base), 3)) == len(convs(base)) - 27
+    assert convs_read_by_batchnorm(ours, convs(ours), 3) == set(convs(ours))
+    new = {n: m for n, m in ours.named_modules() if n.endswith(("mlp.4", "partial_conv3.1", "avgpool_pre_head.2"))}
+    assert len(new) == 27 and all(isinstance(m, nn.BatchNorm2d) for m in new.values())
+    weights = {"mlp.4": 0.0, "partial_conv3.1": 1.0, "avgpool_pre_head.2": PRE_HEAD_BN_WEIGHT}
+    for name, bn in new.items():
+        weight = next(w for suffix, w in weights.items() if name.endswith(suffix))
+        assert torch.all(bn.weight == weight) and torch.all(bn.bias == 0)
+    renamed = {k.replace("partial_conv3.", "partial_conv3.0."): v for k, v in base.state_dict().items()}
+    state = ours.state_dict()
+    assert all(torch.equal(state[k], v) for k, v in renamed.items())  # the same initial weights otherwise
+    assert set(state) - set(renamed) == {f"{n}.{t}" for n in new for t in
+                                         ("weight", "bias", "running_mean", "running_var", "num_batches_tracked")}

@@ -19,7 +19,7 @@ from qbench.methods.binary.esbnn import binary_convs, forward_kernel
 from qbench.models import build_model, get_model_spec
 from qbench.tests.test_engine import _assert_same_run, _train_interrupted, _with
 
-MODELS = ["resnet18", "bnext_tiny", "fasternet_t0"]
+MODELS = ["resnet18", "bnext_tiny", "fasternet_t0", "fasternet_t0_bn"]
 RECIPES = {"cyclebnn": ("adamw", 1e-3, 1e-5, "cosine"), "esbnn": ("adamw", 1e-3, 0.0, "cosine"),
            "fsg": ("adam", 1e-3, 0.0, "step")}
 

@@ -9,8 +9,8 @@ the geometry of the replaced conv.  Additions, both needed only by models whose 
   way) and the conv uses its first ``cout`` rows.  The extra rows' latents start at 0 and get no gradient.
 * **A BatchNorm after every QC conv** (:func:`qc_unit`).  The source's unit is ``ConvBN`` (``qc18.model``): the
   BatchNorm is the per-output-channel scale (and bias) of the QC weight ``{-1, 0, 1} x scale``, and the {0, 1}
-  activations need no scale of their own because of it.  Convs whose output no BatchNorm reads (FasterNet's partial
-  conv, second MLP conv and pre-head conv: 27 convs) get one.  A bare learnable scale instead is unstable: on MNIST
+  activations need no scale of their own because of it.  Convs whose output no BatchNorm reads (``fasternet_t0``'s
+  partial conv, second MLP conv and pre-head conv: 27 convs; ``fasternet_t0_bn`` has these BatchNorms) get one.  A bare learnable scale instead is unstable: on MNIST
   FasterNet-T0, stage 2 (binary inputs, SGD lr 0.1) grew the scale of the first block's second MLP conv 0.74 -> 229
   within 160 steps and the residual stream ~100x (val 36-47 %); its gradient is the correlation with an
   un-normalised integer sum.

@@ -10,7 +10,7 @@ from qbench.methods import METHODS, build_method, replace_layers, target_layers
 from qbench.models import build_model, get_model_spec
 
 
-@pytest.mark.parametrize("model_name", ["resnet18", "bnext_tiny", "fasternet_t0"])
+@pytest.mark.parametrize("model_name", ["resnet18", "bnext_tiny", "fasternet_t0", "fasternet_t0_bn"])
 def test_policy_excludes_first_and_last_by_default(model_name: str) -> None:
     spec = get_model_spec(model_name)
     model = build_model(model_name, get_dataset_spec("cifar10"))

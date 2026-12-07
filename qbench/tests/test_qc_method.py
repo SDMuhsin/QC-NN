@@ -24,7 +24,7 @@ from qbench.tests.test_engine import _assert_same_run, _train_interrupted, _with
 from qc18.model import QCResNet18
 from qc18b.binact import binarize
 
-MODELS = ["resnet18", "bnext_tiny", "fasternet_t0"]
+MODELS = ["resnet18", "bnext_tiny", "fasternet_t0", "fasternet_t0_bn"]
 
 
 def _method(model_name: str, epochs: int = 5, *extra: str):  # noqa: ANN202

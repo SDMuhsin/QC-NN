@@ -14,6 +14,7 @@ import dataclasses
 import json
 import os
 import signal
+import sys
 from pathlib import Path
 
 import torch
@@ -26,6 +27,13 @@ def _device() -> torch.device:
     if not torch.cuda.is_available():
         raise RuntimeError("qbench needs a CUDA device (select one with CUDA_VISIBLE_DEVICES)")
     return torch.device("cuda", 0)
+
+
+def _exit_on_sigterm() -> None:
+    """Turn SIGTERM into ``SystemExit`` so the process exits through the interpreter and takes its DataLoader workers
+    with it.  Under the default action the process dies at once; its workers notice, but a worker whose result pipe
+    is full then blocks for ever joining its queue's feeder thread (the loader never set its done event), an orphan."""
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
 
 
 def _resolve(args: argparse.Namespace) -> Config:
@@ -130,4 +138,5 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(fn=_report)
 
     args = parser.parse_args(argv)
+    _exit_on_sigterm()  # the grid scheduler installs its own handler (stop launching, forward SIGTERM to its jobs)
     args.fn(args)

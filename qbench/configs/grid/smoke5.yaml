@@ -5,7 +5,7 @@ out_root: runs/qbench
 seed: 0
 epochs: 5  # total per run; multi-stage methods (qc) split these epochs over their stages
 datasets: [mnist, cifar10, cifar100, imagenet]
-models: [resnet18, bnext_tiny, fasternet_t0]
+models: [resnet18, bnext_tiny, fasternet_t0_bn]  # FasterNet-T0 with a BatchNorm after every conv (the quantized methods need the conv + BN unit)
 methods: [ttq, pttq, ema_pttq, attq, cyclebnn, esbnn, fsg, qc]
 distill: [true]  # KD on for every method (fairness: QC's recipe uses KD)
 

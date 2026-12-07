@@ -14,7 +14,7 @@ from qbench.models import build_model, get_model_spec
 from qbench.tests.test_engine import _assert_same_run, _train_interrupted, _with
 
 NAMES = ["ttq", "pttq", "ema_pttq", "attq"]
-MODELS = ["resnet18", "bnext_tiny", "fasternet_t0"]
+MODELS = ["resnet18", "bnext_tiny", "fasternet_t0", "fasternet_t0_bn"]
 RECIPES = {"ttq": ("adamax", 1e-4), "pttq": ("adamax", 5e-6), "ema_pttq": ("adamax", 5e-6), "attq": ("adamax", 1e-3)}
 
 
@@ -64,6 +64,32 @@ def test_swap_groups_and_two_steps(name: str, model_name: str) -> None:
     assert stats["ternary_ok"] == 1.0 and 0.0 < stats["sparsity"] < 1.0
     assert sum(k.startswith("sparsity/") for k in stats) == len(targets)
     assert all(isinstance(v, float) for v in stats.values())
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_fasternet_residual_stream_needs_a_batchnorm_after_every_conv(name: str) -> None:
+    """Ternary kernels ({-1, 0, 1} x a per-layer scale, TTQ: max |w| = 1) without a following BatchNorm: FasterNet-T0's
+    second MLP convs write the unscaled sums into the residual stream, which ends > 10x the FP network's; with a
+    BatchNorm after every conv (``fasternet_t0_bn``) it stays at the FP scale."""
+    x = torch.randn(8, 3, 32, 32)
+    for model_name, low, high in (("fasternet_t0", 10, float("inf")), ("fasternet_t0_bn", 0.5, 2)):
+        torch.manual_seed(0)
+        fp = build_model(model_name, get_dataset_spec("cifar10"))
+        torch.manual_seed(0)  # the same initial weights
+        _, _, method, model, _, ctx = _setup(name, model_name)
+        method.on_step_start(ctx)
+        stds = []
+        for net in (fp, model):
+            for bn in net.modules():  # not the zero-initialised residual-branch BatchNorms: a trained network's
+                if isinstance(bn, torch.nn.BatchNorm2d):
+                    torch.nn.init.ones_(bn.weight)
+            out = {}
+            handle = net.stages[-1].register_forward_hook(lambda module, inputs, output: out.update(y=output))
+            with torch.no_grad():
+                net.train()(x)
+            handle.remove()
+            stds.append(float(out["y"].std()))
+        assert low < stds[1] / stds[0] < high, (model_name, stds)
 
 
 @pytest.mark.parametrize("name", NAMES)

@@ -38,7 +38,7 @@ Use `CUDA_VISIBLE_DEVICES` to pick the GPU; one run uses one GPU.
 | `configs/data/<dataset>.yaml` | dataset preset: root, batch size, workers, validation holdout size |
 | `configs/method/<method>.yaml` | the method's own recipe (`common`, per-dataset `datasets.<name>`, per-model `models.<name>`) |
 | `data/` | dataset registry (`mnist`, `cifar10`, `cifar100`, `imagenet`), transforms, holdout split, loaders |
-| `models/` | model registry (`resnet18`, `bnext_tiny`, `fasternet_t0`) and thin wrappers around the sources |
+| `models/` | model registry (`resnet18`, `bnext_tiny`, `fasternet_t0`, `fasternet_t0_bn`) and thin wrappers around the sources |
 | `third_party/` | vendored source files, verbatim, with origin / commit / license headers |
 | `methods/` | `Method` interface (`base.py`), layer policy (`layers.py`), registry, `fp.py`, `ternary/` (TTQ family), `binary/` (CycleBNN, ES-BNN, FSG), `qc/` (ours) |
 | `distill/` | KD loss, frozen teacher loading, `Distiller` (with a feature-term hook), block-level feature / attention terms |
@@ -96,6 +96,7 @@ most 64 pixels (MNIST / CIFAR); the ImageNet form is used for ImageNet.
 | `resnet18` | torchvision `resnet18` | unchanged (11.69 M) | 3x3/1 stem, no max-pool: the standard CIFAR ResNet-18 (11.17 M) | all convs except the stem (19) |
 | `bnext_tiny` | hpi-xnor/BNext `BNext(size="tiny")` @ dfcf347 | real-valued, stem stride 2 (30.86 M) | stem stride 1 (source's CIFAR geometry) | the 31 binary-conv positions |
 | `fasternet_t0` | JierunChen/FasterNet `FasterNet` + `cfg/fasternet_t0.yaml` @ 25b5dc7 | unchanged (3.91 M) | 4x4/4 patch embed -> 3x3/1 conv | all convs except the stem |
+| `fasternet_t0_bn` | `fasternet_t0` + a BatchNorm after each of the 27 convs no BatchNorm reads | 3.91 M (+7,860 BatchNorm parameters, foldable into the convs) | as `fasternet_t0` | as `fasternet_t0` |
 
 Changes to the sources (also in each wrapper's docstring):
 
@@ -112,6 +113,17 @@ Changes to the sources (also in each wrapper's docstring):
   source's init for that layer.  `in_chans=1` is used for MNIST.
 * **FasterNet's pre-head 1x1 conv.**  `avgpool_pre_head` (num_features -> 1280) belongs to the body, not to the
   "last layer".
+* **`fasternet_t0_bn`: a BatchNorm after every conv.**  FasterNet-T0 has 27 convs whose output no BatchNorm reads
+  (13 partial convs, 13 second MLP convs, the pre-head conv).  The binary / ternary methods assume conv + BatchNorm
+  units: their kernels are {-1, 0, 1} times at most a per-layer scale (TTQ renormalises its kernel to max |w| = 1
+  every step; ES-BNN's and CycleBNN's are plain signs), and the BatchNorm supplies the per-channel scale.  In
+  `fasternet_t0` the second MLP conv adds the unscaled quantized sum to the residual stream: at the TTQ / pTTQ / aTTQ /
+  FSG initialisation from the FP checkpoint the residual stream is 10-150x the FP one after the last block (train
+  mode; in eval mode, with the FP BatchNorm statistics, the error compounds to logits ~1e9), and every method except
+  QC (which inserts these BatchNorms itself) collapses to chance.  `fasternet_t0_bn` is the shared model for every
+  method, FP included.  The BatchNorms that end a residual branch start with weight 0 (`zero_init_residual`), the
+  pre-head one with 0.1, the partial-conv ones with 1; with weight 1 everywhere the FP network trains far worse
+  (CIFAR-10, 5 epochs: 47.8 % vs 65.8 %; source network 61.4 %; details in `models/fasternet.py`).
 
 `tests/test_source_parity.py` imports the original modules from `./temp` and checks four things:
 * The vendored files are byte-identical to the sources below their header.
@@ -322,10 +334,10 @@ BNext's sign position) in front of every `binary_conv`, reading `move(x)`.  Fast
 activation directly before a QC conv in an `nn.Sequential` (MLP GELU) is replaced by `BinAct`, otherwise `BinAct` is
 inserted in front of the conv (partial conv, first MLP conv, patch merging, pre-head conv).  Every QC-conv input is
 binary in all three.  `QCConv` additionally pads output channels to a multiple of b (FasterNet's 10 / 20-channel
-partial convs; padded rows unused), and a QC conv whose output no BatchNorm reads (27 FasterNet convs: partial convs,
-second MLP convs, pre-head conv; detected by one dummy forward) becomes the source's ConvBN unit `(QCConv,
-BatchNorm2d)`: the BatchNorm is the per-channel scale of the QC weight `{-1, 0, 1} x scale`.  A bare learnable scale
-instead diverged in stage 2 (MNIST FasterNet-T0, SGD lr 0.1: one scale 0.74 -> 229 in 160 steps, residual stream
+partial convs; padded rows unused), and a QC conv whose output no BatchNorm reads (27 `fasternet_t0` convs: partial
+convs, second MLP convs, pre-head conv; none in `fasternet_t0_bn`; detected by one dummy forward) becomes the
+source's ConvBN unit `(QCConv, BatchNorm2d)`: the BatchNorm is the per-channel scale of the QC weight
+`{-1, 0, 1} x scale`.  A bare learnable scale instead diverged in stage 2 (MNIST FasterNet-T0, SGD lr 0.1: one scale 0.74 -> 229 in 160 steps, residual stream
 ~100x, val 36-47 %).
 
 **Equivalence tests** (`tests/test_qc_equivalence.py`, against `qc18` / `qc18b` on ResNet-18 with `quantize_first`,
