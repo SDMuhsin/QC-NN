@@ -13,6 +13,31 @@ import qc18.train
 
 from .consensus import Controller
 
+def run(bind=None, epoch_start=None, step=None):
+    """Install a qc18.train.Snapper subclass whose __init__ (after the model and optimisers exist, before the first
+    step) calls bind(model), and whose per-epoch / per-step hooks call epoch_start(ep) / step(); then run
+    qc18b.train_bin on the current sys.argv.  None callbacks are skipped."""
+
+    class Snapper(qc18.train.Snapper):         # the trainer's per-step / per-epoch hook object
+        def __init__(self, a, model):
+            super().__init__(a, model)
+            if bind is not None:
+                bind(model)
+
+        def epoch_start(self, ep):
+            super().epoch_start(ep)
+            if epoch_start is not None:
+                epoch_start(ep)
+
+        def step(self, ep, i):
+            super().step(ep, i)
+            if step is not None:
+                step()
+
+    qc18.train.Snapper = Snapper
+    runpy.run_module("qc18b.train_bin", run_name="__main__")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(allow_abbrev=False)
     p.add_argument("--live", default="hard", choices=["hard", "sticky"])
@@ -24,19 +49,8 @@ if __name__ == "__main__":
     sys.argv = sys.argv[:1] + rest
     ctl = Controller(x.live, x.delta, x.tau, x.freeze[0], x.freeze[1], x.win)
 
-    class Snapper(qc18.train.Snapper):         # the trainer's per-step / per-epoch hook object
-        def __init__(self, a, model):
-            super().__init__(a, model)
-            ctl.bind(model)
-            print(f"consensus {vars(x)}", flush=True)
+    def bind(model):
+        ctl.bind(model)
+        print(f"consensus {vars(x)}", flush=True)
 
-        def epoch_start(self, ep):
-            super().epoch_start(ep)
-            ctl.epoch_start(ep)
-
-        def step(self, ep, i):
-            super().step(ep, i)
-            ctl.step()
-
-    qc18.train.Snapper = Snapper
-    runpy.run_module("qc18b.train_bin", run_name="__main__")
+    run(bind, ctl.epoch_start, ctl.step)
