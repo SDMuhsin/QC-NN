@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset, Subset
 
@@ -67,11 +68,15 @@ def build_train_data(cfg: DataConfig) -> TrainData:
 
 
 def unaugmented_train_loader(data: TrainData, cfg: DataConfig, n: int, batch_size: int) -> DataLoader:
-    """The first ``n`` training images in split order with the eval transform, unshuffled (e.g. BatchNorm
-    recalibration on clean training images).  Never touches the validation or test images."""
+    """About ``n`` training images with the eval transform, unshuffled (BatchNorm recalibration on clean training
+    images): a class-balanced random subset (``max(1, n // classes)`` per class) of the training indices, a function of
+    the data config's ``split_seed`` only, so every run with the same data config sees the same images.  Never touches
+    the validation or test images."""
     train = data.train.dataset  # Subset(official train set with the train transform, train indices)
-    images = Subset(_with_transform(train.dataset, data.spec.eval_transform()), list(train.indices[:n]))
-    return _loader(images, cfg, batch_size, False)
+    base = train.dataset
+    per_class = max(1, n // data.spec.num_classes)
+    indices = subsample(base.targets, np.asarray(train.indices), per_class, cfg.split_seed)
+    return _loader(Subset(_with_transform(base, data.spec.eval_transform()), indices.tolist()), cfg, batch_size, False)
 
 
 def build_test_loader(cfg: DataConfig) -> DataLoader:

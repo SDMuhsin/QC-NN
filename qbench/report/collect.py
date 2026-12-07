@@ -27,7 +27,8 @@ class Epoch:
 
 @dataclass
 class RunSummary:
-    """A run's outcome: validation accuracy per epoch, timing and the method's statistics of the last epoch."""
+    """A run's outcome: validation accuracy per epoch, the trainer's best epoch (``summary.json``: the best selectable
+    and deployable epoch), timing and the method's statistics of that best epoch."""
 
     dataset: str
     model: str
@@ -38,8 +39,10 @@ class RunSummary:
     status: str  # scheduler status (pending / running / done / failed / blocked), or ``MISSING``
     history: list[Epoch] = field(default_factory=list)
     s_per_epoch: float = math.nan  # mean wall-clock seconds of one epoch (train + validation)
-    stats: dict[str, float] = field(default_factory=dict)  # method statistics of the last epoch
+    stats: dict[str, float] = field(default_factory=dict)  # method statistics of the best epoch
     finite: bool = True  # every logged number is finite
+    best_epoch: int = -1  # the trainer's best epoch (-1: none selected yet)
+    best_acc: float = math.nan  # its validation top-1
 
     @property
     def key(self) -> str:
@@ -50,11 +53,6 @@ class RunSummary:
     def epochs_done(self) -> int:
         """Number of epochs with a record."""
         return len(self.history)
-
-    @property
-    def best_acc(self) -> float:
-        """Best validation top-1 over the epochs (NaN without epochs)."""
-        return max((e.val_acc for e in self.history), default=math.nan)
 
     @property
     def last_acc(self) -> float:
@@ -77,28 +75,32 @@ def _numbers(obj: Any) -> list[float]:
 
 
 def method_stats(stats: dict[str, float]) -> dict[str, float]:
-    """The headline statistics of a method's per-epoch ``stats``: mean over the per-layer ``<prefix>/<layer>`` entries
-    for ``sparsity`` and ``plus_one``, and the scalar entries the anomaly checks read."""
-    out: dict[str, float] = {}
-    for prefix in ("sparsity", "plus_one"):
-        values = [v for k, v in stats.items() if k.startswith(prefix + "/")]
-        if values:
-            out[prefix] = statistics.fmean(values)
-    for key in ("ones", "qc_proof", "ternary_ok", "ternary_max_distinct", "nonbinary_input_frac"):
-        if key in stats:
-            out[key] = stats[key]
-    return out
+    """The headline statistics of a method's per-epoch ``stats``: the weight-weighted scalars ``sparsity`` / ``plus_one``
+    the methods log, and the scalar entries the anomaly checks read."""
+    keys = ("sparsity", "plus_one", "ones", "qc_proof", "ternary_ok", "ternary_max_distinct", "nonbinary_input_frac")
+    return {k: stats[k] for k in keys if k in stats}
+
+
+def _best(run: RunDir) -> tuple[int, float]:
+    """``(epoch, val top-1)`` of ``summary.json``'s best; ``(-1, nan)`` without one."""
+    if not run.summary.exists():
+        return -1, math.nan
+    best = json.loads(run.summary.read_text())["best"]
+    return (best["epoch"], best["val_acc1"]) if best["epoch"] >= 0 else (-1, math.nan)
 
 
 def summarize(job: Job, spec: GridSpec, status: str) -> RunSummary:
     """Read ``job``'s run directory."""
-    records = RunDir(job.run_dir).records()
+    run = RunDir(job.run_dir)
+    records = run.records()
+    best_epoch, best_acc = _best(run)
+    at_best = next((r for r in records if r["epoch"] == best_epoch), None)
     history = [Epoch(r["epoch"], r["stage"], r["val"]["acc1"], r["train"]["acc1"]) for r in records]
     times = [r["epoch_time_s"] for r in records]
     return RunSummary(job.dataset, job.model, job.method, job.kd, get_dataset_spec(job.dataset).num_classes,
                       spec.epochs, status, history, statistics.fmean(times) if times else math.nan,
-                      method_stats(records[-1]["method"]) if records else {},
-                      all(math.isfinite(x) for r in records for x in _numbers(r)))
+                      method_stats(at_best["method"]) if at_best else {},
+                      all(math.isfinite(x) for r in records for x in _numbers(r)), best_epoch, best_acc)
 
 
 def collect(spec: GridSpec, jobs: list[Job]) -> list[RunSummary]:

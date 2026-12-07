@@ -15,10 +15,12 @@ from qbench.results.rundir import RunDir
 def _run(method: str = "ttq", kd: bool = False, accs: tuple[float, ...] = (50, 60, 70), train: float | None = None,
          stage: tuple[int, ...] | None = None, secs: float = 10.0, num_classes: int = 10, status: str = "done",
          stats: dict[str, float] | None = None, dataset: str = "cifar10", model: str = "resnet18",
-         finite: bool = True) -> RunSummary:
+         finite: bool = True, select: tuple[bool, ...] = (True,) * 99) -> RunSummary:
     stages = stage or (0,) * len(accs)
     history = [Epoch(i, stages[i], a, a + 5 if train is None else train) for i, a in enumerate(accs)]
-    return RunSummary(dataset, model, method, kd, num_classes, 3, status, history, secs, stats or {}, finite)
+    return RunSummary(dataset, model, method, kd, num_classes, 3, status, history, secs, stats or {}, finite,
+                      *max(((e.epoch, e.val_acc) for e in history if select[e.epoch]), key=lambda t: t[1],
+                           default=(-1, math.nan)))
 
 
 def _rules(runs: list[RunSummary]) -> set[tuple[str, str]]:
@@ -38,6 +40,11 @@ def test_missing_failed_incomplete_and_nan_runs() -> None:
     assert {("cifar10/resnet18/ttq", "missing"), ("cifar10/resnet18/pttq", "failed"),
             ("cifar10/resnet18/attq", "incomplete"), ("cifar10/resnet18/esbnn", "non-finite")} <= got
     assert not any(rule == "incomplete" and run.endswith(("/qc", "/fsg")) for run, rule in got)  # queued / running
+
+
+def test_done_run_without_a_selectable_epoch_is_flagged() -> None:
+    assert ("cifar10/resnet18/esbnn", "no-best") in _rules([_run("esbnn", select=(False,) * 3)])
+    assert ("cifar10/resnet18/esbnn", "no-best") not in _rules([_run("esbnn")])
 
 
 def test_chance_and_above_fp_and_train_val_gap() -> None:
@@ -77,10 +84,24 @@ def test_epoch_time_outliers_are_relative_to_the_same_dataset_and_model() -> Non
     assert got == {("cifar10/resnet18/fsg", "slow")}
 
 
-def test_method_stats_headlines() -> None:
-    stats = {"sparsity/a": 0.2, "sparsity/b": 0.4, "ones": 0.3, "plus_one/a": 0.5, "other": 1.0}
-    got = method_stats(stats)
-    assert math.isclose(got["sparsity"], 0.3) and got["plus_one"] == 0.5 and got["ones"] == 0.3 and "other" not in got
+def test_method_stats_headlines_are_the_logged_weighted_scalars() -> None:
+    stats = {"sparsity/a": 0.2, "sparsity/b": 0.4, "sparsity": 0.25, "ones": 0.3, "plus_one": 0.5, "other": 1.0}
+    assert method_stats(stats) == {"sparsity": 0.25, "plus_one": 0.5, "ones": 0.3}
+
+
+def test_best_is_the_trainers_not_the_max_over_epochs(tmp_path: Path) -> None:
+    raw = {"name": "t", "out_root": str(tmp_path), "datasets": ["mnist"], "models": ["resnet18"], "methods": ["ttq"],
+           "epochs": 3}
+    (tmp_path / "spec.yaml").write_text(yaml.safe_dump(raw))
+    spec = load_spec(tmp_path / "spec.yaml")
+    run = RunDir(expand(spec)[0].run_dir)
+    run.path.mkdir(parents=True)
+    for e, acc in enumerate((90.0, 97.0, 95.0)):  # epoch 1 is not selectable / deployable: the trainer's best is 2
+        run.log_epoch({"epoch": e, "stage": 0, "train": {"acc1": acc + 1}, "val": {"acc1": acc},
+                       "method": {"sparsity": 0.1 * e}, "epoch_time_s": 4.0})
+    run.write_json("summary.json", {"best": {"epoch": 2, "val_acc1": 95.0}})
+    got = collect(spec, expand(spec))[0]
+    assert got.best_acc == 95.0 and got.best_epoch == 2 and got.stats["sparsity"] == 0.2 and got.last_acc == 95.0
 
 
 def test_collect_and_write_report_from_run_directories(tmp_path: Path) -> None:
@@ -91,6 +112,7 @@ def test_collect_and_write_report_from_run_directories(tmp_path: Path) -> None:
     jobs = expand(spec)
     run = RunDir(jobs[0].run_dir)  # fp: finished
     run.path.mkdir(parents=True)
+    run.write_json("summary.json", {"best": {"epoch": 1, "val_acc1": 95.0}})
     for e, acc in enumerate((90.0, 95.0)):
         run.log_epoch({"epoch": e, "stage": 0, "train": {"acc1": acc + 1}, "val": {"acc1": acc}, "method": {},
                        "epoch_time_s": 4.0})

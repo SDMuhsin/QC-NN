@@ -130,8 +130,9 @@ def test_every_qc_conv_input_is_binary(model_name: str, cuda: torch.device) -> N
 def test_fp_blocks_keep_full_precision_inputs(model_name: str, cuda: torch.device) -> None:
     method, model = _prepared(model_name, 1, cuda, "method.params.fp_blocks=[1]")
     block = get_model_spec(model_name).blocks(build_model(model_name, get_dataset_spec("cifar10")))[1] + "."
-    model.train()
-    inputs = _conv_inputs(model, torch.randn(4, 3, 32, 32, device=cuda))
+    model.eval()  # the statistics are measured on the deployed (eval-mode) network
+    with torch.no_grad():
+        inputs = _conv_inputs(model, torch.randn(4, 3, 32, 32, device=cuda))
     fp = {n for n in inputs if n.startswith(block)}
     assert fp and method.stats(model)["binary_inputs"] == len(inputs) - len(fp)
     for name, v in inputs.items():

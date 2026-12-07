@@ -139,6 +139,7 @@ Changes to the sources (also in each wrapper's docstring):
 |---|---|
 | `Params` (dataclass) | method-specific `method.params`, validated (unknown keys are errors) |
 | `stages()` | list of `Stage(name, epochs, optim, sched, select_best)`; each stage gets a fresh optimizer / schedule; epochs of a `select_best=False` stage (an intermediate network) are never the run's best checkpoint |
+| `deployable(model)` | whether the network is the deployed one (ES-BNN: every quantized kernel exactly +-1); only deployable epochs of a `select_best` stage can be the best checkpoint (default: always) |
 | `prepare(model, stage)` | structural change when entering a stage (swap `target_layers(model)` for quantized layers); must be replayable (resume / eval) |
 | `load_init(model, state)` | how `model.init` weights are loaded (default: strict, into the unprepared FP model) |
 | `on_stage_start(ctx)` | weight- or data-dependent set-up when a stage really starts (e.g. thresholds from FP weights) |
@@ -318,13 +319,14 @@ three were extracted from `main()` by pure code motion, proven by a test that tr
 | `bin` (the rest) | + every QC-conv input `BinAct` {0, 1} (clip STE, K 0.6, w 1, learnable thresholds from 0), pre-activation wiring | the same, fresh optimisers / schedule, continues from stage 1 | `qc18b/final_bin.sh bin` |
 
 Every epoch, as `qc18.train.main`: tau from the tau schedule (Gibbs estimator only), hard coefficients refreshed into
-`v` at the end (eval mode and checkpoints use `v`), flip rate, BatchNorm statistics recalibrated on the first 10k
-unaugmented training images (`bn_recal_images`; batches of 500, exact average) before validation.  The best
+`v` at the end (eval mode and checkpoints use `v`), flip rate, BatchNorm statistics recalibrated on 10k
+unaugmented training images (`bn_recal_images`; a class-balanced random subset fixed by `data.split_seed`; batches of 500,
+exact average) before validation.  The best
 checkpoint is chosen among stage-2 epochs only.  Options (off in the final recipe): `fp_blocks` (`--fp-blocks`),
 `bn_opt=adam` (`--bn-opt`), `estimator=gibbs`, `ste` shapes, `stage1_fraction=1` (QC weights only).  `stats()`:
 coefficient / block occupancy (`coef_nonzero`, `coef_zero`, `block_nonzero`, `shifts_per_block`, per layer),
 `flip_rate` of `v` per epoch, `qc_proof` (every layer proven QC every epoch, else the run fails), stage 2: fraction of
-ones of every QC-conv input (`ones/<layer>`, mean `ones`), `nonbinary_input_frac` (max over binary inputs; 0) and
+ones of every QC-conv input (`ones/<layer>`, mean `ones`; eval mode over the epoch's validation pass), `nonbinary_input_frac` (max over binary inputs; 0) and
 `binary_inputs` (count).
 
 **Model mapping** (`wiring.py`).  ResNet-18: the source wiring exactly (each block's binarizer `b1` reads the pre-ReLU
@@ -448,7 +450,7 @@ and schedules them (`grid/scheduler.py`):
   blocks its dependants (state in `grid_<name>_state.json`, one log per run in `grid_<name>_logs/`).  Running the command
   again retries failed runs.  The scheduler stops its jobs on SIGTERM; start it detached with `setsid nohup`.
 * `python -m qbench report SPEC.yaml` writes `grid_<name>_summary.md / .csv` (best / last validation accuracy, epochs, s / epoch,
-  method statistics) and an ANOMALIES section (`report/anomalies.py`: missing / failed / non-finite runs, accuracy at chance + 2,
-  a quantized run above its FP run by more than 1 point, KD vs no KD differing by more than 15 points, an accuracy fall of more
+  method statistics at the best epoch; best = the trainer's `summary.json` best) and an ANOMALIES section (`report/anomalies.py`: missing / failed / non-finite runs, accuracy at chance + 2,
+  a finished run without any selectable / deployable epoch, a quantized run above its FP run by more than 1 point, KD vs no KD differing by more than 15 points, an accuracy fall of more
   than 20 points between epochs of one stage, train - validation accuracy above 30 points, a ternary layer with more than 3
   values, a binary input outside {0, 1}, a failed QC proof, s / epoch above 3x the median of the same dataset and model).

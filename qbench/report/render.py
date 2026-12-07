@@ -31,9 +31,12 @@ def _fmt(value: object, column: str) -> str:
 def markdown(spec: GridSpec, runs: list[RunSummary], anomalies: list[Anomaly]) -> str:
     """The report text."""
     lines = [f"# Grid {spec.name}: {len(runs)} runs, {spec.epochs} epochs", "",
-             "Accuracies are top-1 on the held-out validation split (%).  `sparsity`: mean fraction of zero weights; "
-             "`plus_one`: mean fraction of +1 weights; `ones`: mean fraction of ones in the binary activations; "
-             "`qc_proof`: 1 = every QC layer passed the structure proof.", "", f"## ANOMALIES ({len(anomalies)})", ""]
+             "Accuracies are top-1 on the held-out validation split (%); `best_val_acc` is the trainer's best "
+             "selectable, deployable epoch (`summary.json`).  `sparsity`, `plus_one`, `ones`, `qc_proof` are taken at that "
+             "best epoch: `sparsity`: fraction of zero quantized weights over all layers (weight-weighted); `plus_one`: "
+             "fraction of +1 quantized weights (weight-weighted); `ones`: mean over the binary QC-conv inputs of the "
+             "fraction of ones, measured in eval mode on the validation images; `qc_proof`: 1 = every QC layer "
+             "passed the structure proof.", "", f"## ANOMALIES ({len(anomalies)})", ""]
     lines += [f"- `{a.run}` **{a.rule}**: {a.detail}" for a in anomalies] or ["none"]
     lines += ["", "## Results", "", "| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
     lines += ["| " + " | ".join(_fmt(row[c], c) for c in COLUMNS) + " |" for row in map(_row, runs)]

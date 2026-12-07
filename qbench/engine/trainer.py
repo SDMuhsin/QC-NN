@@ -114,7 +114,7 @@ class Trainer:
         train_s = time.time() - t0
         images = train.pop("images")
         val = evaluate(self.model, self.data.val, self.to_device, cfg.train.amp)
-        is_best = ctx.stage.select_best and val["acc1"] > self.best["val_acc1"]
+        is_best = ctx.stage.select_best and method.deployable(self.model) and val["acc1"] > self.best["val_acc1"]
         if is_best:
             self.best = {"epoch": epoch, "val_acc1": val["acc1"], "val_acc5": val["acc5"], "val_loss": val["loss"]}
         record = {"epoch": epoch, "stage": ctx.stage_index, "stage_name": ctx.stage.name,
@@ -178,11 +178,11 @@ class Trainer:
         ctx = self.ctx
         weights = {"model": self.model.state_dict(), "method": self.method.state_dict(), "stage": ctx.stage_index,
                    "epoch": epoch}
+        if is_best:  # first: last.pt records the new best, so a stop in between must not leave best.pt behind it
+            save_checkpoint(run.checkpoints / "best.pt", {**weights, "val": self.best})
         save_checkpoint(run.checkpoints / "last.pt",
                         {**weights, "optimizer": ctx.optimizer.state_dict(), "scheduler": ctx.scheduler.state_dict(),
                          "scaler": self.scaler.state_dict(), "rng": rng_state(), "best": self.best})
-        if is_best:
-            save_checkpoint(run.checkpoints / "best.pt", {**weights, "val": self.best})
 
     def _summary_dict(self, last_val: dict[str, float], epoch: int) -> dict[str, Any]:
         return {"best": self.best, "last": {"epoch": epoch, **{f"val_{k}": v for k, v in last_val.items()}}}

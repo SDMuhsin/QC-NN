@@ -108,7 +108,8 @@ def recalibrate_bn(model: nn.Module, batches: Iterable[Tensor]) -> None:
 
 
 class InputMonitor:
-    """Per QC conv, over the training forwards of an epoch: fraction of ones and of non-{0, 1} entries of its input."""
+    """Per QC conv, over the eval-mode forwards since the last reset (the deployed network on the validation images):
+    fraction of ones and of non-{0, 1} entries of its input."""
 
     def __init__(self) -> None:
         self.handles: list[RemovableHandle] = []
@@ -124,7 +125,7 @@ class InputMonitor:
 
     def _hook(self, name: str) -> Callable[[nn.Module, tuple[Tensor, ...]], None]:
         def hook(module: nn.Module, inputs: tuple[Tensor, ...]) -> None:
-            if module.training:
+            if not module.training:
                 x = inputs[0].detach()
                 ones, other = self.sums.setdefault(name, [x.new_zeros((), dtype=torch.float64)] * 2)
                 self.sums[name] = [ones + (x == 1).sum(), other + ((x != 0) & (x != 1)).sum()]
@@ -209,7 +210,6 @@ class QCMethod(Method):
         for _, layer in layers:
             layer.tau.fill_(tau)
         self._snapshot = [layer.v.clone() for _, layer in layers]
-        self.monitor.reset()
 
     def on_epoch_end(self, ctx: TrainContext) -> None:
         layers = [layer for _, layer in qc_layers(ctx.model)]
@@ -219,6 +219,7 @@ class QCMethod(Method):
         self._flip_rate = changed / sum(prev.shape[0] * prev.shape[1] for prev in self._snapshot)
         if self.params.bn_recal_images:
             recalibrate_bn(ctx.model, (ctx.to_device(batch)[0] for batch in self._recal_batches(ctx)))
+        self.monitor.reset()  # the validation pass that follows (eval mode) is what ``stats`` reports
 
     def _recal_batches(self, ctx: TrainContext) -> DataLoader:
         if self._recal_loader is None:
@@ -230,7 +231,8 @@ class QCMethod(Method):
     @torch.no_grad()
     def stats(self, model: nn.Module) -> dict[str, float]:
         """QC coefficient / block occupancy, flip rate of ``v``, QC proof; stage 2: ones fraction per QC-conv input
-        and the fraction of entries outside {0, 1} (must be 0 for every binary input)."""
+        and the fraction of entries outside {0, 1} (must be 0 for every binary input), measured in eval mode over the
+        epoch's validation pass (the deployed network, clean data)."""
         out: dict[str, float] = {"flip_rate": self._flip_rate}
         coefs = nonzero = blocks = used_blocks = 0
         for name, layer in qc_layers(model):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 from pathlib import Path
 
@@ -90,6 +91,36 @@ def test_resume_after_stop_between_metrics_and_checkpoint_is_exact(synth_cfg: Co
     assert len((cfg.run_dir / "metrics.jsonl").read_text().splitlines()) == 2
     Trainer(_with(cfg, run={"resume": True}), cuda).fit()
     _assert_same_run(synth_cfg.run_dir.parent / "full", cfg.run_dir)
+
+
+def test_only_deployable_epochs_can_be_best(synth_cfg: Config, cuda: torch.device,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = itertools.count()  # deployable() is asked once per epoch
+    monkeypatch.setattr(Method, "deployable", lambda self, model: next(calls) >= 1)
+    cfg = _with(synth_cfg, train={"epochs": 3})
+    Trainer(cfg, cuda).fit()
+    best = json.loads((cfg.run_dir / "summary.json").read_text())["best"]
+    records = [json.loads(x) for x in (cfg.run_dir / "metrics.jsonl").read_text().splitlines()]
+    assert best["epoch"] == max(range(1, 3), key=lambda e: records[e]["val"]["acc1"])
+    assert load_checkpoint(cfg.run_dir / "checkpoints/best.pt")["epoch"] == best["epoch"]
+
+
+def test_best_checkpoint_is_written_before_last(synth_cfg: Config, cuda: torch.device,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    import qbench.engine.trainer as trainer_mod
+    original = trainer_mod.save_checkpoint
+
+    def stop_at_last(path, state) -> None:
+        if path.name == "last.pt" and state["epoch"] == 1:
+            raise Interrupt
+        original(path, state)
+
+    monkeypatch.setattr(trainer_mod, "save_checkpoint", stop_at_last)
+    cfg = _with(synth_cfg, train={"epochs": 3})
+    with pytest.raises(Interrupt):
+        Trainer(cfg, cuda).fit()
+    last, best = (load_checkpoint(cfg.run_dir / "checkpoints" / f"{n}.pt") for n in ("last", "best"))
+    assert last["epoch"] == 0 and best["epoch"] >= last["best"]["epoch"]  # best.pt is never behind what last.pt claims
 
 
 class _Scaled(nn.Conv2d):

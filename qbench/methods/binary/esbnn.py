@@ -104,6 +104,12 @@ class ESBNN(Method):
                     module.temperature.fill_(value)
 
     @torch.no_grad()
+    def deployable(self, model: nn.Module) -> bool:
+        """True once every quantized forward kernel is exactly +-1: the early curriculum epochs run a real-valued network,
+        and with ``fix_temperature_curriculum=false`` (the source) no epoch is deployable."""
+        return all(bool((forward_kernel(conv).abs() == 1).all()) for _, conv in binary_convs(model))
+
+    @torch.no_grad()
     def stats(self, model: nn.Module) -> dict[str, float]:
         """Temperature, fraction of +1 / of exactly binary (+-1) forward-kernel entries per layer and overall."""
         out: dict[str, float] = {}

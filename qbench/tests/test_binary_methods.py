@@ -110,7 +110,18 @@ def test_esbnn_fixed_curriculum_binarizes() -> None:
     ctx.epoch = 2
     method.on_epoch_start(ctx)
     assert method.stats(model)["binary_fraction"] == 1.0  # 0.9 ** 204.8 < 1e-7: sign kernels
+    assert method.deployable(model)
     assert all(set(forward_kernel(conv).unique().tolist()) <= {-1.0, 0.0, 1.0} for _, conv in binary_convs(model))
+
+
+def test_esbnn_is_deployable_only_when_every_kernel_is_binary() -> None:
+    torch.manual_seed(0)
+    _, _, method, model, _, ctx = _setup("esbnn", "resnet18", torch.device("cpu"))
+    method.on_epoch_start(ctx)  # epoch 0: temperature 1, real-valued kernels
+    assert not method.deployable(model)
+    ctx.epoch = 2
+    method.on_epoch_start(ctx)
+    assert method.deployable(model)
 
 
 def test_esbnn_rejects_fp_init() -> None:

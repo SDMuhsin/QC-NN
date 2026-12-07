@@ -1,16 +1,20 @@
 """Validation holdout and loaders: sizes, determinism, disjointness, test set isolation."""
 from __future__ import annotations
 
+import dataclasses
 import os
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
 from PIL import Image
+from torch.utils.data import Subset
 from torchvision import transforms as T
 
 from qbench import config as config_mod
-from qbench.data import BatchToDevice, build_test_loader, build_train_data, collate_uint8, get_dataset_spec
+from qbench.data import (BatchToDevice, build_test_loader, build_train_data, collate_uint8, get_dataset_spec,
+                         unaugmented_train_loader)
 from qbench.data.splits import holdout, subsample
 from qbench.data.transforms import to_chw_uint8
 
@@ -45,6 +49,24 @@ def test_train_per_class_knob_changes_only_the_train_split(synth_cfg) -> None:
     assert sub.split_info["train_size"] == 120 and sub.split_info["train_per_class"] == 30
     assert sub.split_info["val_digest"] == full.split_info["val_digest"]
     assert sub.split_info["train_digest"] != full.split_info["train_digest"]
+
+
+def test_unaugmented_loader_is_class_balanced_deterministic_and_inside_the_train_split() -> None:
+    classes, per = 20, 50  # class-sorted like ImageFolder: a prefix of the train indices would cover 2 classes
+    base = SimpleNamespace(targets=np.repeat(np.arange(classes), per))
+    train = Subset(base, np.arange(len(base.targets)).tolist())
+    spec = SimpleNamespace(num_classes=classes, eval_transform=lambda: None)
+    data = SimpleNamespace(train=SimpleNamespace(dataset=train), spec=spec)
+    cfg = config_mod.DataConfig(split_seed=7, num_workers=0)
+
+    def picked(cfg=cfg, n=100):
+        return unaugmented_train_loader(data, cfg, n, 8).dataset.indices
+
+    got = picked()
+    labels, counts = np.unique(base.targets[got], return_counts=True)
+    assert len(labels) == classes and (counts == 100 // classes).all()
+    assert got == picked() and set(got) <= set(train.indices)
+    assert picked(dataclasses.replace(cfg, split_seed=8)) != got
 
 
 def test_training_never_loads_the_test_set(synth_cfg) -> None:

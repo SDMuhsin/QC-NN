@@ -48,6 +48,8 @@ def _state_anomalies(r: RunSummary) -> list[Anomaly]:
 def _accuracy_anomalies(r: RunSummary, fp: RunSummary | None, t: Thresholds) -> list[Anomaly]:
     out = []
     chance = 100.0 / r.num_classes
+    if r.status == "done" and math.isnan(r.best_acc):
+        out.append(Anomaly(r.key, "no-best", "no epoch was selectable and deployable as the best"))
     if r.best_acc <= chance + t.chance_margin:
         out.append(Anomaly(r.key, "chance", f"best val acc {r.best_acc:.2f} <= chance {chance:.2f} + {t.chance_margin}"))
     if fp is not None and r.method != "fp" and r.best_acc > fp.best_acc + t.above_fp:

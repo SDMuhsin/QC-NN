@@ -13,7 +13,8 @@ Lifecycle, as driven by ``qbench.engine.trainer.Trainer``::
             for each step:  on_step_start(ctx); forward; loss = task loss (CE or KD) + sum(method.loss_terms(ctx, out))
                             backward; after_backward(ctx); [grad clip]; optimizer.step(); scheduler.step()
                             on_step_end(ctx)
-            on_epoch_end(ctx); validation; method.stats(model) logged; checkpoint with method.state_dict()
+            on_epoch_end(ctx); validation; best = a ``select_best`` stage and ``deployable(model)``;
+            method.stats(model) logged; checkpoint with method.state_dict()
 
 Methods own extra trainable modules (e.g. FSG's gradient meta-network) in ``self.modules``; the engine moves them to
 the device and checkpoints them, and they can join the optimizer through :meth:`Method.param_groups`.
@@ -159,6 +160,11 @@ class Method:
     def stats(self, model: nn.Module) -> dict[str, float]:
         """Method statistics logged every epoch (e.g. sparsity, bit-widths); default none."""
         return {}
+
+    def deployable(self, model: nn.Module) -> bool:
+        """Whether ``model`` is the network that is deployed (quantized as the method promises); only deployable epochs
+        (in a ``select_best`` stage) can be the run's best checkpoint.  Default: always."""
+        return True
 
     def state_dict(self) -> dict[str, Any]:
         """Method state saved in every checkpoint; default the state of ``self.modules``."""
