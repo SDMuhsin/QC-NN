@@ -26,6 +26,8 @@ from qc18.train import accuracy
 from qc18b import c100, data
 from qc18b.verify_bin import build
 
+from ..consensus import consensus
+
 TAUS = (0.5, 0.25, 1e-9)
 
 
@@ -64,15 +66,6 @@ def duty(vs, dev):
     return D, sum(int(m.sum()) for m in mov) / sum(int(o.sum()) for o in on)
 
 
-def consensus(D, tau):
-    out = []
-    for d in D:
-        idx = d.abs().sort(dim=-1, descending=True, stable=True).indices[..., :2]
-        g = d.gather(-1, idx)
-        out.append(torch.zeros_like(d).scatter(-1, idx, torch.sign(g) * (g.abs() >= tau)))
-    return out
-
-
 @torch.no_grad()
 def main():
     ap = argparse.ArgumentParser()
@@ -109,7 +102,7 @@ def main():
             print(f"  window {W:3d}: mean top-3 |D| {top[0]:.2f} {top[1]:.2f} {top[2]:.2f}  moving entries {mov:.3f}")
             print("    mean (not QC):       val %.2f  train %.2f  kept %d" % ev(D))
             for tau in TAUS:
-                vc = consensus(D, tau)
+                vc = [consensus(d, tau) for d in D]
                 same = sum(int((x == y).all(-1).sum()) for x, y in zip(vc, vE)) / sum(x.shape[0] * x.shape[1] for x in vE)
                 print(f"    consensus tau {tau:4.2f}: val %.2f  train %.2f  kept %d" % ev(vc) + f"  blocks equal to snapshot {same:.3f}")
 
