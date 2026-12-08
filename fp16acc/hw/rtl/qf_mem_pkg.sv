@@ -4,21 +4,23 @@
 //   RAM_LAT    qf_ram: ren / ra at a clock edge -> q valid RAM_LAT edges later (block RAM array read register +
 //              block RAM output register).
 //   FETCH_LAT  qf_maps, end to end and equal for the window read (rd_* -> win16) and the pixel read (rs_* -> rs_data):
-//              a command presented in cycle c gives its data in cycle c + FETCH_LAT.  Stages: one address / enable
-//              register (replicated per RAM), the RAM (RAM_LAT), the map-select register, the column-select / mask
-//              register (= the win16 / rs_data output register).
+//              a command presented in cycle c gives its data in cycle c + FETCH_LAT.  Stages: MAPS_RD_REG command
+//              registers (the broadcast register per (map, copy), then the address / enable register per RAM), the
+//              RAM (RAM_LAT), MAPS_SEL select registers (map select, column select / mask = the win16 / rs_data
+//              output register).
 //   WR_LAT     qf_maps: a write presented at the write port in cycle c is returned by any read command presented in
-//              cycle c + WR_LAT or later.  Stages: the write-port register and the per-(map, copy) replicated write
-//              register; the RAM writes at the edge that ends the second.  A read command reaches the RAM one cycle
-//              after it is presented, so WR_LAT = MAPS_WR_REG + 1 - MAPS_RD_REG; a read of that word presented in
-//              cycle c + WR_LAT - 1 would meet the write at the RAM (forbidden, asserted in qf_ram).
+//              cycle c + WR_LAT or later.  Stages: MAPS_WR_REG registers (the write-port register, the broadcast
+//              register per (map, copy), the per-(map, copy) write register); the RAM writes at the edge that ends
+//              the last.  A read command reaches the RAM MAPS_RD_REG cycles after it is presented, so
+//              WR_LAT = MAPS_WR_REG + 1 - MAPS_RD_REG; a read of that word presented in cycle c + WR_LAT - 1 would
+//              meet the write at the RAM (forbidden, asserted in qf_ram).
 //   qf_head_cycles()  qf_head: from the cycle in which an honoured start is high to the cycle in which the last of
 //              the 100 lo_vld is high (see qf_head for the schedule).
 package qf_mem_pkg;
     localparam int RAM_LAT     = 2;
-    localparam int MAPS_RD_REG = 1;                       // qf_maps address / enable register stages
+    localparam int MAPS_RD_REG = 2;                       // qf_maps read-command register stages
     localparam int MAPS_SEL    = 2;                       // qf_maps map-select + column-select / mask stages
-    localparam int MAPS_WR_REG = 2;                       // qf_maps write register stages
+    localparam int MAPS_WR_REG = 3;                       // qf_maps write register stages
     localparam int FETCH_LAT   = MAPS_RD_REG + RAM_LAT + MAPS_SEL;
     // read by the sequencer / top and by the qf_maps bench; a lint of qf_head alone does not see a user
     /* verilator lint_off UNUSEDPARAM */

@@ -16,10 +16,12 @@ The streams keep the callers' contract: rd_map != rs_map when both reads are ena
 a write of it in cycle c.
 DIR/stim.txt per cycle (hex): rd_en rd_map rd_word(24 b, row k at [8k+7:8k]) rd_rmask rd_tile rd_hl rs_en rs_map
 rs_word rs_col wr_vld wr_map wr_word wr_col wr_data.  DIR/exp.txt per cycle, after its clock edge:
-<win defined 0/1> <win16 hex or 0> <rs defined 0/1> <rs_data hex>.
+<win defined 0/1> <win16 hex or 0> <rs defined 0/1> <rs_data hex>.  Last, DIR/cfg.txt: the line
+"QF_MAPS_CFG fetch FETCH_LAT wr WR_LAT" (the bench's +cfg line; run_tb_maps.sh runs a directory only if they are equal).
 Sections: host image (map R = 2, word y, column x, 1 024 writes) with reads of the never-written maps X / A2;
 random traffic on a small word pool; a sweep of every W (4 << hl) x tile x row mask; writes followed by a read
-exactly WR_LAT cycles later (window and pixel) of a changed word.
+exactly WR_LAT cycles later (window and pixel) of a changed word.  WR_LAT is checked as an upper bound only: no
+legal read (none in cycles c .. c + WR_LAT - 1) can see a write that reaches the RAMs earlier than WR_LAT promises.
 """
 import argparse
 import os
@@ -228,6 +230,8 @@ def main():
     print("QF_MAPS_GEN cycles %d fetch %d wrlat %d earliest_reads %d hl_tile_rmask_combos %d/64 %s" % (
         nexp, a.fetch, a.wrlat, earliest, combos, " ".join("%s %d" % kv for kv in cov.items())))
     assert combos == 64 and all(cov.values()), "a directed case is not covered"
+    with open(os.path.join(a.out, "cfg.txt"), "w") as f:
+        f.write("QF_MAPS_CFG fetch %d wr %d\n" % (a.fetch, a.wrlat))
 
 
 if __name__ == "__main__":

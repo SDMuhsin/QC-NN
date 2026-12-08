@@ -13,6 +13,8 @@ column x, channel 8g + i at [16i +: 16]), the FC weights (addr {g, k}, W8[k][8g 
       B = +/-(2^47 - 1) (largest |logit|), a per-class mix of those, E = 31 patterns (both signs), subnormals, all
       zeros, random signed words with random int8 weights and 48-b biases.
   (c) two starts back to back and starts while busy (run modes 2 and 1) on golden and synthetic cases.
+Last, DIR/cfg.txt: the line "QF_HEAD_CFG ng 64 nk 100" (the groups / classes assumed here; the bench's +cfg line,
+run_tb_head.sh runs a directory only if they are equal).
 """
 import argparse
 import os
@@ -105,6 +107,8 @@ def main():
             logit = arith.head(x[None], w8, b)[1][0]
             emit_case(f, x, w8, b, logit, (1, 2, 0)[j % 3], label)
             n += 1
+    with open(os.path.join(a.out, "cfg.txt"), "w") as f:
+        f.write("QF_HEAD_CFG ng %d nk %d\n" % (NG, NK))
     print("QF_HEAD_GEN cases %d (val images %d) out %s" % (n, a.images, a.out))
 
 

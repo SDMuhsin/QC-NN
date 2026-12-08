@@ -1,0 +1,16 @@
+# Sub-block qf_lane routed alone (synth / impl, no chip bench) and its block bench on the routed netlist (blocksim: the
+# netlist-mode bench of tb_qf_lane.f, run by run_tb_lane.sh on PRE-MADE vector directories); syntax:
+# qc18bacc/fpga/run.sh design_load.  Run, after a PASS impl in <dir>:
+#   QB_FPGA_DESIGN=fp16acc/fpga/qf_lane.design qc18bacc/fpga/run.sh blocksim <dir> <vector dir>...
+# A vector directory is made locally (torch, checkpoint) and copied to the server, outside the roots below:
+#   QF_TB_VEC=<vector dir> fp16acc/hw/tb/run_tb_lane.sh <CKPT>     (~25 MB; checked on the RTL as it is made)
+# its cfg.txt must equal the compiled bench's +cfg line (latency of qf_pkg), else run_tb_lane.sh refuses it.
+top qf_lane
+flist ../hw/rtl/qf_lane.f
+block_tb ../hw/tb/tb_qf_lane.f
+block_top tb_qf_lane
+block_run ../hw/tb/run_tb_lane.sh
+block_tag QF_LANE_TB
+root ../hw/rtl
+root ../hw/tb
+root ../fpga

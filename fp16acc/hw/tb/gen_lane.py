@@ -18,7 +18,8 @@ vector inside arith.lane's asserted domain; nothing of the arithmetic is restate
 Writes DIR/stim.txt (per cycle: ctl = {rst_n, vld}, acc gm gs h r relu, hex two's complement) and DIR/exp.txt (per
 cycle, after that cycle's clock edge: y_vld, y hex, sat; y / sat are meaningful only with y_vld).  Cycles: random
 valid gaps (~15 %) and rare reset pulses (the vectors a pulse drops are sent again); an input of cycle m appears
-after the edge of cycle m + LAT - 1 iff rst_n = 1 in cycles m .. m + LAT - 1.
+after the edge of cycle m + LAT - 1 iff rst_n = 1 in cycles m .. m + LAT - 1.  Last, DIR/cfg.txt: the line
+"QF_LANE_CFG lat LAT" (the bench's +cfg line; run_tb_lane.sh runs a directory only if they are equal).
 """
 import argparse
 import os
@@ -228,6 +229,8 @@ def main():
                                         dropped, " ".join("%s %d" % kv for kv in cov.items())))
     assert nout == len(vecs), "a vector is never checked"
     assert len(names) == 20 and pulses > 0 and all(cov.values())
+    with open(os.path.join(a.out, "cfg.txt"), "w") as f:
+        f.write("QF_LANE_CFG lat %d\n" % a.lat)
 
 
 if __name__ == "__main__":

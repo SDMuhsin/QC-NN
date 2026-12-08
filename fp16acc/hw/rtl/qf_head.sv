@@ -14,7 +14,8 @@
 // Schedule: after an honoured start, 65 slots s = 0 .. 64 of NK = 100 cycles, cycle k of a slot:
 //   slot s < 64:  k < 16: read pixel (y, x) = (k / 4, k % 4) of group s; the 8 channel sums accumulate in psum.
 //   slot s >= 1:  FC of group g = s - 1: item k reads the weight word (g, k) and adds the 8 products W8[k][8g+i] *
-//                 op[i] to class k's accumulator; op = psum of group g, loaded when item (g, 0) reaches the DSPs
+//                 psum[i] of group g to class k's accumulator; that psum is loaded into the DSP A registers when
+//                 item (g, 0) reaches them
 //                 (psum of group g is complete long before: FETCH_LAT - RAM_LAT <= NK - 18 is checked).
 // The 100 class accumulators are a ring of NK 64-b words (the sum register + a 99-deep shift register, SRL): the
 // item (g, k) meets class k's partial sum exactly NK cycles after item (g - 1, k) left it; group 0 adds B[k]
@@ -22,10 +23,11 @@
 // Cycles from the start cycle to the last lo_vld = qf_mem_pkg::qf_head_cycles() =
 //   1 + 64 * 100 + 99 + RAM_LAT + 9 (6 511 at RAM_LAT = 2); FETCH_LAT does not enter (it hides in slot 0).
 // FC pipeline after the command register (cycle e: FC weight RAM read enable): e + RAM_LAT weight word -> M1
-// weight / op registers (DSP A / B registers) -> M2 products (MREG) -> M3 (PREG) -> T1 .. T3 adder tree of the low
+// operand registers (DSP A / B registers) -> M2 products (MREG) -> M3 (PREG) -> T1 .. T3 adder tree of the low
 // and high partial products -> T4 dot = lo + (hi << 26) -> S class sum (= lo_val register).
-// Multipliers: psum (45 b) x W8 (8 b) as two DSP48E2 per channel: low 26 bits (27-b signed operand, 0 on top) and
-// high 19 bits (signed), 16 DSP48E2 in all.
+// Multipliers: psum (45 b) x W8 (8 b) as two products per channel, each declared at its real width so that it fits
+// one DSP48E2 (27 x 18): low 27-b signed {0, psum[25:0]} x 8-b signed W8 -> 35-b product; high 19-b signed
+// psum[44:26] x 8-b signed W8 -> 27-b product.  16 DSP48E2 in all (to be checked in the synthesis report).
 // Resources [E]: 16 DSP48E2; BRAM: FC weights 16 RAMB36 (8K x 4 per RAMB36), bias 1 RAMB18; ring 64 x 99 SRL
 // (~256 LUTM); LUT ~1.6 K (8 qf_fx ~0.8 K, psum add/sub 0.4 K, tree 0.3 K, class adder 64, control); FF ~2.5 K.
 module qf_head
@@ -146,10 +148,12 @@ module qf_head
         logic       last;
         logic [6:0] k;
     } tag_t;
-    tag_t tg [SA + 1];
-    assign tg[0] = '{v: fc_v, first: fc_g == 6'd0, last: fc_g == 6'(NG - 1), k: fc_k};
+    tag_t tg0;                            // stage 0: the command register
+    tag_t tg [1:SA];
+    assign tg0 = '{v: fc_v, first: fc_g == 6'd0, last: fc_g == 6'(NG - 1), k: fc_k};
     always_ff @(posedge clk) begin : tag_pipe
-        for (int j = 1; j <= SA; j++) begin : stage
+        tg[1] <= '{v: rst_n && tg0.v, first: tg0.first, last: tg0.last, k: tg0.k};
+        for (int j = 2; j <= SA; j++) begin : stage
             tg[j] <= '{v: rst_n && tg[j-1].v, first: tg[j-1].first, last: tg[j-1].last, k: tg[j-1].k};
         end
     end
@@ -158,27 +162,28 @@ module qf_head
     qf_ram #(.W(48), .N(128)) u_fcb (
         .clk, .ren(tg[7].v && tg[7].first), .ra(tg[7].k), .q(bq), .we(fcb_we), .wa(fcb_addr), .wd(fcb_data));
 
-    // ---- M1: DSP input registers (op = psum of the group in the FC, loaded with item k = 0)
-    logic [7:0][44:0] op;
-    logic [7:0][7:0]  wb;
+    // ---- M1: DSP A / B registers per product (A = psum of the group in the FC, loaded with item k = 0)
+    logic signed [26:0] alo [8];              // {0, psum[25:0]}
+    logic signed [18:0] ahi [8];              // psum[44:26]
+    logic signed [7:0]  blo [8], bhi [8];     // W8, one register per DSP48E2
     always_ff @(posedge clk) begin : m1
-        wb <= wq;
-        if (tg[RAM_LAT].v && tg[RAM_LAT].k == 7'd0) op <= psum;
+        for (int i = 0; i < 8; i++) begin : chan
+            blo[i] <= wq[8*i +: 8];
+            bhi[i] <= wq[8*i +: 8];
+            if (tg[RAM_LAT].v && tg[RAM_LAT].k == 7'd0) begin : ld
+                alo[i] <= {1'b0, psum[i][25:0]};
+                ahi[i] <= psum[i][44:26];
+            end
+        end
     end
 
-    // ---- M2 / M3: products (two DSP48E2 per channel), MREG + PREG
-    logic signed [34:0] plo [8], plo_p [8];   // W8 * psum[25:0]
-    logic signed [26:0] phi [8], phi_p [8];   // W8 * psum[44:26]
+    // ---- M2 / M3: products, MREG + PREG
+    logic signed [34:0] plo [8], plo_p [8];   // W8 * {0, psum[25:0]}: 27 x 8 b
+    logic signed [26:0] phi [8], phi_p [8];   // W8 * psum[44:26]: 19 x 8 b
     always_ff @(posedge clk) begin : mul
         for (int i = 0; i < 8; i++) begin : chan
-            logic signed [34:0] alo, blo;
-            logic signed [26:0] ahi, bhi;
-            alo = {9'd0, op[i][25:0]};
-            blo = {{27{wb[i][7]}}, wb[i]};
-            ahi = {{8{op[i][44]}}, op[i][44:26]};
-            bhi = {{19{wb[i][7]}}, wb[i]};
-            plo[i]   <= alo * blo;
-            phi[i]   <= ahi * bhi;
+            plo[i]   <= alo[i] * blo[i];
+            phi[i]   <= ahi[i] * bhi[i];
             plo_p[i] <= plo[i];
             phi_p[i] <= phi[i];
         end

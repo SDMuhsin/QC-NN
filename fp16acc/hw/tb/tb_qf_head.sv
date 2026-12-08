@@ -1,8 +1,12 @@
-// Self-check bench of qf_head (Verilator --binary).  The DUT is instantiated without parameters and only its ports
-// are observed (the same bench runs on a routed netlist).  The pixel-read port is answered by a behavioural stand-in
-// of map X: a memory xm[word][col] read when x_en = 1, its word on x_data FETCH_LAT (qf_mem_pkg) cycles later,
-// 0 when x_en was 0.
-//   +cmd=<f>   commands of gen_head.py, one per line:
+// Self-check bench of qf_head.  The DUT is instantiated without parameters and only its ports are observed.  The
+// pixel-read port is answered by a behavioural stand-in of map X: a memory xm[word][col] read when x_en = 1, its word
+// on x_data FETCH_LAT (qf_mem_pkg) cycles later, 0 when x_en was 0.
+// Netlist mode (QBT_GLS; qc18bacc/fpga/run.sh blocksim): the DUT is the routed netlist module qf_head (no
+// parameters).  No timescale of its own (the flow compiles at 1 us): the first input change comes after T0, i.e.
+// after glbl's 100 ns power-on GSR.
+//   +cfg       prints "QF_HEAD_CFG ng <HEAD_NG> nk <HEAD_NK>" (qf_mem_pkg: the sizes gen_head.py assumes; it writes
+//              its line to cfg.txt, and a vector directory with another line is refused) and stops
+//   +vec=<d>   <d>/cmd.txt: commands of gen_head.py, one per line:
 //     X <word> <col> <data>    stand-in memory word (bench side, no clock)
 //     W <addr> <data>          one host write of the FC weight RAM (fcw_we for one cycle)
 //     B <addr> <data>          one host write of the bias RAM (fcb_we for one cycle)
@@ -12,9 +16,16 @@
 // Per honoured start: exactly 100 lo_vld, lo_idx = 0, 1, .., 99 in order, every lo_val == expected (!==), busy = 1
 // the cycle after start and until the last lo_vld, busy = 0 the cycle after it, last lo_vld exactly
 // qf_head_cycles() cycles after the start cycle.  No lo_vld outside a run.
-// Prints "QF_HEAD_TB runs <R> logits <L> checks <M> err <E> PASS|FAIL"; exits non-zero on FAIL.
+// Prints "QF_HEAD_TB logits <L>", then the last line "QF_HEAD_TB vectors <R> checks <M> err <E> PASS|FAIL"
+// (netlist mode: "QF_HEAD_TB GLS vectors ..."; R = honoured runs); exits non-zero on FAIL.
 module tb_qf_head;
     import qf_mem_pkg::*;
+    localparam int T0 = 10;             // time units before the first input change
+`ifdef QBT_GLS
+    localparam string MODE = "GLS ";
+`else
+    localparam string MODE = "";
+`endif
 
     logic          clk = 0, rst_n = 0, start = 0;
     logic          busy, x_en, fcw_we = 0, fcb_we = 0, lo_vld;
@@ -40,7 +51,7 @@ module tb_qf_head;
 
     logic [63:0] ev [100];
     int fc, nrun, nlo, nchk, nerr, cyc;
-    string cf, op, label;
+    string vd, op, label;
 
     task automatic check(input bit ok, input string what);
         nchk++;
@@ -92,10 +103,15 @@ module tb_qf_head;
         int word, col, k, mode;
         logic [127:0] d;
         logic [63:0]  v;
-        if (!$value$plusargs("cmd=%s", cf)) $fatal(1, "need +cmd=");
-        fc = $fopen(cf, "r");
-        if (fc == 0) $fatal(1, "cannot open %s", cf);
+        if ($test$plusargs("cfg")) begin : cfg
+            $display("QF_HEAD_CFG ng %0d nk %0d", HEAD_NG, HEAD_NK);
+            $finish;
+        end
+        if (!$value$plusargs("vec=%s", vd)) $fatal(1, "need +vec=<vector directory>");
+        fc = $fopen({vd, "/cmd.txt"}, "r");
+        if (fc == 0) $fatal(1, "cannot open %s/cmd.txt", vd);
         nrun = 0; nlo = 0; nchk = 0; nerr = 0; cyc = 0; label = "reset";
+        #T0;
         for (int i = 0; i < 4; i++) tick();
         rst_n = 1;
         tick();
@@ -135,7 +151,8 @@ module tb_qf_head;
                 default: $fatal(1, "unknown command %s", op);
             endcase
         end
-        $display("QF_HEAD_TB runs %0d logits %0d checks %0d err %0d %s", nrun, nlo, nchk, nerr,
+        $display("QF_HEAD_TB logits %0d", nlo);
+        $display("QF_HEAD_TB %svectors %0d checks %0d err %0d %s", MODE, nrun, nchk, nerr,
                  (nerr == 0 && nchk > 0 && nlo > 0) ? "PASS" : "FAIL");
         if (nerr != 0 || nchk == 0 || nlo == 0) $fatal(1, "QF_HEAD_TB FAIL");
         $finish;

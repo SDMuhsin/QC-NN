@@ -1,15 +1,23 @@
-// Self-check bench of qf_maps (Verilator --binary).  The DUT is instantiated without parameters and only its ports
-// are observed (the same bench runs on a routed netlist).
-//   +lat              prints "QF_MAPS_LAT <FETCH_LAT> <WR_LAT>" (qf_mem_pkg) and stops; run_tb_maps.sh passes them
-//                     to gen_maps.py
-//   +stim=<f> +exp=<f> vectors of gen_maps.py: per cycle the port inputs (hex); per cycle, after its clock edge,
-//                     <win defined> <win16> <rs defined> <rs_data>
+// Self-check bench of qf_maps.  The DUT is instantiated without parameters and only its ports are observed.
+// Netlist mode (QBT_GLS; qc18bacc/fpga/run.sh blocksim): the DUT is the routed netlist module qf_maps (no
+// parameters).  No timescale of its own (the flow compiles at 1 us): the first input change comes after T0, i.e.
+// after glbl's 100 ns power-on GSR.
+//   +cfg       prints "QF_MAPS_CFG fetch <FETCH_LAT> wr <WR_LAT>" (qf_mem_pkg) and stops (the run script gives them
+//              to gen_maps.py, which writes the same line to cfg.txt; a vector directory with another line is refused)
+//   +vec=<d>   vectors of gen_maps.py in <d>: stim.txt per cycle the port inputs (hex); exp.txt per cycle, after its
+//              clock edge, <win defined> <win16> <rs defined> <rs_data>
 // Every 128-b word (window row, window column) of every defined win16 and every defined rs_data is compared (!==).
-// Prints "QF_MAPS_TB vectors <N> checks <M> err <E> PASS|FAIL"; exits non-zero on FAIL (and on any assertion of the
-// DUT: a contract violation stops the simulation).
+// Last line "QF_MAPS_TB vectors <N> checks <M> err <E> PASS|FAIL" (netlist mode: "QF_MAPS_TB GLS vectors ...");
+// exits non-zero on FAIL (and, in RTL mode, on any assertion of the DUT: a contract violation stops the simulation).
 module tb_qf_maps;
     import qf_mem_pkg::*;
     localparam int WINW = 3 * 18 * 8 * 16;
+    localparam int T0   = 10;           // time units before the first input change
+`ifdef QBT_GLS
+    localparam string MODE = "GLS ";
+`else
+    localparam string MODE = "";
+`endif
 
     logic               clk = 0;
     logic               rd_en, rd_tile, rs_en, wr_vld;
@@ -26,17 +34,18 @@ module tb_qf_maps;
     logic [WINW-1:0] ew;
     logic [127:0]    er;
     int fs, fe, n, nchk, nerr, dw, dr;
-    string sf, ef;
+    string vd;
 
     initial begin : run
-        if ($test$plusargs("lat")) begin : lat
-            $display("QF_MAPS_LAT %0d %0d", FETCH_LAT, WR_LAT);
+        if ($test$plusargs("cfg")) begin : cfg
+            $display("QF_MAPS_CFG fetch %0d wr %0d", FETCH_LAT, WR_LAT);
             $finish;
         end
-        if (!$value$plusargs("stim=%s", sf) || !$value$plusargs("exp=%s", ef)) $fatal(1, "need +stim= +exp=");
-        fs = $fopen(sf, "r"); fe = $fopen(ef, "r");
-        if (fs == 0 || fe == 0) $fatal(1, "cannot open stim / exp");
+        if (!$value$plusargs("vec=%s", vd)) $fatal(1, "need +vec=<vector directory>");
+        fs = $fopen({vd, "/stim.txt"}, "r"); fe = $fopen({vd, "/exp.txt"}, "r");
+        if (fs == 0 || fe == 0) $fatal(1, "cannot open %s/stim.txt, exp.txt", vd);
         n = 0; nchk = 0; nerr = 0;
+        #T0;
         while ($fscanf(fs, "%h %h %h %h %h %h %h %h %h %h %h %h %h %h %h", rd_en, rd_map, rd_word, rd_rmask, rd_tile,
                        rd_hl, rs_en, rs_map, rs_word, rs_col, wr_vld, wr_map, wr_word, wr_col, wr_data) == 15)
         begin : cycle
@@ -63,7 +72,7 @@ module tb_qf_maps;
             #4 clk = 0;
             n++;
         end
-        $display("QF_MAPS_TB vectors %0d checks %0d err %0d %s", n, nchk, nerr,
+        $display("QF_MAPS_TB %svectors %0d checks %0d err %0d %s", MODE, n, nchk, nerr,
                  (nerr == 0 && nchk > 0) ? "PASS" : "FAIL");
         if (nerr != 0 || nchk == 0) $fatal(1, "QF_MAPS_TB FAIL");
         $finish;
