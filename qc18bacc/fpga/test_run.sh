@@ -5,7 +5,8 @@
 # With QB_TEST_PROG=<prog dir> QB_TEST_IMGS="<image dir> <image dir> <image dir>" (>= 3 distinct images; vectors of export_top3.py)
 # and Verilator also the real bench cases: the bench's own distinct-images check (equal img.txt words or equal logits.txt,
 # tb_qb_chip.sv) is tested there; the stub bench / simv only emit its PASS token ("distinct <N>"), STUB_SIM=old / STUB_VCS=old
-# emit the line of a bench without it (run.sh refuses it).
+# emit the line of a bench without it (run.sh refuses it).  The DES cases run a second design (QB_FPGA_DESIGN) built from stub
+# files in the work dir.
 # Prints "ok" / "BAD" per case (expected exit status accept / refuse), exit status 0 = all ok.  Work dir: QB_TEST_WORK or mktemp.
 set -u
 ROOT=$(cd "${1:-$(dirname "$0")/..}" && pwd)
@@ -21,12 +22,12 @@ while [ $# -gt 0 ]; do [ "$1" = -log ] && log=$2; shift; done
 mkdir -p rpt
 if [ "${STUB_FAIL:-}" = "$QB_FPGA_STEP" ]; then echo partial > rpt/route_new.rpt; exit 1; fi
 case $QB_FPGA_STEP in
-synth)   echo "synth $QB_FPGA_PART" > synth.dcp; echo r > rpt/synth_x.rpt ;;
+synth)   echo "synth $QB_FPGA_PART ${QB_FPGA_TOP:-qb_chip}" > synth.dcp; echo r > rpt/synth_x.rpt ;;
 impl)    echo "route ${STUB_ROUTE:-1}" > route.dcp; echo r > rpt/route_timing.rpt
          printf '%s\n' 'QB_FPGA_UNROUTED 0' 'QB_FPGA_ROUTE_ERRS 0' 'QB_FPGA_DRC_ERRS 0' 'QB_FPGA_LATCH route 0' 'QB_FPGA_BBOX route 0' \
              'QB_FPGA_WNS route 0.1' 'QB_FPGA_WHS route 0.1' "QB_FPGA_WPWS route ${STUB_WPWS:-4.3}" \
              "QB_FPGA_CHECK_TIMING route no_clock 0 constant_clock 0 pulse_width_clock 0 unconstrained_internal_endpoints 0 loops 0 latch_loops 0 multiple_clock 0 generated_clocks 0 no_input_delay 0 no_output_delay 0 partial_input_delay 168 partial_output_delay 0 ${STUB_CT:-}" > "$log" ;;
-netlist) pre=${STUB_NULL_PRE:-\\}; { echo v; cat route.dcp; [ -z "${STUB_NULL:-}" ] || printf '%s\n' "wire ${pre}(null)[0].b_nx[9].nx ;" "wire ${pre}(null)[1].b_nx[0].nx ;"; } > qb_chip_funcsim.v ;;
+netlist) pre=${STUB_NULL_PRE:-\\}; { echo v; cat route.dcp; [ -z "${STUB_NULL:-}" ] || printf '%s\n' "wire ${pre}(null)[0].b_nx[9].nx ;" "wire ${pre}(null)[1].b_nx[0].nx ;"; } > "${QB_FPGA_NAME:-qb_chip}_funcsim.v" ;;
 power)   echo p > rpt/power_x.rpt
          { echo 'QB_FPGA_POWER mode=vectorless total=1 dynamic=1 static=1 confidence=Medium matched=-'
            [ -z "$QB_FPGA_SAIF" ] || echo "QB_FPGA_POWER mode=saif total=1 dynamic=1 static=1 confidence=${STUB_CONF:-High} matched=${STUB_MATCH:-95/100}"; } > "$log" ;;
@@ -36,12 +37,16 @@ EOF
 cat > "$T/bin/vcs" << 'EOF'
 #!/usr/bin/env bash
 [ "$1" = -ID ] && exit 0
+# the bench top (-top other than glbl) for simv; the bench source and the netlist must exist
+for a; do [ "${p:-}" = -top ] && [ "$a" != glbl ] && echo "$a" > simv.top; case $a in *.sv|*_funcsim.v) [ -f "$a" ] || exit 1 ;; esac; p=$a; done
 cat > simv << 'EOS'
 #!/usr/bin/env bash
-for a; do case $a in +n=*) n=${a#+n=} ;; +out=*) out=${a#+out=} ;; +tag=*) tag=${a#+tag=} ;; +vsaif=*) cp "$STUB_SAIF" "${a#+vsaif=}" ;; -l) ;; esac; done
-d=" distinct $n"; [ -z "$STUB_VCS_OLD" ] || d=
-echo "QB_CHIP_TB GLS images $n done $n err 0 timeout 0 extra_logits 0$d (logits, intervals; no internal taps) PASS" > sim.log
-for ((i = 0; i < n; i++)); do echo 1 > "${out:-.}/logits_img$i$tag.txt"; done
+# the PASS line of the bench top tb_<x>: tag <X>_TB (STUB_TAG: another), distinct STUB_DIST (default n); SAIF nested in that top
+top=$(cat simv.top); tag=${STUB_TAG:-$(tr a-z A-Z <<< "${top#tb_}")_TB}
+for a; do case $a in +n=*) n=${a#+n=} ;; +out=*) out=${a#+out=} ;; +tag=*) tag_f=${a#+tag=} ;; +vsaif=*) sed "s/tb_qb_chip/$top/" "$STUB_SAIF" > "${a#+vsaif=}" ;; -l) ;; esac; done
+d=" distinct ${STUB_DIST:-$n}"; [ -z "$STUB_VCS_OLD" ] || d=
+echo "$tag GLS images $n done $n err 0 timeout 0 extra_logits 0$d (logits, intervals; no internal taps) PASS" > sim.log
+for ((i = 0; i < n; i++)); do echo 1 > "${out:-.}/logits_img$i$tag_f.txt"; done
 EOS
 chmod +x simv
 EOF
@@ -404,6 +409,117 @@ t "F28 L3 good: synth"                                    0 "$RUN" synth "$D" xc
 t "F28 L3 good: impl"                                     0 "$RUN" impl "$D" 10
 t "F28 L3 seeded: sim, (null) inside an escaped name"     1 env STUB_NULL=1 STUB_NULL_PRE='\g_wbc.' "$RUN" sim "$D" $(img)
 t "F28 L3 good: sim, no (null)"                           0 "$RUN" sim "$D" $(img)
+
+# ---- DES: a second design selected by QB_FPGA_DESIGN, built from stub files in $T/qf: chip qf_chip (file list importing
+# qc18bacc's qb_dec.sv, bench tb_qf_chip, RTL-sim script run_tb_qf_chip.sh, tag QF_CHIP_TB) and the sub-block qf_pe (no bench)
+X=$T/qf; mkdir -p "$X/fpga" "$X/hw/rtl" "$X/hw/tb" "$T/qbad"
+printf '%s\n' '// stub chip' '+define+QF_STUB=1' 'qf_pe.sv' 'qf_chip.sv' '../../../tree/qc18bacc/hw/rtl/qb_dec.sv' > "$X/hw/rtl/qf_chip.f"
+echo 'qf_pe.sv' > "$X/hw/rtl/qf_pe.f"
+for m in qf_pe qf_chip; do echo "module $m (input clk, input rst_n); endmodule" > "$X/hw/rtl/$m.sv"; done
+echo 'module tb_qf_chip; endmodule' > "$X/hw/tb/tb_qf_chip.sv"
+cat > "$X/hw/tb/run_tb_qf_chip.sh" << 'EOF'
+#!/usr/bin/env bash
+# stub RTL-sim script of the contract: checks its inputs, prints the bench's line (STUB_QF), writes the logits
+p=$1; shift; n=$#
+case " $QB_FPGA_SRCS " in *"/qf/hw/rtl/qf_chip.sv "*) ;; *) echo "no qf_chip.sv in QB_FPGA_SRCS"; exit 1 ;; esac
+case " $QB_FPGA_DEFS " in *" QF_FPGA=1 "*) ;; *) echo "no QF_FPGA=1 in QB_FPGA_DEFS"; exit 1 ;; esac
+[ -d "$p" ] && [ -f "$QB_FPGA_TB" ] && [ "$QB_FPGA_TB_TOP" = tb_qf_chip ] && [ -d "$QB_FPGA_OUT" ] && [ "$QB_FPGA_TAG" = _fpga_rtl ] || exit 1
+case ${STUB_QF:-pass} in
+pass) echo "QF_CHIP_TB images $n done $n err 0 distinct $n PASS" ;;
+tag)  echo "QB_CHIP_TB images $n done $n err 0 distinct $n PASS" ;;
+fail) echo "QF_CHIP_TB images $n done $n err 1 distinct $n FAIL" ;;
+dist) echo "QF_CHIP_TB images $n done $n err 0 distinct $((n - 1)) PASS" ;;
+rc1)  echo "QF_CHIP_TB images $n done $n err 0 distinct $n PASS"; exit 1 ;;
+esac
+for ((i = 0; i < n; i++)); do echo 1 > "$QB_FPGA_OUT/logits_img$i$QB_FPGA_TAG.txt"; done
+EOF
+chmod +x "$X/hw/tb/run_tb_qf_chip.sh"
+QC=$X/fpga/qf_chip.design; QP=$X/fpga/qf_pe.design
+printf '%s\n' '# stub chip' 'top qf_chip' 'flist ../hw/rtl/qf_chip.f' 'defines +define+QF_FPGA=1' 'tb ../hw/tb/tb_qf_chip.sv' 'tb_top tb_qf_chip' \
+    'rtlsim ../hw/tb/run_tb_qf_chip.sh' 'tag QF_CHIP_TB' 'saif tb_qf_chip/dut' 'name qf_chip' 'root ../hw/rtl' 'root ../hw/tb' 'root ../fpga' > "$QC"
+printf '%s\n' 'top qf_pe' 'flist ../hw/rtl/qf_pe.f' 'root ../hw/rtl' 'root ../fpga' > "$QP"
+qf() { QB_FPGA_DESIGN=$QC "$@"; }        # <command> under the chip design
+qp() { QB_FPGA_DESIGN=$QP "$@"; }        # under the sub-block design
+qvd() { QB_FPGA_DESIGN=$QC "$RUN" verdict "$@" | tee -a "$T/vd.out" | grep -q "^QB_FPGA_VERDICT PASS part xcstub period 10 io 0.5 design $QC\$"; }
+D=$T/qa; S=$T/qa/qa.saif
+t "DES good: synth of qf_chip"                       0 qf "$RUN" synth "$D" xcstub 10
+t "DES good: synth read top qf_chip"                 0 grep -qx 'synth xcstub qf_chip' "$D/synth.dcp"
+t "DES good: srcs.tcl = its file list + defines, no qb_chip defines" 0 bash -c "grep -q '/qf/hw/rtl/qf_chip.sv' '$D/srcs.tcl' && grep -q '/hw/rtl/qb_dec.sv' '$D/srcs.tcl' && grep -qx 'set QB_DEFS { QF_STUB=1 QF_FPGA=1}' '$D/srcs.tcl'"
+t "DES good: impl"                                   0 qf "$RUN" impl "$D" 10
+t "DES good: rtlsim 3 images (its script, its PASS line)" 0 qf "$RUN" rtlsim "$D" $(img)
+t "DES good: rtlsim log and logits in <dir>/rtlsim"  0 present "$D/rtlsim/sim_chip_fpga_rtl.log" "$D/rtlsim/logits_img2_fpga_rtl.txt"
+t "DES good: sim with SAIF"                          0 env QB_FPGA_SAIF="$S" QB_FPGA_DESIGN="$QC" "$RUN" sim "$D" $(img)
+t "DES good: netlist and record named qf_chip"       0 present "$D/qf_chip_funcsim.v" "$D/qf_chip_funcsim.v.src"
+t "DES good: SAIF power (strip tb_qf_chip/dut)"      0 qf "$RUN" power "$D" "$D/route.dcp" 10 "$S"
+t "DES good: check"                                  0 qf "$RUN" check "$D"
+t "DES good: verdict PASS, naming the description"   0 qvd "$D" "$D" "$D" "$D"
+# the RTL and gate-level PASS lines: tag, count, distinct, exit status (seeded on a copy)
+cp -r "$D" "$T/qb"; E=$T/qb
+t "DES seeded: rtlsim, PASS line of another tag (QB_CHIP_TB)" 1 env STUB_QF=tag QB_FPGA_DESIGN="$QC" "$RUN" rtlsim "$E" $(img)
+t "DES seeded: rtlsim, FAIL line"                    1 env STUB_QF=fail QB_FPGA_DESIGN="$QC" "$RUN" rtlsim "$E" $(img)
+t "DES seeded: rtlsim, distinct 2 of 3"              1 env STUB_QF=dist QB_FPGA_DESIGN="$QC" "$RUN" rtlsim "$E" $(img)
+t "DES seeded: rtlsim, PASS line with exit status 1" 1 env STUB_QF=rc1 QB_FPGA_DESIGN="$QC" "$RUN" rtlsim "$E" $(img)
+t "DES seeded: sim, GLS line of another tag"         1 env STUB_TAG=QB_CHIP_TB QB_FPGA_DESIGN="$QC" "$RUN" sim "$E" $(img)
+t "DES seeded: sim, GLS line without the distinct token" 1 env STUB_VCS_OLD=1 QB_FPGA_DESIGN="$QC" "$RUN" sim "$E" $(img)
+t "DES seeded: sim with SAIF, distinct 2 of 3"       1 env STUB_DIST=2 QB_FPGA_SAIF="$E/x.saif" QB_FPGA_DESIGN="$QC" "$RUN" sim "$E" $(img)
+t "DES seeded: sim with SAIF, 2 images"              1 env QB_FPGA_SAIF="$E/x.saif" QB_FPGA_DESIGN="$QC" "$RUN" sim "$E" "$V/prog" "$V/img0" "$V/img1"
+t "DES seeded: the refused SAIF runs left no SAIF"   0 absent "$E/x.saif" "$E/x.saif.ok"
+cp -r "$D" "$T/qa3"; sed -i 's/images 3 done 3\(.*\)distinct 3/images 2 done 2\1distinct 2/' "$T/qa3/qa.saif.ok"
+t "DES seeded: verdict, SAIF record with a 2-image PASS line" 1 qvd "$D" "$D" "$T/qa3" "$D"
+# another route of the same synth.dcp: its route, netlist and SAIF are not those of the first
+cp -r "$D" "$T/qr2"; t "DES good: re-impl, a second route" 0 env STUB_ROUTE=2 QB_FPGA_DESIGN="$QC" "$RUN" impl "$T/qr2" 10
+t "DES seeded: verdict, impl dir of the second route"  1 qvd "$D" "$T/qr2" "$D" "$D"
+t "DES seeded: power, the SAIF of the first route on the second" 1 qf "$RUN" power "$T/qpx" "$T/qr2/route.dcp" 10 "$S"
+cp -r "$D" "$T/qn2"; cp "$T/qr2/route.dcp" "$T/qr2/route.dcp.src" "$T/qn2/"
+t "DES seeded: verdict, sim dir with the netlist and SAIF of the first route" 1 qvd "$D" "$T/qr2" "$T/qn2" "$D"
+# records of the other design, and of a sub-block, are refused
+t "DES seeded: qf_chip records under qb_chip: check"   1 "$RUN" check "$D"
+t "DES seeded: qf_chip records under qb_chip: verdict" 1 vd "$D" "$D" "$D" "$D"
+cp -r "$D" "$T/qc1"; t "DES seeded: qf_chip synth.dcp under qb_chip: impl" 1 "$RUN" impl "$T/qc1" 10
+t "DES seeded: qb_chip records under qf_chip: check"   1 qf "$RUN" check "$P/s"
+t "DES seeded: qb_chip records under qf_chip: verdict" 1 qvd "$P/s" "$P/i10" "$P/sim" "$P/p10"
+t "DES good: qb_chip verdict unchanged"                0 vd "$P/s" "$P/i10" "$P/sim" "$P/p10"
+mkdir -p "$T/qc2"; cp "$P/s/synth.dcp" "$P/s/synth.dcp.src" "$P/s/srcs.tcl" "$T/qc2/"
+t "DES seeded: qb_chip synth.dcp under qf_chip: impl"  1 qf "$RUN" impl "$T/qc2" 10
+# sub-block qf_pe: synth + impl with the same gate; the chip-level steps are refused
+F=$T/qpe
+t "DES good: synth of the sub-block qf_pe"           0 qp "$RUN" synth "$F" xcstub 10
+t "DES good: synth read top qf_pe"                   0 grep -qx 'synth xcstub qf_pe' "$F/synth.dcp"
+t "DES seeded: qf_pe impl, WPWS -0.1"                1 env STUB_WPWS=-0.1 QB_FPGA_DESIGN="$QP" "$RUN" impl "$F" 10
+t "DES seeded: qf_pe impl, check_timing loops 3"     1 env STUB_CT="loops 3" QB_FPGA_DESIGN="$QP" "$RUN" impl "$F" 10
+t "DES good: qf_pe impl"                             0 qp "$RUN" impl "$F" 10
+t "DES good: qf_pe check"                            0 qp "$RUN" check "$F"
+t "DES seeded: qf_pe rtlsim (no bench)"              1 qp "$RUN" rtlsim "$F" $(img)
+t "DES seeded: qf_pe sim (no bench)"                 1 qp "$RUN" sim "$F" $(img)
+t "DES seeded: qf_pe power (no bench)"               1 qp "$RUN" power "$F" "$F/route.dcp" 10
+t "DES seeded: qf_pe verdict (no bench)"             1 bash -c "QB_FPGA_DESIGN='$QP' '$RUN' verdict '$F' '$F' '$F' '$F' | grep -q '^QB_FPGA_VERDICT PASS'"
+cp -r "$F" "$T/qpe2"; t "DES seeded: qf_pe synth.dcp under qf_chip: impl" 1 qf "$RUN" impl "$T/qpe2" 10
+t "DES seeded: qf_chip records under qf_pe: check"   1 qp "$RUN" check "$D"
+# a file of the second design changed after synth: its RTL, an imported qc18bacc source, its bench script, another file under a root,
+# the description
+for f in "$X/hw/rtl/qf_chip.sv" "$X/hw/rtl/qf_pe.sv" "$Q/hw/rtl/qb_dec.sv" "$X/hw/tb/run_tb_qf_chip.sh" "$X/hw/tb/notes.txt" "$QC"; do
+    [ -f "$f" ] && cp "$f" "$T/keep" || rm -f "$T/keep"; echo '# changed' >> "$f"
+    t "DES seeded: ${f#$T/} changed after synth: check"  1 qf "$RUN" check "$D"
+    t "DES seeded: ${f#$T/} changed after synth: impl"   1 qf "$RUN" impl "$T/qb" 10
+    if [ -f "$T/keep" ]; then cp "$T/keep" "$f"; else rm "$f"; fi
+    t "DES good: ${f#$T/} restored: check"               0 qf "$RUN" check "$D"
+done
+t "DES good: verdict PASS again"                     0 qvd "$D" "$D" "$D" "$D"
+# the description: top and file list required, known keys only, existing paths, bench fields all or none
+for x in 'top' 'flist' 'tag' 'unknown' 'flist2' 'twice' 'spaced'; do
+    case $x in
+    top|flist|tag) grep -v "^$x " "$QC" ;;
+    unknown) cat "$QC"; echo 'clock clk' ;;
+    flist2)  sed 's#^flist .*#flist ../hw/rtl/none.f#' "$QC" ;;
+    twice)   cat "$QC"; echo 'top qf_pe' ;;
+    spaced)  sed 's#^top .*#top qf_chip qf_pe#' "$QC" ;;
+    esac | sed "s#\.\./#$X/#" > "$T/qbad/$x.design"
+    t "DES seeded: description $x: synth"  1 env QB_FPGA_DESIGN="$T/qbad/$x.design" "$RUN" synth "$T/qbad/run" xcstub 10
+done
+t "DES good: the same description outside the package (absolute paths): synth" 0 bash -c "sed 's#\.\./#$X/#' '$QC' > '$T/qbad/ok.design' && QB_FPGA_DESIGN='$T/qbad/ok.design' '$RUN' synth '$T/qbad/run' xcstub 10"
+t "DES seeded: QB_FPGA_DESIGN of a missing file"     1 env QB_FPGA_DESIGN="$T/qbad/none.design" "$RUN" synth "$T/qbad/run" xcstub 10
+t "DES seeded: <dir> inside a root of the design"    1 qf "$RUN" synth "$X/hw/rtl/run1" xcstub 10
+t "DES the refused <dir> was not created"            0 absent "$X/hw/rtl/run1"
 
 # ---- the real bench (Verilator, real vectors): 3 distinct images pass; its distinct-images check ($fatal, before any simulation)
 # refuses equal img words in any format the bench reads equal (raw copy, CR, leading zeros, bits above 511), equal logits.txt with

@@ -1,7 +1,8 @@
-# Non-project Vivado flow of qb_chip, out of context (no package pins); called by run.sh in the run directory.
-#   QB_FPGA_STEP   synth: sources (srcs.tcl: QB_DEFS, QB_SRCS) -> synth.dcp + rpt/synth_*
+# Non-project Vivado flow of the design of run.sh (qb_chip, or that of QB_FPGA_DESIGN), out of context (no package pins); called
+# by run.sh in the run directory.
+#   QB_FPGA_STEP   synth: sources (srcs.tcl: QB_DEFS, QB_SRCS), top QB_FPGA_TOP -> synth.dcp + rpt/synth_*
 #                  impl:  synth.dcp -> opt / place / phys_opt / route / phys_opt -> route.dcp + rpt/route_*
-#                  netlist: route.dcp -> qb_chip_funcsim.v (functional simulation netlist of the routed design, UNISIM primitives)
+#                  netlist: route.dcp -> <QB_FPGA_NAME>_funcsim.v (functional simulation netlist of the routed design, UNISIM primitives)
 #                  power: QB_FPGA_DCP (route.dcp, must be fully routed) -> report_power vectorless, rpt/power_vectorless.rpt; with QB_FPGA_SAIF
 #                         (saif_prep of run.sh) read_saif -strip_path QB_FPGA_SAIF_STRIP -> rpt/power_saif*
 #   QB_FPGA_PART   part (synth);  QB_FPGA_PERIOD  clock period, ns;  QB_FPGA_IO  port path budget / period;  QB_FPGA_XDC  clk.xdc
@@ -87,7 +88,7 @@ switch $step {
         read_verilog -sv $QB_SRCS
         read_xdc -unmanaged $::env(QB_FPGA_XDC)
         # keep the RTL's per-PE / per-group register copies (merged otherwise into one driver of up to 34K loads)
-        synth_design -top qb_chip -part $::env(QB_FPGA_PART) -mode out_of_context -verilog_define $QB_DEFS \
+        synth_design -top $::env(QB_FPGA_TOP) -part $::env(QB_FPGA_PART) -mode out_of_context -verilog_define $QB_DEFS \
             -keep_equivalent_registers
         write_checkpoint -force synth.dcp
         qb_reports synth
@@ -123,7 +124,7 @@ switch $step {
     }
     netlist {
         open_checkpoint route.dcp                        ;# the routed design: what is placed and routed is what the GLS simulates
-        write_verilog -mode funcsim -force qb_chip_funcsim.v
+        write_verilog -mode funcsim -force $::env(QB_FPGA_NAME)_funcsim.v
     }
     power {
         open_checkpoint $::env(QB_FPGA_DCP)

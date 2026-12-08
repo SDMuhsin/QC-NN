@@ -72,5 +72,26 @@ Status (of the commit that last changed this section): **xcvu23p-vsva1365-2-e, 7
 Paper claims, caveats and evidence: `../results/fpga_7ns.md`.
 Earlier: 8 ns (125 MHz) verdict PASS on edeb85c (WNS +0.169, SAIF 12.823 W).
 
+## Other designs (QB_FPGA_DESIGN)
+
+`QB_FPGA_DESIGN=<description file>` runs every step on another design with the same flow, gates and verdict; unset, the
+design is `qb_chip` exactly as above.  The description (e.g. `../../fp16acc/fpga/qf_chip.design`; parsed by `design_load`
+in `run.sh`) has one `<key> <value>` per line (`#` comment lines; paths relative to the file):
+
+| key | meaning |
+|---|---|
+| `top`, `flist` | synth top and file list (required; syntax of `qb_chip.f`) |
+| `defines` | `+define+A[=v]+...` appended to the file list's defines (optional) |
+| `name` | artifact name: netlist `<name>_funcsim.v` and its record (default: `top`) |
+| `tb`, `tb_top`, `rtlsim`, `tag`, `saif` | bench source and module, RTL-sim script, PASS-line tag, SAIF DUT instance path: all five (chip) or none (sub-block: `synth`, `impl`, `srcs`, `check` only) |
+| `root` | directory hashed whole into the provenance key (repeatable) |
+
+An unknown or repeated key, a missing path or a malformed value is refused.  The provenance key adds the description's
+realpath, and its files include the description, bench, script, every root and every file the file list reaches, so a
+record of one design is refused under another and editing any of them invalidates the records.  `rtlsim` runs the
+description's script with the sources and defines of `srcs.tcl` (the `run_tb_chip.sh` list check applies to `qb_chip`
+only); `sim` compiles its bench with the same VCS / xsim command; PASS lines carry its tag.  The bench / script contract and
+the 1-bit checks without an equivalent: `../../fp16acc/fpga/README.md`.  The verdict line ends with ` design <description>`.
+
 Tests of the shell logic (fake vivado / vcs / verilator; seeded faults must be refused, known-good cases accepted): `test_run.sh [<qc18bacc root>]`;
 with `QB_TEST_PROG=<prog dir>` and `QB_TEST_IMGS="<img dir> <img dir> <img dir>"` (3 distinct images; vectors of `export_top3.py`) also the real-bench cases.

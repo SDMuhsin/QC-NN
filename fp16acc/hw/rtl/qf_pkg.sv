@@ -1,0 +1,41 @@
+// qf_pkg: the shape of the qf_pe adder tree and the PE latency.  qf_pe_lat() is the only producer of the PE latency;
+// the parent and the bench read it from here.
+//
+// The per-lane tree reduces N operands with ternary adders, one register per level: level l has qf_tree_n(N, l)
+// operands of width W0 + 2l (a group of 3 signed words needs exactly 2 more bits), qf_tree_lv(N) levels in total.
+package qf_pkg;
+    function automatic int qf_ceil3(input int n);
+        return (n + 2) / 3;
+    endfunction
+
+    // operands at level l (level 0 = the tree input)
+    function automatic int qf_tree_n(input int n, input int l);
+        int m;
+        m = n;
+        for (int i = 0; i < l; i++) m = qf_ceil3(m);
+        return m;
+    endfunction
+
+    // number of ternary levels that reduce n operands to one
+    function automatic int qf_tree_lv(input int n);
+        int m, lv;
+        m = n; lv = 0;
+        while (m > 1) begin m = qf_ceil3(m); lv++; end
+        return lv;
+    endfunction
+
+    // bit offset of level l in the flat bus that holds all levels (level m: qf_tree_n(n, m) words of w0 + 2m bits)
+    function automatic int qf_tree_off(input int n, input int w0, input int l);
+        int o;
+        o = 0;
+        for (int m = 0; m < l; m++) o += qf_tree_n(n, m) * (w0 + 2 * m);
+        return o;
+    endfunction
+
+    // qf_pe latency: an input sampled at clock edge e reaches acc / shadow at edge e + qf_pe_lat(KB).
+    // Stages: input register, rotate register, one register per tree level (2 KB words + the negation count), then
+    // the accumulator / shadow update.
+    function automatic int qf_pe_lat(input int kb);
+        return 2 + qf_tree_lv(2 * kb + 1);
+    endfunction
+endpackage

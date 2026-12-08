@@ -1,0 +1,5 @@
+# Sub-block qf_pe routed alone (synth / impl only, no bench); syntax: qc18bacc/fpga/run.sh design_load
+top qf_pe
+flist ../hw/rtl/qf_pe.f
+root ../hw/rtl
+root ../fpga
