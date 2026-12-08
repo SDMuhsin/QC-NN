@@ -37,6 +37,7 @@ EOF
 cat > "$T/bin/vcs" << 'EOF'
 #!/usr/bin/env bash
 [ "$1" = -ID ] && exit 0
+[ -z "${STUB_VCS_ARGS:-}" ] || echo "$*" >> "$STUB_VCS_ARGS"      # the argument list of each compile
 # the bench top (-top other than glbl) for simv; the bench source and the netlist must exist
 for a; do [ "${p:-}" = -top ] && [ "$a" != glbl ] && echo "$a" > simv.top; case $a in *.sv|*_funcsim.v) [ -f "$a" ] || exit 1 ;; esac; p=$a; done
 cat > simv << 'EOS'
@@ -46,6 +47,7 @@ cat > simv << 'EOS'
 # line), tag (another tag), fail (FAIL, exit status 1), rc1 (PASS, exit status 1).  Other tops: the PASS line of the bench top
 # tb_<x>: tag <X>_TB (STUB_TAG: another), distinct STUB_DIST (default n); SAIF nested in that top
 top=$(cat simv.top)
+[ -z "${STUB_ARGS:-}" ] || echo "$*" >> "$STUB_ARGS"      # the argument list of each run
 if [ "$top" = tb_qf_pe ]; then
     for a; do case $a in +cfg) echo "QF_PE_CFG kb 9 mw 40 acc_w 52 npe 2 lat 5"; [ "${STUB_PE:-}" != cfgrc ]; exit ;; +stim=*) st=${a#+stim=} ;; +exp=*) ex=${a#+exp=} ;; esac; done
     [ -s "$st" ] && [ -s "$ex" ] || { echo "QF_PE_TB no vectors"; exit 1; }
@@ -601,6 +603,41 @@ for x in block_tag block_run; do
 done
 { sed "s#\.\./#$T/tree/fp16acc/#" "$QE"; echo "dep $T/tree/fp16acc/hw"; } > "$T/qbad/depdir.design"
 t "BLK seeded: description with a directory as dep: synth" 1 env QB_FPGA_DESIGN="$T/qbad/depdir.design" "$RUN" synth "$T/qbad/run" xcstub 10
+
+# ---- SIMV: QB_FPGA_SIMV (run options of simv, in front of the plusargs) and QB_FPGA_VCS (compile options), their sim.log record
+# line; the stubs write the argument list of each vcs / simv call to STUB_VCS_ARGS / STUB_ARGS
+SO=$T/simv_sim; SB=$T/simv_blk; SV='-fgp=num_threads:7 -x'
+firstline() { [ "$(head -1 "$1")" = "$2" ]; }                       # first line of file $1 is exactly $2
+prefixed() { diff <(sed "s/^/$3 /" "$1") "$2" > /dev/null; }       # file $2 = file $1 with options $3 in front of every line
+plusargs() { [ -s "$1" ] && ! grep -qv '^+' "$1"; }               # every argument list of file $1 starts with a plusarg
+t "SIMV good: synth + impl of the chip"          0 bash -c "'$RUN' synth '$SO' xcstub 10 && '$RUN' impl '$SO' 10"
+t "SIMV good: sim, QB_FPGA_SIMV unset"           0 env STUB_ARGS="$T/sa_unset" STUB_VCS_ARGS="$T/va_unset" "$RUN" sim "$SO" $(img)
+t "SIMV unset: simv got the plusargs only"       0 plusargs "$T/sa_unset"
+t "SIMV unset: no QB_FPGA_SIM_OPTS line in sim.log" 0 bash -c "! grep -q QB_FPGA_SIM_OPTS '$SO/vcs/sim.log' && grep -q '^QB_FPGA_BENCH_EXIT 0$' '$SO/vcs/sim.log'"
+t "SIMV unset: runner is the plain one"          0 grep -Fxq '{ ./simv "$@"; } 2>&1 | tee -a sim.log; rc=${PIPESTATUS[0]}' "$SO/vcs/bench"
+t "SIMV good: sim, QB_FPGA_SIMV set"             0 env STUB_ARGS="$T/sa_set" QB_FPGA_SIMV="$SV" "$RUN" sim "$SO" $(img)
+t "SIMV sim: simv got the options in front of the plusargs" 0 prefixed "$T/sa_unset" "$T/sa_set" "$SV"
+t "SIMV sim: the first line of sim.log is the record" 0 firstline "$SO/vcs/sim.log" "QB_FPGA_SIM_OPTS compile '' run '$SV'"
+t "SIMV good: sim, QB_FPGA_VCS set"              0 env STUB_VCS_ARGS="$T/va_set" QB_FPGA_VCS=-fgp "$RUN" sim "$SO" $(img)
+t "SIMV vcs: the compile got the option (and not without it)" 0 bash -c "grep -q ' -fgp -o simv' '$T/va_set' && ! grep -q -e -fgp '$T/va_unset'"
+t "SIMV vcs: the record names the compile option" 0 firstline "$SO/vcs/sim.log" "QB_FPGA_SIM_OPTS compile '-fgp' run ''"
+t "SIMV seeded: sim, QB_FPGA_SIMV set, QB_FPGA_SIM=xsim: refused" 1 env QB_FPGA_SIM=xsim QB_FPGA_SIMV="$SV" "$RUN" sim "$SO" $(img)
+t "SIMV the xsim refusal names QB_FPGA_SIMV"     0 bash -c "QB_FPGA_SIM=xsim QB_FPGA_SIMV='$SV' '$RUN' sim '$SO' $(img) 2>&1 | grep -q 'QB_FPGA_FAIL: QB_FPGA_SIMV'"
+t "SIMV seeded: sim with a failing bench (other tag), QB_FPGA_SIMV set" 1 env STUB_TAG=OTHER_TB QB_FPGA_SIMV="$SV" "$RUN" sim "$SO" $(img)
+t "SIMV seeded: sim with options + old bench, record line does not make a PASS" 1 env STUB_VCS_OLD=1 QB_FPGA_SIMV="$SV" QB_FPGA_VCS=-fgp "$RUN" sim "$SO" $(img)
+t "SIMV good: synth + impl of qf_pe"             0 bash -c "QB_FPGA_DESIGN='$QE' '$RUN' synth '$SB' xcstub 10 && QB_FPGA_DESIGN='$QE' '$RUN' impl '$SB' 10"
+t "SIMV good: blocksim, QB_FPGA_SIMV unset"      0 env STUB_ARGS="$T/ba_unset" QB_FPGA_DESIGN="$QE" "$RUN" blocksim "$SB" 500 1
+t "SIMV unset: blocksim simv got the plusargs only" 0 plusargs "$T/ba_unset"
+t "SIMV unset: no QB_FPGA_SIM_OPTS line in the blocksim log" 0 bash -c "! grep -q QB_FPGA_SIM_OPTS '$SB/qf_pe_blocksim.log'"
+t "SIMV good: blocksim, QB_FPGA_SIMV set"        0 env STUB_ARGS="$T/ba_set" QB_FPGA_SIMV="$SV" QB_FPGA_DESIGN="$QE" "$RUN" blocksim "$SB" 500 1
+t "SIMV blocksim: both simv runs got the options in front of the plusargs" 0 prefixed "$T/ba_unset" "$T/ba_set" "$SV"
+t "SIMV blocksim: one record line per simulator run, before it" 0 bash -c "[ \$(grep -c '^QB_FPGA_SIM_OPTS compile .. run .$SV.\$' '$SB/qf_pe_blocksim.log') = 2 ] && [ \$(grep -c '^QB_FPGA_BENCH_EXIT 0\$' '$SB/qf_pe_blocksim.log') = 2 ]"
+t "SIMV blocksim: the record keeps the PASS log"  0 present "$SB/qf_pe_blocksim.log.ok"
+for m in fail rc1; do
+    t "SIMV seeded: blocksim, STUB_PE=$m, QB_FPGA_SIMV set" 1 env STUB_PE=$m QB_FPGA_SIMV="$SV" QB_FPGA_DESIGN="$QE" "$RUN" blocksim "$SB" 500 1
+    t "SIMV seeded: STUB_PE=$m left no PASS log"  0 absent "$SB/qf_pe_blocksim.log" "$SB/qf_pe_blocksim.log.ok"
+done
+t "SIMV seeded: blocksim, QB_FPGA_SIMV set, QB_FPGA_SIM=xsim: refused" 1 env QB_FPGA_SIM=xsim QB_FPGA_SIMV="$SV" QB_FPGA_DESIGN="$QE" "$RUN" blocksim "$SB" 500 1
 
 # ---- the real bench (Verilator, real vectors): 3 distinct images pass; its distinct-images check ($fatal, before any simulation)
 # refuses equal img words in any format the bench reads equal (raw copy, CR, leading zeros, bits above 511), equal logits.txt with

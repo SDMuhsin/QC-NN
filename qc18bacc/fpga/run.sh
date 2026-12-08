@@ -38,7 +38,8 @@
 # period in ns; port path budget QB_FPGA_IO x period (default 0.5, clk.xdc).  SAIF: the DUT instance path
 # QB_FPGA_SAIF_STRIP (default the design's: tb_qb_chip/dut, the instance of hw/tb/tb_qb_chip.sv).  Vivado: QB_VIVADO_SETTINGS
 # (settings64.sh, sourced when vivado is not on PATH); threads QB_FPGA_JOBS (default 8).  sim, blocksim: QB_FPGA_SIM vcs (default;
-# VCS of QB_VCS_HOME, else PATH; extra options QB_FPGA_VCS) | xsim (extra xelab QB_FPGA_XELAB); QB_FPGA_SAIF=<file> (sim).
+# VCS of QB_VCS_HOME, else PATH; extra compile options QB_FPGA_VCS, extra run options of simv QB_FPGA_SIMV, e.g. -fgp=num_threads:7,
+# baked into the runner; a non-empty one of the two is recorded in sim.log) | xsim (extra xelab QB_FPGA_XELAB); QB_FPGA_SAIF=<file> (sim).
 # Done = verdict: the GLS and SAIF that count are those of the routed netlist (there is no GLS of the synth netlist).
 # Design: QB_FPGA_DESIGN=<description file> selects another design (design_load: top, file list, defines, bench, RTL-sim
 # script, PASS-line tag, SAIF instance path, artifact name, block bench, extra provenance roots / files); unset = qb_chip as
@@ -383,9 +384,13 @@ gls_netlist() {
 # swallow the first writes of the chip bench).  Functional: no specify paths / timing checks.  Writes the runner <sim dir>/bench:
 # "bench <plusarg>..." runs the compiled bench with these plusargs (xsim: -testplusarg), its output on stdout and appended to
 # <sim dir>/sim.log (deleted first), followed there by the line "QB_FPGA_BENCH_EXIT <status>"; exit status = the simulator's
+# (vcs: QB_FPGA_SIMV, space separated run options of simv, stand in the runner in front of the plusargs; with QB_FPGA_VCS or
+# QB_FPGA_SIMV non-empty the runner first appends "QB_FPGA_SIM_OPTS compile '<QB_FPGA_VCS>' run '<QB_FPGA_SIMV>'" to sim.log, so a
+# result traces to its options; xsim has no such options: a non-empty QB_FPGA_SIMV is refused).
 gls_build() {
-    local d=$1 w=$2 top=$3 dv=$4 x a=() r; shift 4
+    local d=$1 w=$2 top=$3 dv=$4 x a=() o r rec=; shift 4
     case ${QB_FPGA_SIM:-vcs} in vcs|xsim) ;; *) echo "QB_FPGA_FAIL: QB_FPGA_SIM=$QB_FPGA_SIM (vcs | xsim)"; return 1 ;; esac
+    [ -z "${QB_FPGA_SIMV:-}" ] || [ "${QB_FPGA_SIM:-vcs}" = vcs ] || { echo "QB_FPGA_FAIL: QB_FPGA_SIMV is for QB_FPGA_SIM=vcs"; return 1; }
     vivado_env
     mkdir -p "$w" && cd "$w" && rm -f sim.log bench || return 1
     case ${QB_FPGA_SIM:-vcs} in
@@ -395,7 +400,9 @@ gls_build() {
               "$XILINX_VIVADO/data/verilog/src/glbl.v" -y "$XILINX_VIVADO/data/verilog/src/unisims" +libext+.v \
               -top "$top" -top glbl +nospecify +notimingcheck -j"${QB_FPGA_JOBS:-8}" ${QB_FPGA_VCS:-} -o simv -l vcs.log \
               > /dev/null 2>&1 || { grep -m 20 -A 3 'Error-' vcs.log; return 1; }
-          r='./simv "$@"' ;;
+          read -ra o <<< "${QB_FPGA_SIMV:-}"
+          r="./simv ${o[*]:+$(printf '%q ' "${o[@]}")}\"\$@\""
+          [ -z "${QB_FPGA_VCS:-}${QB_FPGA_SIMV:-}" ] || rec="QB_FPGA_SIM_OPTS compile '${QB_FPGA_VCS:-}' run '${QB_FPGA_SIMV:-}'" ;;
     xsim) for x in $dv; do a+=(-d "$x"); done
           xvlog -sv "${a[@]}" "$@" > xvlog_tb.log 2>&1 || { grep -m 20 ERROR xvlog_tb.log; return 1; }
           xvlog "$d/$NL" "$XILINX_VIVADO/data/verilog/src/glbl.v" > xvlog_net.log 2>&1 || { grep -m 20 ERROR xvlog_net.log; return 1; }
@@ -405,6 +412,7 @@ gls_build() {
     { echo '#!/usr/bin/env bash'
       echo "# runner of the bench compiled by run.sh gls_build: <plusarg>... -> the simulator; output on stdout and to sim.log"
       printf 'cd %q || exit 1\n' "$w"
+      [ -z "$rec" ] || printf 'echo %q >> sim.log\n' "$rec"
       echo "{ $r; } 2>&1 | tee -a sim.log; rc=\${PIPESTATUS[0]}"
       echo 'echo "QB_FPGA_BENCH_EXIT $rc" >> sim.log; exit $rc'
     } > bench && chmod +x bench

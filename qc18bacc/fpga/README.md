@@ -44,6 +44,9 @@ run.sh sim    <dir> <prog> <img>...   # <dir>/route.dcp -> qb_chip_funcsim.v (wr
   `<dir>/<simulator>/logits_img<i>_fpga_net.txt`, log `<dir>/<simulator>/sim.log`.  The bench (no timescale of its own) gets a 1 us
   time unit, so glbl's 100 ns power-on GSR (register INIT values) ends long before its first clock edge and host write
   (with 1 ns the GSR would swallow the first writes).
+* `QB_FPGA_SIMV` (vcs, optional): run options of `simv`, space separated, e.g. `-fgp=num_threads:7` (with `QB_FPGA_VCS=-fgp`),
+  baked into the runner in front of the plusargs; unset = the runner is unchanged, with `xsim` it is refused.  With `QB_FPGA_VCS`
+  or `QB_FPGA_SIMV` non-empty, `sim.log` starts each run with `QB_FPGA_SIM_OPTS compile '<QB_FPGA_VCS>' run '<QB_FPGA_SIMV>'`.
 * `QB_FPGA_SAIF=<file>` (vcs, at least 3 images): SAIF of the DUT instance `tb_qb_chip.dut` (instance names of the
   netlist's `qb_chip`) over the inference window of image 1, [go of image 1, go of image 2), by the bench's
   `QBT_VSAIF` hook; the `QB_CHIP_VSAIF` line of `sim.log` gives the cycle window.  Only a PASS run leaves it, with its
