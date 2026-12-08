@@ -52,4 +52,12 @@ package qf_pkg;
     function automatic int qf_col_lat(input int kb);
         return 2 + qf_pe_lat(kb);
     endfunction
+
+    // qf_core latency: y_vld = ln_vld delayed by qf_core_lat() cycles (= registers on the valid path), y / y_tag / y_sat
+    // with it.  Registers: the qf_fx / control input stage (1), the column up to PE 0's shadow (qf_col_lat(9) + 1),
+    // qf_lane (qf_lane_lat()), the output register (1).  ln_par / ln_res / ln_relu / ln_vld wait the first two terms
+    // in delay lines and meet sh_out at the lane inputs.
+    function automatic int qf_core_lat();
+        return qf_col_lat(9) + qf_lane_lat() + 3;
+    endfunction
 endpackage

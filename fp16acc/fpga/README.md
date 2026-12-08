@@ -112,3 +112,22 @@ Bench `tb_qf_chip` (`../hw/tb/tb_qf_chip.sv`; DUT `qf_chip dut (...)`, ports by 
   The flow has no generic equivalent and checks nothing of the kind for qf_chip: a configuration check of its vectors
   (if the design has a parameter the vectors depend on) belongs in `tb_qf_chip` and is not enforced by run.sh.
 * Tile-end cycle checks against `sched.txt` in RTL mode are a feature of the 1-bit bench; run.sh does not require them.
+
+## qf_core block bench (blocksim; same contract as qf_pe / qf_col)
+
+`qf_core.design`: top `qf_core` (`../hw/rtl/qf_core.f`), bench file list `../hw/tb/tb_qf_core.f` (`qf_pkg.sv`,
+`tb_qf_core.sv`), module `tb_qf_core`, run script `../hw/tb/run_tb_core.sh`, tag `QF_CORE_TB`; `dep` files those of
+qf_col (what `gen_core.py` imports outside the roots).  The DUT is one `qf_core`, ports only (netlist mode: as is, port
+widths checked with `$bits`); `+cfg` prints `QF_CORE_CFG lat <qf_core_lat()> col_lat <qf_col_lat(9)> lane_lat
+<qf_lane_lat()>`; last line `QF_CORE_TB [GLS ]vectors <N> checks <M> err <E> PASS|FAIL`.  Vector files (format in
+`../hw/tb/gen_core.py`) start with the latencies they were made for and their cycle count; the bench refuses other
+latencies and a short or long file.  y_vld is compared every cycle, y / y_tag / y_sat on every expected y_vld.
+* Sources: A = `gen_core.py` (plain Python, made on the host: directed + random streams; reference = `gen.Chain` over
+  the column + `fp16acc.oracle.lane`), B = `gen_core_net.py` (torch, local only: segments of the command stream of
+  VALIDATION image 60 on the machine of `fp16acc.compile`; expected = the machine's writes, each asserted equal to
+  source A's reference on the same stream).  B has no saturation (a real image): y_sat = 1 is checked by A only.
+* RTL mode: `fp16acc/hw/tb/run_tb_core.sh CKPT [N] [seed]` (Verilator build, A and B).  To pre-make the B vectors for
+  netlist mode: `QF_TB_WORK=<dir> fp16acc/hw/tb/run_tb_core.sh CKPT` keeps `<dir>/vec_b` (about 35 MB, 28 154 cycles),
+  made with the latencies of this tree's `qf_pkg`.
+* Netlist mode: `run.sh blocksim <dir> [N] [seed] [VECDIR ...]` (`QB_FPGA_DESIGN=fp16acc/fpga/qf_core.design`): source A
+  (default 6000 random cycles) plus one bench run per VECDIR, every run through the runner.

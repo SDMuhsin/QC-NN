@@ -1,0 +1,19 @@
+# Sub-block qf_core (432 qf_fx + qf_col + 8 qf_lane + delay lines) routed alone (synth / impl, no chip bench) and its
+# block bench on the routed netlist (blocksim: the netlist-mode bench of tb_qf_core.f, run by run_tb_core.sh, vectors
+# of gen_core.py, plus pre-made vector directories); syntax: qc18bacc/fpga/run.sh design_load
+top qf_core
+flist ../hw/rtl/qf_core.f
+block_tb ../hw/tb/tb_qf_core.f
+block_top tb_qf_core
+block_run ../hw/tb/run_tb_core.sh
+block_tag QF_CORE_TB
+root ../hw/rtl
+root ../hw/tb
+root ../fpga
+# what gen_core.py (and gen.py / gen_col.py, which it imports) imports outside the roots (plain Python): the golden's
+# oracle, the qc18bacc code table
+dep ../__init__.py
+dep ../oracle.py
+dep ../../qc18bacc/__init__.py
+dep ../../qc18bacc/compile/__init__.py
+dep ../../qc18bacc/compile/pe_code.py
