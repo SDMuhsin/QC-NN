@@ -82,11 +82,34 @@ RTL-sim script `../hw/tb/run_tb_qf_chip.sh` (executable), called by `run.sh rtls
 * It runs the bench with `+prog=<prog dir> +n=<N> +dir<i>=<img dir i>` (i = 0 .. N-1) `+out=$QB_FPGA_OUT +tag=$QB_FPGA_TAG`,
   sends the simulator's output to stdout (run.sh writes stdout + stderr to `<dir>/rtlsim/sim_chip_fpga_rtl.log`) and
   exits with the simulator's status (0 only on a PASS).
+* Verilator 5.050 `--binary` into `QB_FPGA_OUT/obj` (log `QB_FPGA_OUT/build.log`).  Two options through the environment
+  (outside the sign-off run): `QF_CHIP_RANDINIT=<seed>` builds with `--x-initial unique` (into `obj_randinit`) and runs
+  with `+verilator+rand+reset+2 +verilator+seed+<seed>`, so every register and memory without a reset starts random;
+  `QF_CHIP_PLUS="<plusarg> ..."` passes more plusargs to the bench (e.g. `+abort=5000`).
+  Directly, without run.sh: `QB_FPGA_SRCS="<sources of qf_chip.f>" QB_FPGA_DEFS="<its defines>" QB_FPGA_TB=fp16acc/hw/tb/tb_qf_chip.sv
+  QB_FPGA_TB_TOP=tb_qf_chip QB_FPGA_OUT=<dir> QB_FPGA_TAG=_x fp16acc/hw/tb/run_tb_qf_chip.sh PROG I0 I1 I2`.
 
 Bench `tb_qf_chip` (`../hw/tb/tb_qf_chip.sv`; DUT `qf_chip dut (...)`, ports by name):
-* Plusargs: `+prog=` `+n=` `+dir0=` .. `+dir<N-1>=` `+out=` `+tag=`, and `+vsaif=<file>` under `QBT_VSAIF`.
-  Logits of image i: `<out>/logits_img<i><tag>.txt` (run.sh deletes `rtlsim/logits_img*_fpga_rtl.txt`,
-  `vcs/logits_img*_fpga_net.txt`, `xsim/...` before a run).
+* Plusargs: `+prog=` `+n=` (1..8) `+dir0=` .. `+dir<N-1>=` `+out=` `+tag=`, and `+vsaif=<file>` under `QBT_VSAIF`;
+  optional `+abort=<c>` (both modes): c cycles after the h_go of image 0, rst_n low for 16 edges, then ALL images
+  again from image 0 without a program reload (expected: the same PASS, with `abort <c>` among the free fields).
+  Logits of image i: `<out>/logits_img<i><tag>.txt`, the format of `logits.txt` (`x` = not received) (run.sh deletes
+  `rtlsim/logits_img*_fpga_rtl.txt`, `vcs/logits_img*_fpga_net.txt`, `xsim/...` before a run).
+* Vectors are checked before the first clock edge (`$fatal` with a `QF_CHIP_TB REFUSED` line): `prog.txt` 30 688 lines
+  with sel 0..4, `timeout.txt` one positive integer, per image `img.txt` 1 024 lines with sel 5, `logits.txt` 100
+  signed decimals, in RTL mode `writes.txt` 76 800 lines (map <= 2, word <= 255, col <= 31); every line parsed, every
+  address within the width of its sel.
+* Sequence: rst_n low 16 edges (st_idle must be 0 in the last one: the chip lowers it within 8 edges of rst_n falling),
+  release, wait for st_idle (at most timeout cycles); prog.txt one write per cycle; per image img.txt one write per
+  cycle, h_go in the next cycle, collect, wait for st_idle; the next image at once.  Clock period 10 time units.
+* Checks (each failure counted, `MISMATCH img <i> cycle <c> (+<c - go>) <item>`, the first 10 printed): err = 0 in every
+  cycle out of reset; st_idle 1 from its rise to the next h_go, falling within 8 cycles of h_go, 0 until the 100th logit,
+  1 again within 64 cycles of it; exactly 100 lo_vld with lo_idx 0..99 in order, lo_val `!==` logits.txt; no lo_vld
+  outside an image or beyond the 100th (also 64 cycles after the last image); the 100th logit within timeout cycles
+  of h_go.  RTL mode also: every `dut.u_top.cw_vld` cycle in order against writes.txt (map, word, col, data; the line
+  number is printed), 76 800 per image, none outside an image.  A timeout, an idle that never returns or none after
+  reset ends the run at once with the FAIL line.  `err <E>` on the last line is the number of failed checks (a level item,
+  err or st_idle, counts once per run of consecutive bad cycles).
 * It refuses (`$fatal`, before simulating) two images with equal inputs or equal expected outputs; `distinct <N>` on the PASS
   line counts pairwise-distinct images.  PASS = every output of every image equal to its expected file, no timeout.
 * RTL mode (no `QBT_GLS`), last line, exactly (fields between `done` and `distinct` are free, at least one):
@@ -101,8 +124,21 @@ Bench `tb_qf_chip` (`../hw/tb/tb_qf_chip.sv`; DUT `qf_chip dut (...)`, ports by 
   $toggle_start;`, at the start of image 2 `$toggle_stop; $toggle_report(<+vsaif file>, 1.0e-12, "tb_qf_chip.dut");` and the
   window line `QF_CHIP_VSAIF <file> cycles <c0>..<c1> (<c1 - c0>)`.  The SAIF's instance nesting must be exactly
   `tb_qf_chip` / `dut`, the DUT net `clk` must toggle with the bench clock, whose period is a whole number of time units.
+  "Start of image k" = the h_go edge of image k: the window [go 1, go 2) is one whole image period (computation of
+  image 1, idle wait, load of image 2).
 * Exit status 0 only after a PASS line (`$finish`); any failure ends with a FAIL line or `$fatal` (status non-zero).
 * run.sh echoes the log lines that contain `QF_CHIP` (tag without `_TB`), `MISMATCH`, `Error`, `ERROR`, `Fatal`.
+
+Self-test of the bench (outside the sign-off run; no chip RTL needed): `fp16acc/hw/tb/test_tb_qf_chip.sh VECROOT`
+(VECROOT = output of `python3 -m fp16acc.compile.export`, `prog/` and three `img*/`; work dir `QF_TB_WORK` or a
+removed mktemp directory).  The DUT is `../hw/tb/qf_chip_standin.sv`, a non-synthesisable `qf_chip` that replays
+`writes.txt` / `logits.txt` of the image it recognises, only after receiving all of `prog.txt` in order, and seeds one
+fault per run (`+qs_fault=`, list in its header).  It builds RTL mode through `run_tb_qf_chip.sh` and port-only mode
+(`QBT_GLS`, the stand-in as the netlist), then checks: the good case PASSes in both modes (lines tested with the
+regular expressions above; logits files equal logits.txt), the exact-limit case (`edge`: idle falls at +8, last logit
+at +timeout, idle rises +64) PASSes, every fault FAILs with its item as the first MISMATCH (core-write faults FAIL in
+RTL mode, PASS in port-only mode), `+abort` and `QF_CHIP_RANDINIT` PASS, equal images and short or malformed files are
+refused.  One line `ok|BAD <case>` per case, last line `failed cases: <n>` (exit status non-zero unless 0).
 
 ## Checks of the 1-bit design without an equivalent here
 
