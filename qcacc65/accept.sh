@@ -5,7 +5,8 @@
 # Steps (stop at the first failure): 1 verify_bin  2 golden_p2 (val acc)  3 compile.program --golden p2
 #   4 export_top3 (--fc 128 --prm-col --lat-d 6)  5 Verilator RTL sim of the FPGA configuration (qc18bacc/fpga/run.sh rtlsim)
 #   6 export_top3 --check (bit-exact logits).  Final line: QCACC65_ACCEPT PASS <RUN_DIR>.
-# Env: GPU (CUDA device index, default 0).  Everything written lands under OUT_DIR (work dir OUT_DIR/tb).
+# Env: GPU (CUDA device index, default 0).  Everything written lands under OUT_DIR (work dir OUT_DIR/tb), which must be
+#   fresh: the export cache is keyed by the run name, not by the checkpoint.
 set -euo pipefail
 [ $# -ge 2 ] || { sed -n '2,3p' "$0"; exit 2; }
 RUN=$(realpath "$1"); OUT=$(realpath -m "$2"); shift 2
@@ -13,6 +14,7 @@ IMGS=("$@"); [ ${#IMGS[@]} -gt 0 ] || IMGS=(60 0 61)
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
 export CUDA_VISIBLE_DEVICES=${GPU:-0} QB_TB_WORK=$OUT/tb
 VEC=$OUT/vec; CACHE=$OUT/cache; LOGS=$OUT/logs
+[ ! -e "$CACHE" ] || { echo "OUT_DIR $OUT holds the export cache of an earlier run (keyed by the run name): use a fresh OUT_DIR"; exit 2; }
 mkdir -p "$VEC" "$CACHE" "$LOGS" "$QB_TB_WORK"
 EXP=(python3 qc18bacc/hw/tb/export_top3.py "$RUN/best.pt" "$VEC" --cache "$CACHE" --images "${IMGS[@]}" --fc 128 --prm-col)
 
