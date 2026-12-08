@@ -5,9 +5,9 @@ to >= 65 % by changing only the training method. Fixed: the hardware and its com
 QC states, 1-bit activations except the int8 stem and block 6, integer thresholds, accumulator widths, requant / saturation
 formats, host per-class scale) and every hyper-parameter of the qc18b E6 recipe (200 epochs, optimisers, LRs, schedules,
 batch, augmentation, KD weights, split). Every number is [M] measured or [E] estimated; val = the 5000 held-out images;
-the test set was evaluated once per final model, after everything else.
+the test set was evaluated once per final model (two evaluations in all).
 
-## Result: +0.9 pt on test, the 65 % goal is not met
+## Result: 64.35 % / 64.19 % on test, the 65 % goal is not met
 
 | model | seed | float val (best.pt) | integer golden val | integer golden TEST | unchanged flow |
 |---|---|---|---|---|---|
@@ -20,14 +20,14 @@ Acceptance (`qcacc65/accept.sh`, unchanged qc18bacc flow) for both final models 
 Verilator RTL sim of the FPGA configuration on val images 60 / 0 / 61: 3 done, 0 errors, RTL logits x per-class scale equal
 to the integer golden (torch.equal) on all 3. Test: `python3 -m qc18bacc.golden_p2_test`, run once per final model.
 
-Reading of the gain: +0.97 (seed 0) and +0.75 (seed 1, against a Nov record of the older integer golden). One paired
-difference on 10 000 test images has a standard error of ~0.55 pt [E], so each seed is 1.4-1.8 se and the mean of the two,
-+0.86, about 2 se. On val the same models are +0.42 / +0.55 (dither-averaged, each within its interval of zero), and other
-ramp lengths show no effect (section 2). The sign is consistent in all four measurements of the final setting; the size
-is +0.4 to +1.0 pt and not firmly established. Nothing measured in this task comes near the +1.6 pt the goal needs:
-65 % on test needs ~65.3-65.7 % on val (val minus test of the four models above: 0.66, 0.46, 0.37, -0.17), the best
-in-scope val is ~64.5-64.7, and the run-to-run sd of one recipe is 0.3-0.4 pt (a paired comparison of two checkpoints on
-the 5000 val images resolves ~0.8 pt).
+Reading of the gain. The final models test +0.97 (seed 0) and +0.75 (seed 1, against a Nov record of the older integer
+golden) above the E6 networks. That belongs to these two checkpoints, not to the training recipe: twelve further seeds of
+the same recipe, trained afterwards, put its dither-averaged val at 63.76 (sd 0.49, 14 seeds), no higher than the E6
+recipe (63.90, 4 runs; section 2). Runs of one recipe differ in true accuracy with an sd of ~0.4 pt; the two final models
+are ranks 1 and 4 of the 14 by best.pt (64.54 / 64.26). A new run of either recipe is expected at ~63.5 % on test [E].
+No model was added, replaced or re-evaluated after the two test evaluations. Nothing measured in this task comes near the
++1.6 pt the goal needs: 65 % on test needs ~65.3 % on val (val minus test of the four models above: 0.66, 0.46, 0.37,
+-0.17), the recipe mean is 63.8, and one test evaluation of one model carries a standard error of ~0.5 pt.
 
 ## What changed in the final models
 
@@ -35,14 +35,14 @@ the 5000 val images resolves ~0.8 pt).
    of a QC block is (1 - lam) x real top-2 values + lam x QC, lam rising linearly from 0 to 1 over the first 97 % of the
    steps; the last 6 epochs train and select the plain QC network. No recipe hyper-parameter differs (args diff = `homotopy`,
    `h_frac`, `out`).
-2. Container projection (`qcacc65/container.py`): a freshly trained network is not guaranteed to fit the hardware's bounds
-   (section 4); channels above a bound get the BN weight and bias of their shortcut scaled. Seed 0: 4 scalars change
+2. Container (`qcacc65/container.py`): a freshly trained network is not guaranteed to fit the hardware's bounds
+   (section 4); channels above a worst-case bound get the BN weight and bias of their shortcut scaled. Seed 0: 4 scalars change
    (block-6 shortcut channel 368 x 0.853, block-2 shortcut channel 5 x 0.772); integer val 64.62 -> 64.72. The block-2 edit
    alone changes ~10 % of the val argmaxes, as many gained as lost (475 of 5000 at factor 0.75: 120 / 114; the network is
    chaotic, section 3). Seed 1: nothing to project (bit-identical to the trained checkpoint).
 
-Selection was on val only, as required: these are the runs with the highest dither-averaged val per seed among all in-scope
-200-epoch runs (chosen before any test evaluation).
+Selection was on val only, as required: when they were chosen (before any test evaluation) these were the only two runs
+of the recipe and the runs with the highest dither-averaged val per seed among all in-scope 200-epoch runs.
 
 ## Evidence
 
@@ -75,16 +75,27 @@ between input groups, and QC has none.
 | fp32 instead of bf16 forward | `--amp 0` | 64.40 / 64.06 | no effect |
 | discrete polish | `diag/polish.py` (gradient-ranked moves), `diag/tail.py` (exact moves, last conv) | no band improves; exact: selection fit 77.7 -> 80.2, held-out train 78.3 -> 78.8, val 64.28 -> 64.32 | fit bought does not generalise |
 | entry count as block gain | blind review + surgery (section 1) | a 1-entry block is a deleted input, not a half gain | rejected before GPU |
-| gain homotopy (ramp) | h-frac 0.97 / 0.90 / 0.80, 2 seeds | below | small gain at 0.97 only; the final models |
+| gain homotopy (ramp) | h-frac 0.97, 14 seeds; 0.90 / 0.80, 2 seeds each | below | no gain in the mean; the final models are two of its runs |
 | margin term on block 7 | `diag/noise.py` + blind review | section 3 | rejected before GPU |
+| soft keep gate tied to the LR, last 20 epochs | re-trained tails from snapshots + blind review (scratch scripts) | a control that only changes Adam's step sizes gains the same; estimate +0.1 [-0.2, +0.45] | not run at full length |
+| host per-class scale / FC bias refit | cross-validated inside val; fitted on train (scratch scripts, qcacc65_s0) | -0.03 to -1.08; at most +0.10 | no gain |
+| selection of runs on val (best of N seeds) | `diag/population.py` + blind review | below | not adopted |
 
-Ramp scan, dither-averaged single-pass val (`diag/variance.py`) minus the same-seed reference (64.10 / 63.76) [M]:
-h 0.97: +0.42 / +0.55; h 0.90: -0.43 / +0.47; h 0.80: 0.00 / +0.03; mean of the 6 runs +0.12. Paired bootstrap for 0.97
-(`diag/paired.py`, K 16): seed 0 +0.40 [-0.43, +1.23], seed 1 +0.62 [-0.18, +1.42]; null (two reference runs) +0.03
-[-0.75, +0.81]. A blind review of the claim "+0.5 on both seeds" returned "undecided" (pooled +0.44 [-0.09, +0.98]; no gain
-in the mean over the 6 selectable epochs; implementation verified). No dose response in the ramp length and a sign change
-inside one setting: val alone does not establish a method gain; the test result of the two 0.97 models (+0.97 / +0.75) is
-the stronger evidence, for that setting only. The ramp nets are sparser (non-zero weights 21.3-21.6 % vs 22.9 %).
+Seeds of the gain ramp (`diag/population.py`: mean single-pass val over 16 dithered passes, same draws, last.pt) [M]:
+h 0.97, seeds 0-13: 64.20 64.26 63.58 63.99 62.71 63.33 63.88 64.34 63.64 63.70 63.29 63.87 63.38 64.50; mean 63.76,
+sd 0.49. E6 recipe (both Nov seeds, the re-run, the restart): 63.78 63.51 64.02 64.29; mean 63.90, sd 0.33. One
+checkpoint's val carries 0.30 pt of measurement noise of its own (5000 images), so the sd of the true accuracy between
+runs of the ramp recipe is 0.39 [0.19, 0.73] (p of no true spread 0.0009): runs do differ, by less than a single val
+reading suggests. The first two seeds alone had read +0.42 / +0.55 against their same-seed references (`diag/variance.py`;
+paired bootstrap `diag/paired.py`, K 16: +0.40 [-0.43, +1.23] and +0.62 [-0.18, +1.42], null +0.03 [-0.75, +0.81]); a
+blind review of that claim returned "undecided", and the twelve further seeds settle it: no gain in the mean. Ramp lengths
+0.90 / 0.80 (2 seeds each): -0.43 / +0.47 and 0.00 / +0.03, the same range. The ramp nets are sparser (non-zero weights
+21.3-21.6 % vs 22.9 %). The level of a run is fixed before epoch ~175 (tails re-trained from one snapshot with other data
+orders end within ~0.3 pt of their parent; scratch measurement) and is unrelated to its train fit.
+
+Selection of runs on val (best of N) was reviewed blind and not adopted. With a true sd of ~0.4 the best two of 22 (130)
+runs are expected +0.05 (+0.3) pt above the two final models, which already sit at the top of the 14; and exchanging a
+tested model for an untested one of equal val is a second draw of the test noise, not a better network.
 
 ### 3. The network is chaotic, and the noise is not trainable away [M]
 - Sub-LSB input noise changes 14-18 % of the predictions (`diag/variance.py`); the bf16 training forward and the fp32
@@ -112,14 +123,24 @@ The hardware was sized on one network. Checked with the unchanged compile / expo
 | ramp 0.97 s1 (= qcacc65_s1) | 117 841 | 224.0 M | accept PASS |
 | ramp 0.97 s0 | 260 727 (1 channel) | 337.2 M (1 channel) | compile FAIL, export FAIL |
 | the same after `qcacc65.container` (= qcacc65_s0) | 228 725 | 260.4 M | accept PASS |
-| ramp 0.80 s0, ramp 0.90 s0 | - | - | compile FAIL: stream shift between blocks outside {0, -1} |
-Both violated bounds are worst cases over inputs (observed r never exceeds 5.6 % of the limit), but the flow rejects the
+| ramp 0.80 s0, ramp 0.90 s0 | - | - | compile FAIL as trained: stream shift of an identity block outside {0, -1} |
+The r and m bounds are worst cases over inputs (observed r never exceeds 5.6 % of the limit), but the flow rejects the
 network, so they are part of the method. Any future retraining for this FPGA needs this check in its selection loop.
+
+Stream shift: the compile asserts that the stream step of every identity block stays or doubles. The steps are floors of
+log2 of the stream maxima over the calibration images, the maxima are set by single outlier channels, and a network passes
+or fails by a fractional part (slack of the passing networks at block 3: 0.16-0.42). Multiplying one channel of a stream
+stage by a constant (BN weight and bias of its producers, threshold of its readers) leaves the float function unchanged
+(paired val difference 0.00 over 16 passes) and moves the floor; `qcacc65.container` searches the smallest such edit.
+The 14 seeds of the ramp recipe through the tool [M]: 3 pass as trained, 4 after an r / m projection, 7 fail the
+stream-shift assert as trained and go through after the rescale (4 of them with an r / m projection as well). The full
+acceptance was run on the two final models and on one rescaled network (seed 2: `QCACC65_ACCEPT PASS`, integer val 63.10 %).
 
 ## Outside the fixed constraints (measured on val only, not adopted; a decision for the owner of the constraints)
 - Host runs every image twice (original + mirrored) and averages the logits; unchanged FPGA, unchanged signed-off weights,
   half the throughput (`diag/multipass.py`, integer golden): 64.04 -> 66.06 (seed 0), 63.90 -> 65.72 (seed 1) [M];
-  4 passes 66.46 / 66.36; expected test ~65.2-65.5 [E]. The only measured route to 65 %.
+  4 passes 66.46 / 66.36; expected test ~65.2-65.5 [E]. On the two final models: 64.72 -> 66.06 and 64.02 -> 66.00,
+  4 passes 67.1-67.3 [M]; expected test ~65.5-65.9 [E]. The only measured route to 65 %.
 - 400 epochs instead of 200: 65.16 best, 64.66 mean of the last 5 [M] (+0.8).
 - Stem reading 8 host-computed channels instead of 3 + 5 zeros (`qcacc65.hoststem`): 64.60 / 64.42 [M], no gain.
 - Format: real per-block gains +2.0, real block-circulant weights +3.4 (section 1).
@@ -129,15 +150,16 @@ network, so they are part of the method. Any future retraining for this FPGA nee
     python3 -m qc18b.train_bin --mode signed --b 8 --estimator ste --qwd 0.1 --kd 0.5 --kd-t 4 --teacher F/dense_s0/best.pt \
         --epochs 200 --test 0 --binact 1 --preact 1 --arch qc18 --ste clip --ste-scale 0.6 --init F/s8kd_s0/best.pt \
         --fp-blocks 6 --homotopy ramp --h-frac 0.97 --out RUN
-    python3 -m qcacc65.container RUN/best.pt FINAL/best.pt          # container projection
+    python3 -m qcacc65.container RUN/best.pt FINAL/best.pt          # container: stream rescale, r / m projection
     qcacc65/accept.sh FINAL OUT                                     # verify, golden val, compile, export, RTL sim, bit-exact
     python3 -m qc18bacc.golden_p2_test FINAL/best.pt                # test, once
+    python3 -m qcacc65.diag.population RUN_0/last.pt ... RUN_13/last.pt   # spread of the recipe over seeds (val)
 Final checkpoints: /tmp/root/qcacc65/final/qcacc65_s0/best.pt (md5 ad0fe69bcb69d67cae0df003d59bd9b5), qcacc65_s1/best.pt
 (md5 21a4a1f373684f56538b49f9e99bcb4e), each with its training log (log.txt) and test output (test.txt); acceptance
 outputs /tmp/root/qcacc65/accept/qcacc65_s0_final and qcacc65_s1; compile records qc18bacc/results/lane_*_qcacc65_s{0,1}_p2.txt.
 
 ## Files
-`container.py` projection into the hardware bounds; `accept.sh` acceptance on the unchanged flow; `train.py`,
-`consensus.py` (+ test) structure controller (hysteresis, consensus freezing; negative result); `hoststem.py` (+ test)
-out-of-constraint control; `diag/` the measurements cited above (structure, variance, gradnoise, consensus, gains, polish,
-tail, multipass, paired, noise).
+`container.py` the three hardware bounds (stream rescale, r / m projection); `accept.sh` acceptance on the unchanged
+flow; `train.py`, `consensus.py` (+ test) structure controller (hysteresis, consensus freezing; negative result);
+`hoststem.py` (+ test) out-of-constraint control; `diag/` the measurements cited above (structure, variance, gradnoise,
+consensus, gains, polish, tail, multipass, paired, population, noise).
