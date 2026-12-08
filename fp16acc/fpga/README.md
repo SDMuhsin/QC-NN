@@ -9,17 +9,45 @@ The fp16acc designs run through the qc18bacc FPGA flow by import: `../../qc18bac
 |---|---|
 | `qf_chip.design` | chip `qf_chip`: file list `../hw/rtl/qf_chip.f`, bench `../hw/tb/tb_qf_chip.sv` (`tb_qf_chip`), RTL-sim script `../hw/tb/run_tb_qf_chip.sh`, tag `QF_CHIP_TB`, SAIF instance `tb_qf_chip/dut`: all steps, verdict |
 | `qf_pe.design`, `qf_col.design`, `qf_core.design` | sub-blocks routed alone (file lists `../hw/rtl/<top>.f`): `synth`, `impl` (same impl gate), `srcs`, `check`; `rtlsim` / `sim` / `power` / `verdict` are refused |
+| `qf_pe.design` | also `blocksim` (block bench on the routed netlist, below): bench file list `../hw/tb/tb_qf_pe.f`, module `tb_qf_pe`, run script `../hw/tb/run_tb.sh`, tag `QF_PE_TB` |
 
 ```
 R=qc18bacc/fpga/run.sh; export QB_FPGA_DESIGN=fp16acc/fpga/qf_chip.design
 $R synth S xcvu23p-vsva1365-2-e 7; $R impl S 7; $R rtlsim S PROG I0 I1 I2
 QB_FPGA_SAIF=S/g.saif $R sim S PROG I0 I1 I2; $R power P S/route.dcp 7 S/g.saif; $R verdict S S S P
-QB_FPGA_DESIGN=fp16acc/fpga/qf_pe.design $R synth PE xcvu23p-vsva1365-2-e 7 && QB_FPGA_DESIGN=fp16acc/fpga/qf_pe.design $R impl PE 7
+export QB_FPGA_DESIGN=fp16acc/fpga/qf_pe.design
+$R synth PE xcvu23p-vsva1365-2-e 7 && $R impl PE 7 && $R blocksim PE [N] [seed]   # PE/qf_pe_blocksim.log(.ok)
 ```
 
-Provenance: the description, every file under `../hw/rtl`, `../hw/tb` (chip only) and this directory, every file the file
-list reaches (also the imported qc18bacc RTL, e.g. `qb_dec.sv`), the bench and the script are hashed, plus all of
-qc18bacc `fpga/`, `hw/rtl/`, `hw/tb/`.  Run directories must lie outside these.
+Provenance: the description, every file under `../hw/rtl`, `../hw/tb` (qf_chip, qf_pe) and this directory, every file the
+file lists reach (also the imported qc18bacc RTL, e.g. `qb_dec.sv`), the benches and the scripts are hashed, plus all of
+qc18bacc `fpga/`, `hw/rtl/`, `hw/tb/` and the `dep` files of qf_pe (what `gen.py` imports: `qc18bacc/__init__.py`,
+`qc18bacc/compile/__init__.py`, `qc18bacc/compile/pe_code.py`).  Run directories must lie outside these.
+
+## Contract of a block bench (blocksim; qf_pe)
+
+`run.sh blocksim <dir> [<arg>...]` (`../../qc18bacc/fpga/README.md`, "Other designs") compiles the sources of `block_tb`
+(`../hw/tb/tb_qf_pe.f`: `qf_pkg.sv`, `qf_fx.sv`, `tb_qf_pe.sv`) with the routed netlist `qf_pe_funcsim.v` (module `qf_pe`,
+no parameters), `+define+QBT_GLS`, a 1 us time unit, then calls the run script.
+* Run script `block_run` (`../hw/tb/run_tb.sh`, executable) as `run_tb.sh <arg>...` with `QB_FPGA_BENCH` (the runner:
+  `"$QB_FPGA_BENCH" <plusarg>...` runs the compiled bench) and `QB_FPGA_OUT` (its work dir).  It runs the bench only
+  through the runner, makes the stimulus in `QB_FPGA_OUT` with `python3` (no numpy / torch / Verilator) from what the
+  compiled bench reports, and exits non-zero on any failure.  qf_pe: `<arg>` = `[N] [seed]` (default 20000 1; a
+  configuration or NPE is refused: the netlist fixes them); `"$QB_FPGA_BENCH" +cfg` prints
+  `QF_PE_CFG kb <KB> mw <MW> acc_w <ACC_W> npe <NPE> lat <qf_pkg::qf_pe_lat(KB)>`, `gen.py` gets those, then
+  `"$QB_FPGA_BENCH" +stim=<f> +exp=<f>` runs the vectors.  The latency comes from the package `qf_pkg` compiled into the
+  bench, so stimulus and the netlist under test come from one tree (both in the provenance key).
+* Bench (`tb_qf_pe`, no timescale of its own): in netlist mode the PEs are the netlist module `qf_pe` (its port widths
+  must be those of the bench's KB / MW / ACC_W: `$fatal` otherwise), `qf_fx` stays RTL; first input change after
+  `T0` = 10 time units (10 us, after glbl's 100 ns power-on GSR), first clock edge 5 units later.  Outputs are compared
+  with `!==` (an X from the netlist fails).  Last line, exactly:
+  RTL mode: `QF_PE_TB vectors <N> checks <M> err <E> PASS|FAIL`;
+  netlist mode: `QF_PE_TB GLS vectors <N> checks <M> err <E> PASS|FAIL`
+  (run.sh: `^QF_PE_TB GLS vectors [0-9]+ checks [1-9][0-9]* err 0 PASS$`); `$fatal` (exit status non-zero) on FAIL.
+* RTL mode, locally: `fp16acc/hw/tb/run_tb.sh [N] [seed] [NPE] [KB/MW/ACC_W ...]` (Verilator; default configurations
+  `9/40/52 8/44/50`: KB 9 has adder-tree groups of 3 and 1 only, KB 8 also a group of 2, and ACC_W 50 cuts its 51-bit
+  tree sum).  qf_pe refuses MW < 40 at elaboration (`$fatal` in a generate branch; run_tb.sh builds with
+  `-Werror-USERFATAL`).
 
 ## Contract of the bench and the RTL-sim script (qf_chip)
 

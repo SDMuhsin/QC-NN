@@ -84,14 +84,34 @@ in `run.sh`) has one `<key> <value>` per line (`#` comment lines; paths relative
 | `defines` | `+define+A[=v]+...` appended to the file list's defines (optional) |
 | `name` | artifact name: netlist `<name>_funcsim.v` and its record (default: `top`) |
 | `tb`, `tb_top`, `rtlsim`, `tag`, `saif` | bench source and module, RTL-sim script, PASS-line tag, SAIF DUT instance path: all five (chip) or none (sub-block: `synth`, `impl`, `srcs`, `check` only) |
+| `block_tb`, `block_top`, `block_run`, `block_tag` | block bench (`blocksim`, below): its file list (sources and `-f` only, compiled with the netlist), module, run script, PASS-line tag: all four or none; independent of the chip bench |
 | `root` | directory hashed whole into the provenance key (repeatable) |
+| `dep` | one more file hashed into the provenance key (repeatable), e.g. a module a stimulus generator imports from outside the roots |
 
 An unknown or repeated key, a missing path or a malformed value is refused.  The provenance key adds the description's
-realpath, and its files include the description, bench, script, every root and every file the file list reaches, so a
+realpath, and its files include the description, benches, scripts, every root, every dep and every file the file lists reach, so a
 record of one design is refused under another and editing any of them invalidates the records.  `rtlsim` runs the
 description's script with the sources and defines of `srcs.tcl` (the `run_tb_chip.sh` list check applies to `qb_chip`
 only); `sim` compiles its bench with the same VCS / xsim command; PASS lines carry its tag.  The bench / script contract and
 the 1-bit checks without an equivalent: `../../fp16acc/fpga/README.md`.  The verdict line ends with ` design <description>`.
+
+Block bench of a sub-block on its routed netlist (a datapath mis-synthesis is found at block level, not in chip-level
+simulation): `run.sh blocksim <dir> [<arg>...]` (needs the block keys; refused under `qb_chip` and for a description without them).
+* Needs `<dir>/route.dcp` of a PASS `impl` (as `sim`: `dcp_ok`) and writes its funcsim netlist with the `netlist` step
+  (unless its record names this `route.dcp`).  The sources of `block_tb` are compiled with the netlist, `glbl` and the
+  UNISIM models by the same function as `sim` (`gls_build`: `QB_FPGA_SIM` `vcs` default or `xsim`, `-timescale=1us/1ps`,
+  defines of `<dir>/srcs.tcl` + `QBT_GLS`, top `block_top`) in `<dir>/blocksim/<simulator>`.  `gls_build` also writes the
+  runner `bench` there: `bench <plusarg>...` runs the compiled bench, its output on stdout and appended to `sim.log`,
+  followed by `QB_FPGA_BENCH_EXIT <status>`.
+* Then the run script: `<block_run> <arg>...` with `QB_FPGA_BENCH` = the runner and `QB_FPGA_OUT` = `<dir>/blocksim/<simulator>/work`;
+  it makes the stimulus there (on the host: it asks the compiled bench for whatever the generator needs, so nothing is
+  typed by hand and no RTL build is needed) and runs the bench only through the runner; its output in `run.log`.
+* PASS = the script's exit status 0, at least one simulator run and every one with exit status 0 (the runner's lines),
+  and the bench's netlist-mode line `^<block_tag> GLS vectors <N> checks <M> err 0 PASS$` (M >= 1) in `sim.log` (the
+  simulator's output, not the script's).  Then `<dir>/<name>_blocksim.log` (= `sim.log`) and its record
+  `<name>_blocksim.log.ok`: that PASS line, key / part / period of `route.dcp.src`, `out` the log, `in` the `route.dcp`
+  and the netlist; `check` verifies it (and its PASS line).  The step first deletes `<dir>/blocksim` and both files;
+  `synth`, `impl` and `netlist` delete them too.  Contract of the qf_pe bench and script: `../../fp16acc/fpga/README.md`.
 
 Tests of the shell logic (fake vivado / vcs / verilator; seeded faults must be refused, known-good cases accepted): `test_run.sh [<qc18bacc root>]`;
 with `QB_TEST_PROG=<prog dir>` and `QB_TEST_IMGS="<img dir> <img dir> <img dir>"` (3 distinct images; vectors of `export_top3.py`) also the real-bench cases.

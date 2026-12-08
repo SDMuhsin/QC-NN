@@ -46,14 +46,14 @@ from qc18b import data
 from qc18b.int_bin import IntBin, Q16, float_trace
 from qc18b.verify_bin import Folded, build
 from qc18bacc import workload as wl
+from qc18bacc.compile.pe_code import B, DEC as PE_DEC, STATES
 from qc18bacc.golden_p2 import IntBin2
 
 GOLDENS = ("p2", "intbin")   # p2 (default): qc18bacc.golden_p2.IntBin2 (power-of-two stream ladder, idm = shift j);
                              # intbin: qc18b.int_bin.IntBin (v1 / v1.1 results, reproducible)
 
 RESULTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results")
-B = 8                     # QC block size
-KB = 36                   # bytes per chunk (9 taps x 4 groups, or 36 groups of the centre tap)
+KB = 36                  # bytes per chunk (9 taps x 4 groups, or 36 groups of the centre tap)
 CH = 32                   # input channels per 3x3 chunk
 ROWS, COLS = 16, 8        # array: 16 output pixels x 8 columns (8 output channels each)
 NCH = COLS * B            # output channels per tile
@@ -69,25 +69,10 @@ BUFS = dict(S=(64 * 32 * 32, R_W), B1=(64 * 32 * 32, 1), B2=(64 * 32 * 32, 1), H
 
 
 # ------------------------------------------------------------------------------------------------ block codes
-def _states():
-    st = [()]
-    st += [((s, t),) for s in range(B) for t in (1, -1)]
-    st += [((s1, t1), (s2, t2)) for s1 in range(B) for s2 in range(s1 + 1, B) for t1 in (1, -1) for t2 in (1, -1)]
-    return st
-
-
-STATES = _states()
-assert len(STATES) == 129
-TRIT = {0: 0, 1: 1, -1: 3}
-
-
 def _tables():
-    dec = np.full(256, -1, np.int64)            # 8-b code -> 10-b PE code
+    dec = np.array(PE_DEC, np.int64)            # 8-b code -> 10-b PE code (pe_code.py: states and codes)
     key = np.full(3 ** B, -1, np.int64)         # base-3 key of the coefficient vector -> 8-b code
     for i, st in enumerate(STATES):
-        terms = list(st) + [(0, 0)] * (2 - len(st))
-        (k1, t1), (k2, t2) = terms
-        dec[i] = (k1 << 7) | (TRIT[t1] << 5) | (k2 << 2) | TRIT[t2]
         c = np.zeros(B, np.int64)
         for s, t in st:
             c[s] = t

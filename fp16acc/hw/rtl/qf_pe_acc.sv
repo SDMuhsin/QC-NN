@@ -11,8 +11,14 @@ module qf_pe_acc #(
     output logic [ACC_W-1:0]   shd
 );
     logic [ACC_W-1:0] acc;
+    logic [ACC_W-1:0] sx;                  // s sign-extended (or cut) to ACC_W bits: the sum is mod 2^ACC_W either way
+    if (ACC_W > SW) begin : g_sext
+        assign sx = {{(ACC_W-SW){s[SW-1]}}, s};
+    end else begin : g_cut
+        assign sx = s[ACC_W-1:0];
+    end
     always_ff @(posedge clk) begin : upd
-        if (valid)            acc <= (first ? '0 : acc) + ACC_W'($signed(s));
+        if (valid)            acc <= (first ? '0 : acc) + sx;
         if (capture)          shd <= acc;
         else if (shift)       shd <= sh_in;
     end

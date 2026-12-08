@@ -13,11 +13,13 @@
 #                                         synth.dcp.src, srcs.tcl, route.dcp, route.dcp.src (copies of the synth and impl dirs are fine)
 #   run.sh rtlsim <dir> <prog> <img>...   reference: the same bench (Verilator) on the RTL of qb_chip.f (>= 1 image; the bench refuses images with equal img.txt or equal logits.txt, tb_qb_chip.sv)
 #                                         -> <dir>/qb_chip_fpga_rtl, <dir>/rtlsim/{sim_chip_fpga_rtl.log, logits_img<i>_fpga_rtl.txt}
+#   run.sh blocksim <dir> [<arg>...]      a described design's block bench (block_* keys) on the functional netlist of the routed
+#                                         <dir>/route.dcp (netlist step), <arg>s to its run script -> <dir>/blocksim/<sim>, <name>_blocksim.log(.ok)
 #   run.sh srcs   <dir>                   only the resolved defines / sources (<dir>/srcs.tcl; refused next to a synth record)
 #   run.sh check  <dir>                   verify every provenance record <dir>/*.src, <dir>/*.ok (prov_ok) and re-hash every out file
 #   run.sh verdict <synth dir> <impl dir> <sim dir> <power dir>   QB_FPGA_VERDICT PASS part <p> period <ns> io <io> | FAIL io <io> [<reasons>] (verdict, below)
 # Provenance: every artifact has a record (synth.dcp.src, route.dcp.src, qb_chip_funcsim.v.src (in route.dcp), <saif>.ok (in route.dcp and
-# the netlist), power.src) with
+# the netlist), power.src, <name>_blocksim.log.ok (in route.dcp and the netlist)) with
 # "key <prov_key>", "part", "period", "out <basename> <md5>" (the artifact) and "in <basename> <md5>" (its direct inputs), "io".  prov_key =
 # md5 of (a) the content of every file of prov_files: all files under qc18bacc/fpga, hw/rtl, hw/tb, every $HERE/<path> named
 # in run.sh and hw/tb/run_tb_chip.sh (asic/flow/synth/run.sh: R10W; asic/tech files of QBT_TECH) and every file list /
@@ -25,23 +27,24 @@
 # step that wrote the record; (d) the Vivado version (first line of vivado -version, once per run); (e) the absolute path
 # of this qc18bacc tree; (f) the io of the record: QB_FPGA_IO for synth.dcp.src / route.dcp.src (impl refuses another value than
 # the one synth.dcp was made with), - for the others; (g) the design (QB_FPGA_DESIGN: its realpath, - for qb_chip; its files are in
-# (a)).  Files excluded from (a): __pycache__/, *.pyc, *.swp, *~.  Every consumer (impl, sim, netlist, power, rtlsim, check) requires the record, an out entry with the
+# (a)).  Files excluded from (a): __pycache__/, *.pyc, *.swp, *~.  Every consumer (impl, sim, blocksim, netlist, power, rtlsim, check) requires the record, an out entry with the
 # md5 of the artifact, an in entry with the md5 of each input it reads (content, not location: copies between dirs are
 # accepted; between hosts only at the same absolute tree path, (e)), and key = prov_key of the invoking tree with the record's part, period, io: the part comes from synth
 # (synth.dcp.src) and is inherited by every later record; the period is that of the writing step (synth default 10 for
-# synth.dcp; the impl period for route.dcp, netlist and SAIF; the power period for power.src, = the dcp clock, flow.tcl),
+# synth.dcp; the impl period for route.dcp, netlist, SAIF and blocksim log; the power period for power.src, = the dcp clock, flow.tcl),
 # so an impl period other than the synth period is legitimate.  Periods are normalised numbers (10, 10.0 and 1e1 are "10").  A step that writes a record also refuses a tree that
 # changed while it ran (prov_same).  Each step first deletes its own outputs (and those that depend on them), before any
 # check: a refused or failed step leaves no PASS-looking evidence.  <dir> must not lie inside qc18bacc/fpga or hw (or a root of the design).
 # period in ns; port path budget QB_FPGA_IO x period (default 0.5, clk.xdc).  SAIF: the DUT instance path
 # QB_FPGA_SAIF_STRIP (default the design's: tb_qb_chip/dut, the instance of hw/tb/tb_qb_chip.sv).  Vivado: QB_VIVADO_SETTINGS
-# (settings64.sh, sourced when vivado is not on PATH); threads QB_FPGA_JOBS (default 8).  sim: QB_FPGA_SIM vcs (default;
+# (settings64.sh, sourced when vivado is not on PATH); threads QB_FPGA_JOBS (default 8).  sim, blocksim: QB_FPGA_SIM vcs (default;
 # VCS of QB_VCS_HOME, else PATH; extra options QB_FPGA_VCS) | xsim (extra xelab QB_FPGA_XELAB); QB_FPGA_SAIF=<file> (sim).
 # Done = verdict: the GLS and SAIF that count are those of the routed netlist (there is no GLS of the synth netlist).
 # Design: QB_FPGA_DESIGN=<description file> selects another design (design_load: top, file list, defines, bench, RTL-sim
-# script, PASS-line tag, SAIF instance path, artifact name, extra provenance roots); unset = qb_chip as above.  The description,
-# its bench, its script, every file under its roots and its realpath are in the provenance key.  A description without a bench
-# (a sub-block) allows synth / impl / srcs / check only.
+# script, PASS-line tag, SAIF instance path, artifact name, block bench, extra provenance roots / files); unset = qb_chip as
+# above.  The description, its benches (and what their file lists reach), its scripts, every file under its roots, every dep
+# file and its realpath are in the provenance key.  A description without a bench (a sub-block) allows synth / impl / srcs /
+# check only, and blocksim when it has a block bench.
 # Log <dir>/<step>.log; exit non-zero unless Vivado exits 0 with QB_FPGA_DONE.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); QROOT=$(dirname "$HERE"); TB=$QROOT/hw/tb
@@ -57,11 +60,13 @@ QB_FPGA_IO=$(posnum QB_FPGA_IO "${QB_FPGA_IO:-0.5}" 1) || exit 1
 # The design (D_*): D_TOP top, D_FLIST file list, D_DEFS +define+ string appended to its defines, D_TB / D_TBTOP bench source /
 # module, D_RTLSIM the RTL-sim script, D_TAG the bench's PASS-line tag, D_SAIF the DUT instance path of its SAIF, D_NAME the
 # artifact name (<name>_funcsim.v), D_ROOTS directories hashed whole, D_FILE the description (empty: qb_chip), D_BENCH 1 when
-# the chip-level steps (rtlsim, sim, power, verdict) are possible
-D_ROOTS=(); D_FILE=; D_BENCH=1
+# the chip-level steps (rtlsim, sim, power, verdict) are possible; the block bench (blocksim, D_BLOCK 1): D_BTB its file list,
+# D_BTOP its module, D_BRUN its run script, D_BTAG its PASS-line tag; D_DEPS files hashed into the provenance key
+D_ROOTS=(); D_DEPS=(); D_FILE=; D_BENCH=1; D_BLOCK=0; D_BTB=; D_BTOP=; D_BRUN=; D_BTAG=
 # design_load <file>: the D_* of a description, one "<key> <value>" per line (# comments): top, flist (required), defines,
-# name (default: top), tb, tb_top, rtlsim, tag, saif (all five or none), root (repeatable); paths relative to the file.  Any
-# other key, a repeated one, a missing path or a malformed value fails
+# name (default: top), tb, tb_top, rtlsim, tag, saif (all five or none), block_tb, block_top, block_run, block_tag (all four
+# or none), root, dep (repeatable); paths relative to the file.  Any other key, a repeated one, a missing path or a malformed
+# value fails
 design_load() {
     local k v w d p seen=" "
     D_FILE=$(realpath -e "$1" 2> /dev/null) && [ -f "$D_FILE" ] || { echo "QB_FPGA_FAIL: QB_FPGA_DESIGN $1: no such file"; return 1; }
@@ -69,20 +74,21 @@ design_load() {
     while read -r k v w || [ -n "$k" ]; do
         case $k in ''|'#'*) continue ;; esac
         [ -n "$v" ] && [ -z "$w" ] || { echo "QB_FPGA_FAIL: $D_FILE: '$k' needs one value"; return 1; }
-        case $k in root) ;; *) [[ $seen != *" $k "* ]] || { echo "QB_FPGA_FAIL: $D_FILE: '$k' twice"; return 1; }; seen+="$k " ;; esac
-        case $k in flist|tb|rtlsim|root) case $v in /*) p=$v ;; *) p=$d/$v ;; esac
-                                         p=$(realpath -e "$p" 2> /dev/null) || { echo "QB_FPGA_FAIL: $D_FILE: $k $v: missing"; return 1; } ;; esac
+        case $k in root|dep) ;; *) [[ $seen != *" $k "* ]] || { echo "QB_FPGA_FAIL: $D_FILE: '$k' twice"; return 1; }; seen+="$k " ;; esac
+        case $k in flist|tb|rtlsim|block_tb|block_run|root|dep) case $v in /*) p=$v ;; *) p=$d/$v ;; esac
+                   p=$(realpath -e "$p" 2> /dev/null) || { echo "QB_FPGA_FAIL: $D_FILE: $k $v: missing"; return 1; } ;; esac
         case $k in
-        top|tb_top|name) [[ $v =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "QB_FPGA_FAIL: $D_FILE: $k '$v' is not a module name"; return 1; } ;;
-        tag)     [[ $v =~ ^[A-Za-z0-9_]+$ ]] || { echo "QB_FPGA_FAIL: $D_FILE: tag '$v' (letters, digits, _)"; return 1; } ;;
+        top|tb_top|name|block_top) [[ $v =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "QB_FPGA_FAIL: $D_FILE: $k '$v' is not a module name"; return 1; } ;;
+        tag|block_tag) [[ $v =~ ^[A-Za-z0-9_]+$ ]] || { echo "QB_FPGA_FAIL: $D_FILE: $k '$v' (letters, digits, _)"; return 1; } ;;
         saif)    [[ $v =~ ^[A-Za-z0-9_]+(/[A-Za-z0-9_]+)*$ ]] || { echo "QB_FPGA_FAIL: $D_FILE: saif '$v' (a/b/..)"; return 1; } ;;
         defines) [[ $v =~ ^\+define\+[^+] ]] || { echo "QB_FPGA_FAIL: $D_FILE: defines '$v' (+define+A[=v]+...)"; return 1; } ;;
-        flist|tb|rtlsim) [ -f "$p" ] || { echo "QB_FPGA_FAIL: $D_FILE: $k $p is not a file"; return 1; } ;;
+        flist|tb|rtlsim|block_tb|block_run|dep) [ -f "$p" ] || { echo "QB_FPGA_FAIL: $D_FILE: $k $p is not a file"; return 1; } ;;
         root)    [ -d "$p" ] || { echo "QB_FPGA_FAIL: $D_FILE: root $p is not a directory"; return 1; } ;;
         esac
         case $k in
         top) D_TOP=$v ;; flist) D_FLIST=$p ;; defines) D_DEFS=$v ;; name) D_NAME=$v ;; tb) D_TB=$p ;; tb_top) D_TBTOP=$v ;;
-        rtlsim) D_RTLSIM=$p ;; tag) D_TAG=$v ;; saif) D_SAIF=$v ;; root) D_ROOTS+=("$p") ;;
+        rtlsim) D_RTLSIM=$p ;; tag) D_TAG=$v ;; saif) D_SAIF=$v ;; root) D_ROOTS+=("$p") ;; dep) D_DEPS+=("$p") ;;
+        block_tb) D_BTB=$p ;; block_top) D_BTOP=$v ;; block_run) D_BRUN=$p ;; block_tag) D_BTAG=$v ;;
         *) echo "QB_FPGA_FAIL: $D_FILE: unknown key '$k'"; return 1 ;;
         esac
     done < "$D_FILE"
@@ -92,6 +98,11 @@ design_load() {
     ////) D_BENCH=0 ;;
     */*/*/*/*) [ -n "$D_TB" ] && [ -n "$D_TBTOP" ] && [ -n "$D_RTLSIM" ] && [ -n "$D_TAG" ] && [ -n "$D_SAIF" ] ||
                    { echo "QB_FPGA_FAIL: $D_FILE: tb, tb_top, rtlsim, tag, saif: all or none"; return 1; } ;;
+    esac
+    case "$D_BTB/$D_BTOP/$D_BRUN/$D_BTAG" in
+    ///) ;;
+    */*/*/*) [ -n "$D_BTB" ] && [ -n "$D_BTOP" ] && [ -n "$D_BRUN" ] && [ -n "$D_BTAG" ] && D_BLOCK=1 ||
+                 { echo "QB_FPGA_FAIL: $D_FILE: block_tb, block_top, block_run, block_tag: all or none"; return 1; } ;;
     esac
 }
 if [ -n "${QB_FPGA_DESIGN:-}" ]; then
@@ -104,8 +115,11 @@ else
     D_TAG=QB_CHIP_TB D_SAIF=tb_qb_chip/dut D_NAME=qb_chip
 fi
 NL=${D_NAME}_funcsim.v       # the functional netlist of the routed design (netlist step)
+BL=${D_NAME}_blocksim.log    # the simulator output of a PASS blocksim run (record <name>_blocksim.log.ok)
 # chip <step>: the design has a bench (chip-level step)
 chip() { [ "$D_BENCH" = 1 ] || { echo "QB_FPGA_FAIL: $1: the design $D_FILE has no bench (a sub-block: synth / impl / srcs / check only)"; return 1; }; }
+# block <step>: the design has a block bench (blocksim)
+block() { [ "$D_BLOCK" = 1 ] || { echo "QB_FPGA_FAIL: $1: the design ${D_FILE:-qb_chip} has no block bench (block_tb, block_top, block_run, block_tag)"; return 1; }; }
 
 # flist <file list>: D <define> / S <source> / X <basename> / F <file list read> lines (syntax: qb_chip.f header)
 flist() {
@@ -136,9 +150,10 @@ srcs_files() { sed -n 's/^set QB_SRCS {\(.*\)}$/\1/p' "$1"; }
 md5() { [ -f "$1" ] && md5sum < "$1" | cut -c1-32; }
 # prov_files: every file of the tree the flow and the bench read (sorted, absolute; fails on a missing one): all files under
 # fpga, hw/rtl, hw/tb and the design's roots; every file $HERE/<path> named in run.sh and run_tb_chip.sh (a named directory must
-# lie in those three); every file list / source that the design's file list reaches (flist); the description, bench and RTL-sim script
+# lie in those three); every file list / source that the design's file list or its block bench file list reaches (flist); the
+# description, bench, RTL-sim script, block bench run script and dep files
 prov_files() {
-    local f p l=() s
+    local f p l=() s b=
     for f in "$HERE/run.sh" "$TB/run_tb_chip.sh"; do
         for p in $(grep -o '\$HERE/[A-Za-z0-9_./-]*' "$f" | sort -u); do
             p=$(realpath -m "$(dirname "$f")/${p#\$HERE/}")
@@ -152,9 +167,10 @@ prov_files() {
         done
     done
     s=$(flist "$D_FLIST") || return 1
+    [ -z "$D_BTB" ] || b=$(flist "$D_BTB") || return 1
     { find "$QROOT/fpga" "$QROOT/hw/rtl" "$QROOT/hw/tb" ${D_ROOTS[@]+"${D_ROOTS[@]}"} -type f ! -path '*/__pycache__/*' ! -name '*.pyc' ! -name '*.swp' ! -name '*~'
-      printf '%s\n' "${l[@]}"; awk '$1 == "F" || $1 == "S" { print $2 }' <<< "$s"
-      for f in "$D_FILE" "$D_TB" "$D_RTLSIM"; do [ -z "$f" ] || echo "$f"; done; } |
+      printf '%s\n' "${l[@]}"; awk '$1 == "F" || $1 == "S" { print $2 }' <<< "$s"$'\n'"$b"
+      for f in "$D_FILE" "$D_TB" "$D_RTLSIM" "$D_BTB" "$D_BRUN" ${D_DEPS[@]+"${D_DEPS[@]}"}; do [ -z "$f" ] || echo "$f"; done; } |
         xargs realpath -e | sort -u
 }
 # prov_init: PROV_D (md5 of the md5sum lines of prov_files) and PROV_V (Vivado version), computed once per run
@@ -204,18 +220,19 @@ prov_ok() {
         { echo "QB_FPGA_FAIL: $r: its key is not that of this tree $QROOT (files, $PROV_V${D_FILE:+, design $D_FILE}) at its part / period / io"; return 1; }
 }
 # clean <dir> <step>: the step's previous outputs and those of the steps that read them (first, before any check).  The routed
-# netlist, and with it every SAIF record of <dir> (*.saif, *.saif.ok at any depth) and the sim outputs, depends on route.dcp
+# netlist, and with it every SAIF record of <dir> (*.saif, *.saif.ok at any depth), the sim and the blocksim outputs, depends on route.dcp
 clean() {
     local p='power.log rpt/power_* power.saif power.src' i='place.dcp route.dcp route.dcp.src impl.log rpt/route_*' o
     local n="${D_NAME}_funcsim.v ${D_NAME}_funcsim.v.src netlist.log" r='rtlsim/sim_chip_fpga_rtl.log rtlsim/logits_img*_fpga_rtl.txt'
-    local s='vcs/sim.log xsim/sim.log vcs/logits_img*_fpga_net.txt xsim/logits_img*_fpga_net.txt'
+    local s='vcs/sim.log xsim/sim.log vcs/logits_img*_fpga_net.txt xsim/logits_img*_fpga_net.txt' b="$BL $BL.ok"
     case $2 in
-    synth)   o="srcs.tcl synth.dcp synth.dcp.src synth.log rpt/synth_* $i $p $n $r"; rm -rf "$1/vcs" "$1/xsim" || return 1 ;;
-    impl)    o="$i $p $n"; rm -rf "$1/vcs" "$1/xsim" || return 1 ;;
-    netlist) o=$n ;;
-    sim)     o=$s ;;
-    power)   o=$p ;;
-    rtlsim)  o=$r ;;
+    synth)    o="srcs.tcl synth.dcp synth.dcp.src synth.log rpt/synth_* $i $p $n $r $b"; rm -rf "$1/vcs" "$1/xsim" "$1/blocksim" || return 1 ;;
+    impl)     o="$i $p $n $b"; rm -rf "$1/vcs" "$1/xsim" "$1/blocksim" || return 1 ;;
+    netlist)  o="$n $b"; rm -rf "$1/blocksim" || return 1 ;;
+    sim)      o=$s ;;
+    blocksim) o=$b; rm -rf "$1/blocksim" || return 1 ;;
+    power)    o=$p ;;
+    rtlsim)   o=$r ;;
     esac
     case $2 in synth|impl|netlist|sim) find "$1" -type f \( -name '*.saif' -o -name '*.saif.ok' \) -delete || return 1 ;; esac
     (cd "$1" && rm -f $o)
@@ -297,6 +314,8 @@ vivado_env() { command -v vivado > /dev/null || { set +u; . "${QB_VIVADO_SETTING
 # GLS_PASS: the bench's gate-level PASS line (grep -E) with the design's tag: all images done and pairwise distinct (tb_qb_chip.sv),
 # so an old bench without the distinct-images check never passes
 GLS_PASS="^$D_TAG GLS images ([0-9]+) done \\1 .* distinct \\1 .*PASS\$"
+# BLOCK_PASS: the block bench's netlist-mode PASS line (grep -E) with the design's block tag: at least one check, no error
+BLOCK_PASS="^$D_BTAG GLS vectors [0-9]+ checks [1-9][0-9]* err 0 PASS\$"
 # vcs_env: QB_VCS_HOME first on PATH when set (another tool named vcs may already be on PATH)
 vcs_env() { [ -z "${QB_VCS_HOME:-}" ] || { export VCS_HOME=$QB_VCS_HOME; PATH=$VCS_HOME/bin:$PATH; }; vcs -ID > /dev/null 2>&1 || { echo "QB_FPGA_FAIL: no Synopsys vcs (QB_VCS_HOME)"; return 1; }; }
 defs() { sed -n 's/^set QB_DEFS {\(.*\)}$/\1/p' "$1/srcs.tcl"; }
@@ -350,12 +369,49 @@ netlist() {
     clean "$1" netlist && dcp_ok "$1/route.dcp" && vivado_run "$1" netlist && null_names "$1/$NL" && prov_same && dcp_ok "$1/route.dcp" &&
         prov_write "$1/$NL.src" "$(rec "$k" part)" "$(rec "$k" period)" - "" "$1/$NL" -- "$1/route.dcp"
 }
-# sim <dir> <prog> <img>...: dcp_ok of <dir>/route.dcp, netlist step (unless prov_ok of <name>_funcsim.v.src from this
-# route.dcp), the defines of <dir>/srcs.tcl (an input of synth.dcp.src: those synth read), then the design's bench in its gate-level mode
-# (QBT_GLS: ports only, no internal taps) on netlist + glbl + the UNISIM models of the Vivado install, simulator
-# QB_FPGA_SIM (vcs: default; xsim) in <dir>/<simulator>.  The bench has no timescale; it gets 1 us (clock period 10 us),
-# so glbl's power-on GSR (100 ns, register INIT values) ends long before its first edge / host write (at 5 us / 30 us;
-# with 1 ns the GSR would swallow the first writes).  Functional: no specify paths / timing checks.
+# gls_netlist <dir>: dcp_ok of <dir>/route.dcp and its functional netlist <name>_funcsim.v: the netlist step unless prov_ok of
+# <name>_funcsim.v.src from this route.dcp (the input of sim and blocksim)
+gls_netlist() {
+    dcp_ok "$1/route.dcp" || return 1
+    prov_ok "$1/$NL.src" "$1/$NL" "$1/route.dcp" > /dev/null || netlist "$1" || return 1
+    prov_ok "$1/$NL.src" "$1/$NL" "$1/route.dcp"
+}
+# gls_build <dir> <sim dir> <bench top> <defines> <bench source>...: (after gls_netlist) the bench sources with <defines> (space
+# separated) + the netlist <dir>/<name>_funcsim.v + glbl on the UNISIM models of the Vivado install, compiled by QB_FPGA_SIM (vcs:
+# default; xsim) in <sim dir> (made; the current directory afterwards).  The benches have no timescale; they get 1 us, so glbl's
+# power-on GSR (100 ns, register INIT values) ends long before their first clock edge / input change (with 1 ns the GSR would
+# swallow the first writes of the chip bench).  Functional: no specify paths / timing checks.  Writes the runner <sim dir>/bench:
+# "bench <plusarg>..." runs the compiled bench with these plusargs (xsim: -testplusarg), its output on stdout and appended to
+# <sim dir>/sim.log (deleted first), followed there by the line "QB_FPGA_BENCH_EXIT <status>"; exit status = the simulator's
+gls_build() {
+    local d=$1 w=$2 top=$3 dv=$4 x a=() r; shift 4
+    case ${QB_FPGA_SIM:-vcs} in vcs|xsim) ;; *) echo "QB_FPGA_FAIL: QB_FPGA_SIM=$QB_FPGA_SIM (vcs | xsim)"; return 1 ;; esac
+    vivado_env
+    mkdir -p "$w" && cd "$w" && rm -f sim.log bench || return 1
+    case ${QB_FPGA_SIM:-vcs} in
+    vcs)  vcs_env || return 1
+          for x in $dv; do a+=("+define+$x"); done
+          vcs -full64 -sverilog -timescale=1us/1ps "${a[@]}" "$@" "$d/$NL" \
+              "$XILINX_VIVADO/data/verilog/src/glbl.v" -y "$XILINX_VIVADO/data/verilog/src/unisims" +libext+.v \
+              -top "$top" -top glbl +nospecify +notimingcheck -j"${QB_FPGA_JOBS:-8}" ${QB_FPGA_VCS:-} -o simv -l vcs.log \
+              > /dev/null 2>&1 || { grep -m 20 -A 3 'Error-' vcs.log; return 1; }
+          r='./simv "$@"' ;;
+    xsim) for x in $dv; do a+=(-d "$x"); done
+          xvlog -sv "${a[@]}" "$@" > xvlog_tb.log 2>&1 || { grep -m 20 ERROR xvlog_tb.log; return 1; }
+          xvlog "$d/$NL" "$XILINX_VIVADO/data/verilog/src/glbl.v" > xvlog_net.log 2>&1 || { grep -m 20 ERROR xvlog_net.log; return 1; }
+          xelab -L unisims_ver -relax ${QB_FPGA_XELAB:--mt off} --timescale 1us/1ps -s "${D_NAME}_net" "$top" glbl > xelab.log 2>&1 || { grep -m 20 ERROR xelab.log; return 1; }
+          r="a=(); for x; do a+=(-testplusarg \"\${x#+}\"); done; xsim ${D_NAME}_net -R \"\${a[@]}\"" ;;
+    esac
+    { echo '#!/usr/bin/env bash'
+      echo "# runner of the bench compiled by run.sh gls_build: <plusarg>... -> the simulator; output on stdout and to sim.log"
+      printf 'cd %q || exit 1\n' "$w"
+      echo "{ $r; } 2>&1 | tee -a sim.log; rc=\${PIPESTATUS[0]}"
+      echo 'echo "QB_FPGA_BENCH_EXIT $rc" >> sim.log; exit $rc'
+    } > bench && chmod +x bench
+}
+# sim <dir> <prog> <img>...: gls_netlist, then the design's bench in its gate-level mode (QBT_GLS: ports only, no internal taps)
+# with the defines of <dir>/srcs.tcl (an input of synth.dcp.src: those synth read) on the netlist (gls_build) in <dir>/<simulator>;
+# the bench's clock period is 10 us, its first edge / host write at 5 us / 30 us.
 # QB_FPGA_SAIF=<file> (vcs, >= 3 images): SAIF of the DUT instance (names of the netlist's top) over the inference
 # window of image 1, [go of image 1, go of image 2), via the bench's QBT_VSAIF hook (QB_CHIP_VSAIF line of tb_qb_chip in sim.log).
 # It, <file>.ok, sim.log and logits are deleted first; on a PASS run (simulator exit status 0 and the bench's PASS line)
@@ -369,29 +425,10 @@ sim() {
     if [ -n "$sv" ] && { [ "$s" != vcs ] || [ $# -lt 4 ]; }; then echo "QB_FPGA_FAIL: QB_FPGA_SAIF needs vcs and 3 images"; return 1; fi
     for x in "$@"; do x=$(realpath -e "$x") || return 1; m+=("$x"); done     # the simulator runs in <dir>/<sim>
     p=${m[0]}; set -- "${m[@]:1}"
-    dcp_ok "$d/route.dcp" || return 1
-    prov_ok "$d/$NL.src" "$d/$NL" "$d/route.dcp" > /dev/null || netlist "$d" || return 1
-    prov_ok "$d/$NL.src" "$d/$NL" "$d/route.dcp" || return 1
-    vivado_env
-    mkdir -p "$d/$s" && cd "$d/$s" || return 1
-    case $s in
-    vcs)  vcs_env || return 1
-          for x in $(defs "$d") QBT_GLS ${QB_FPGA_SAIF:+QBT_VSAIF}; do a+=("+define+$x"); done
-          vcs -full64 -sverilog -timescale=1us/1ps "${a[@]}" "$D_TB" "$d/$NL" \
-              "$XILINX_VIVADO/data/verilog/src/glbl.v" -y "$XILINX_VIVADO/data/verilog/src/unisims" +libext+.v \
-              -top "$D_TBTOP" -top glbl +nospecify +notimingcheck -j"${QB_FPGA_JOBS:-8}" ${QB_FPGA_VCS:-} -o simv -l vcs.log \
-              > /dev/null 2>&1 || { grep -m 20 -A 3 'Error-' vcs.log; return 1; }
-          a=(); for x in "$@"; do a+=("+dir$i=$x"); i=$((i + 1)); done
-          [ -z "$sv" ] || a+=("+vsaif=$sv")
-          ./simv +prog="$p" +n=$i +tag=_fpga_net +out="$PWD" "${a[@]}" -l sim.log > /dev/null 2>&1; rc=$? ;;
-    xsim) for x in $(defs "$d") QBT_GLS; do a+=(-d "$x"); done
-          xvlog -sv "${a[@]}" "$D_TB" > xvlog_tb.log 2>&1 || { grep -m 20 ERROR xvlog_tb.log; return 1; }
-          xvlog "$d/$NL" "$XILINX_VIVADO/data/verilog/src/glbl.v" > xvlog_net.log 2>&1 || { grep -m 20 ERROR xvlog_net.log; return 1; }
-          xelab -L unisims_ver -relax ${QB_FPGA_XELAB:--mt off} --timescale 1us/1ps -s "${D_NAME}_net" "$D_TBTOP" glbl > xelab.log 2>&1 || { grep -m 20 ERROR xelab.log; return 1; }
-          a=(); for x in "$@"; do a+=(-testplusarg "dir$i=$x"); i=$((i + 1)); done
-          xsim "${D_NAME}_net" -R -testplusarg "prog=$p" -testplusarg "n=$i" -testplusarg tag=_fpga_net -testplusarg "out=$PWD" "${a[@]}" > sim.log 2>&1; rc=$? ;;
-    *)    echo "QB_FPGA_FAIL: QB_FPGA_SIM=$s (vcs | xsim)"; return 1 ;;
-    esac
+    gls_netlist "$d" && gls_build "$d" "$d/$s" "$D_TBTOP" "$(defs "$d") QBT_GLS${sv:+ QBT_VSAIF}" "$D_TB" || return 1
+    for x in "$@"; do a+=("+dir$i=$x"); i=$((i + 1)); done
+    [ -z "$sv" ] || a+=("+vsaif=$sv")
+    ./bench +prog="$p" +n=$i +tag=_fpga_net +out="$PWD" "${a[@]}" > /dev/null; rc=$?
     [ -f sim.log ] && grep -E "${D_TAG%_TB}|MISMATCH|ERROR|Error|Fatal" sim.log | head -60
     if [ $rc != 0 ] || ! grep -Eq "$GLS_PASS" sim.log 2> /dev/null; then
         [ -z "$sv" ] || rm -f "$sv"; echo "QB_FPGA_FAIL: $s exit status $rc (must be 0) or no PASS line in $PWD/sim.log"; return 1
@@ -405,6 +442,30 @@ sim() {
 saif_ok() {
     grep -Eq "$GLS_PASS" "$1.ok" 2> /dev/null || { echo "QB_FPGA_FAIL: SAIF $1 without a PASS sim run ($1.ok)"; return 1; }
     prov_ok "$1.ok" "$1" "$2"
+}
+# blocksim <dir> [<arg>...]: the block bench of a described design (block_* keys) on the functional netlist of <dir>/route.dcp:
+# gls_netlist, gls_build of the sources of the block bench file list (defines of <dir>/srcs.tcl + QBT_GLS, top block_top) in
+# <dir>/blocksim/<simulator>, then the run script: <block_run> <arg>... with QB_FPGA_BENCH = the runner <...>/bench and
+# QB_FPGA_OUT = <...>/work (the script makes the stimulus there and runs the bench only through the runner), its stdout + stderr in
+# <...>/run.log.  PASS = the script's exit status 0, at least one simulator run and every one with exit status 0 (the runner's
+# QB_FPGA_BENCH_EXIT lines), the bench's netlist-mode PASS line (BLOCK_PASS) in sim.log (the simulator output, not the script's)
+# and the netlist still that of its record.  Then <dir>/<name>_blocksim.log (= sim.log) and its record <name>_blocksim.log.ok:
+# the PASS line, key / part / period of route.dcp.src, out the log, in route.dcp and the netlist (check)
+blocksim() {
+    local d=$1 w=$1/blocksim/${QB_FPGA_SIM:-vcs} k=$1/route.dcp.src l rc=0; shift
+    clean "$d" blocksim && block blocksim || return 1
+    l=$(flist "$D_BTB") || return 1
+    ! grep -q '^[DX] ' <<< "$l" || { echo "QB_FPGA_FAIL: $D_BTB: sources and -f only (no +define+, -x)"; return 1; }
+    gls_netlist "$d" && gls_build "$d" "$w" "$D_BTOP" "$(defs "$d") QBT_GLS" $(awk '$1 == "S" { print $2 }' <<< "$l") || return 1
+    QB_FPGA_BENCH=$w/bench QB_FPGA_OUT=$w/work "$D_BRUN" "$@" > run.log 2>&1 || rc=$?
+    [ -f sim.log ] && grep -m 60 -E "^${D_BTAG%_TB}|MISMATCH|ERROR|Error|Fatal|^QB_FPGA_BENCH_EXIT" sim.log
+    [ $rc = 0 ] || { echo "QB_FPGA_FAIL: $D_BRUN exit status $rc; $w/run.log ends:"; tail -n 5 run.log; return 1; }
+    awk '$1 == "QB_FPGA_BENCH_EXIT" { n++; if ($2 != "0") b++ } END { exit !(n && !b) }' sim.log 2> /dev/null ||
+        { echo "QB_FPGA_FAIL: no simulator run, or one with exit status non-zero, in $w/sim.log"; return 1; }
+    grep -Eq "$BLOCK_PASS" sim.log || { echo "QB_FPGA_FAIL: no $D_BTAG GLS PASS line in $w/sim.log"; return 1; }
+    cp sim.log "$d/$BL" && prov_same && dcp_ok "$d/route.dcp" && prov_ok "$d/$NL.src" "$d/$NL" "$d/route.dcp" &&
+        prov_write "$d/$BL.ok" "$(rec "$k" part)" "$(rec "$k" period)" - "$(grep -E -m 1 "$BLOCK_PASS" "$d/$BL")" \
+            "$d/$BL" -- "$d/route.dcp" "$d/$NL" || { rm -f "$d/$BL"; return 1; }
 }
 # synth <dir>: srcs.tcl of the tree, the synth step; on a pass <dir>/synth.dcp.src: key / part / period, out synth.dcp, in srcs.tcl
 synth() {
@@ -472,6 +533,7 @@ check() {
         [ -f "$r" ] || continue
         a=${r%.*}; [ "$a" = "$1/power" ] && a=$1/power.log
         prov_ok "$r" "$a" || return 1
+        [ "$r" != "$1/$BL.ok" ] || head -1 "$r" | grep -Eq "$BLOCK_PASS" || { echo "QB_FPGA_FAIL: $r: no $D_BTAG GLS PASS line"; return 1; }
         while read -r k b m; do
             f=$1/$b; [ -f "$f" ] || f=$1/rpt/$b
             case $k in
@@ -535,7 +597,7 @@ verdict() {
 }
 step=${1:-}; dir=${2:-}
 [ "$step" != verdict ] || { verdict "${@:2}"; exit; }
-[ -n "$dir" ] && dir=$(realpath -m "$dir") || { sed -n '2,15p' "$0"; exit 1; }
+[ -n "$dir" ] && dir=$(realpath -m "$dir") || { sed -n '2,17p' "$0"; exit 1; }
 case $dir/ in "$QROOT/fpga/"*|"$QROOT/hw/"*) echo "QB_FPGA_FAIL: <dir> $dir inside the provenance files of $QROOT"; exit 1 ;; esac
 for f in ${D_ROOTS[@]+"${D_ROOTS[@]}"}; do
     case $dir/ in "$f/"*) echo "QB_FPGA_FAIL: <dir> $dir inside the root $f of $D_FILE"; exit 1 ;; esac
@@ -552,6 +614,7 @@ impl)  QB_FPGA_PERIOD=$per impl "$dir" ;;
 power) power "$dir" "$(realpath -m "${3:?dcp}")" "$per" "$sa" ;;
 rtlsim) shift 2; rtlsim "$dir" "$@" ;;
 sim)   shift 2; sim "$dir" "$@" ;;
+blocksim) shift 2; blocksim "$dir" "$@" ;;
 check) check "$dir" ;;
-*)     sed -n '2,15p' "$0"; exit 1 ;;
+*)     sed -n '2,17p' "$0"; exit 1 ;;
 esac || { echo "QB_FPGA_FAIL $step $dir"; exit 1; }

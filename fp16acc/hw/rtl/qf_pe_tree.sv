@@ -46,7 +46,7 @@ module qf_pe_tree
             logic signed [WO-1:0] sum;
             always_comb begin : add3
                 sum = '0;
-                for (int m = 0; m < NG; m++) sum = sum + WO'($signed(src[WI*(3*g + m) +: WI]));
+                for (int m = 0; m < NG; m++) sum = sum + {{2{src[WI*(3*g + m) + WI-1]}}, src[WI*(3*g + m) +: WI]};
             end
             always_ff @(posedge clk) begin : reg_sum
                 t[OO + WO*g +: WO] <= sum;

@@ -6,7 +6,7 @@
 # and Verilator also the real bench cases: the bench's own distinct-images check (equal img.txt words or equal logits.txt,
 # tb_qb_chip.sv) is tested there; the stub bench / simv only emit its PASS token ("distinct <N>"), STUB_SIM=old / STUB_VCS=old
 # emit the line of a bench without it (run.sh refuses it).  The DES cases run a second design (QB_FPGA_DESIGN) built from stub
-# files in the work dir.
+# files in the work dir; the BLK cases run blocksim with the real fp16acc qf_pe description, bench, run script and generator.
 # Prints "ok" / "BAD" per case (expected exit status accept / refuse), exit status 0 = all ok.  Work dir: QB_TEST_WORK or mktemp.
 set -u
 ROOT=$(cd "${1:-$(dirname "$0")/..}" && pwd)
@@ -41,11 +41,28 @@ cat > "$T/bin/vcs" << 'EOF'
 for a; do [ "${p:-}" = -top ] && [ "$a" != glbl ] && echo "$a" > simv.top; case $a in *.sv|*_funcsim.v) [ -f "$a" ] || exit 1 ;; esac; p=$a; done
 cat > simv << 'EOS'
 #!/usr/bin/env bash
-# the PASS line of the bench top tb_<x>: tag <X>_TB (STUB_TAG: another), distinct STUB_DIST (default n); SAIF nested in that top
-top=$(cat simv.top); tag=${STUB_TAG:-$(tr a-z A-Z <<< "${top#tb_}")_TB}
-for a; do case $a in +n=*) n=${a#+n=} ;; +out=*) out=${a#+out=} ;; +tag=*) tag_f=${a#+tag=} ;; +vsaif=*) sed "s/tb_qb_chip/$top/" "$STUB_SAIF" > "${a#+vsaif=}" ;; -l) ;; esac; done
+# output on stdout (run.sh's runner appends it to sim.log).  Bench top tb_qf_pe (the PE block bench): +cfg prints its QF_PE_CFG
+# line (STUB_PE=cfgrc: exit status 1); on its vectors (+stim= +exp=, both non-empty) the line of STUB_PE: pass, rtl (the RTL-mode
+# line), tag (another tag), fail (FAIL, exit status 1), rc1 (PASS, exit status 1).  Other tops: the PASS line of the bench top
+# tb_<x>: tag <X>_TB (STUB_TAG: another), distinct STUB_DIST (default n); SAIF nested in that top
+top=$(cat simv.top)
+if [ "$top" = tb_qf_pe ]; then
+    for a; do case $a in +cfg) echo "QF_PE_CFG kb 9 mw 40 acc_w 52 npe 2 lat 5"; [ "${STUB_PE:-}" != cfgrc ]; exit ;; +stim=*) st=${a#+stim=} ;; +exp=*) ex=${a#+exp=} ;; esac; done
+    [ -s "$st" ] && [ -s "$ex" ] || { echo "QF_PE_TB no vectors"; exit 1; }
+    v=$(wc -l < "$st")
+    case ${STUB_PE:-pass} in
+    pass|cfgrc) echo "QF_PE_TB GLS vectors $v checks 64 err 0 PASS" ;;
+    rtl)  echo "QF_PE_TB vectors $v checks 64 err 0 PASS" ;;
+    tag)  echo "QB_PE_TB GLS vectors $v checks 64 err 0 PASS" ;;
+    fail) echo "QF_PE_TB GLS vectors $v checks 64 err 3 FAIL"; exit 1 ;;
+    rc1)  echo "QF_PE_TB GLS vectors $v checks 64 err 0 PASS"; exit 1 ;;
+    esac
+    exit 0
+fi
+tag=${STUB_TAG:-$(tr a-z A-Z <<< "${top#tb_}")_TB}
+for a; do case $a in +n=*) n=${a#+n=} ;; +out=*) out=${a#+out=} ;; +tag=*) tag_f=${a#+tag=} ;; +vsaif=*) sed "s/tb_qb_chip/$top/" "$STUB_SAIF" > "${a#+vsaif=}" ;; esac; done
 d=" distinct ${STUB_DIST:-$n}"; [ -z "$STUB_VCS_OLD" ] || d=
-echo "$tag GLS images $n done $n err 0 timeout 0 extra_logits 0$d (logits, intervals; no internal taps) PASS" > sim.log
+echo "$tag GLS images $n done $n err 0 timeout 0 extra_logits 0$d (logits, intervals; no internal taps) PASS"
 for ((i = 0; i < n; i++)); do echo 1 > "${out:-.}/logits_img$i$tag_f.txt"; done
 EOS
 chmod +x simv
@@ -520,6 +537,70 @@ t "DES good: the same description outside the package (absolute paths): synth" 0
 t "DES seeded: QB_FPGA_DESIGN of a missing file"     1 env QB_FPGA_DESIGN="$T/qbad/none.design" "$RUN" synth "$T/qbad/run" xcstub 10
 t "DES seeded: <dir> inside a root of the design"    1 qf "$RUN" synth "$X/hw/rtl/run1" xcstub 10
 t "DES the refused <dir> was not created"            0 absent "$X/hw/rtl/run1"
+
+# ---- BLK: blocksim, the block bench of a sub-block on its routed netlist: the real fp16acc/fpga/qf_pe.design, bench file list,
+# run script fp16acc/hw/tb/run_tb.sh and generator gen.py (with qc18bacc/compile/pe_code.py), stub vcs / simv (bench tb_qf_pe)
+mkdir -p "$Q/compile" && cp -r "$ROOT/../fp16acc" "$T/tree/" && cp "$ROOT/__init__.py" "$Q/" && cp "$ROOT/compile/__init__.py" "$ROOT/compile/pe_code.py" "$Q/compile/"
+QE=$T/tree/fp16acc/fpga/qf_pe.design; G=$T/blk
+qe() { QB_FPGA_DESIGN=$QE "$@"; }        # <command> under the qf_pe description with its block bench
+t "BLK seeded: blocksim before impl (no route.dcp)"    1 qe "$RUN" blocksim "$G" 500 1
+t "BLK good: synth of qf_pe"                           0 qe "$RUN" synth "$G" xcstub 10
+t "BLK good: impl"                                     0 qe "$RUN" impl "$G" 10
+t "BLK good: blocksim"                                 0 qe "$RUN" blocksim "$G" 500 1
+t "BLK good: netlist, its log and record"              0 present "$G/qf_pe_funcsim.v.src" "$G/qf_pe_blocksim.log" "$G/qf_pe_blocksim.log.ok"
+t "BLK good: the record: PASS line, in route.dcp and the netlist" 0 bash -c "head -1 '$G/qf_pe_blocksim.log.ok' | grep -q '^QF_PE_TB GLS vectors [0-9]* checks 64 err 0 PASS$' && grep -q \"^in route.dcp \$(md5sum < '$G/route.dcp' | cut -c1-32)\$\" '$G/qf_pe_blocksim.log.ok' && grep -q \"^in qf_pe_funcsim.v \$(md5sum < '$G/qf_pe_funcsim.v' | cut -c1-32)\$\" '$G/qf_pe_blocksim.log.ok'"
+t "BLK good: gen.py got the compiled bench's configuration" 0 grep -q '^QF_PE_GEN cycles [0-9]* lat 5 npe 2 kb 9 acc_w 52 n 500 seed 1 ' "$G/blocksim/vcs/run.log"
+t "BLK good: two simulator runs (+cfg, vectors), exit status 0" 0 bash -c "[ \$(grep -c '^QB_FPGA_BENCH_EXIT 0$' '$G/qf_pe_blocksim.log') = 2 ]"
+t "BLK good: check"                                    0 qe "$RUN" check "$G"
+# the bench's line, the simulator's exit status, the run script's (each on a copy holding a PASS record: none may be left)
+for m in rtl tag fail rc1 cfgrc; do
+    rm -rf "$T/blk_$m"; cp -r "$G" "$T/blk_$m"
+    t "BLK seeded: blocksim, bench STUB_PE=$m"          1 env STUB_PE=$m QB_FPGA_DESIGN="$QE" "$RUN" blocksim "$T/blk_$m" 500 1
+    t "BLK seeded: STUB_PE=$m left no PASS log or record" 0 absent "$T/blk_$m/qf_pe_blocksim.log" "$T/blk_$m/qf_pe_blocksim.log.ok"
+done
+t "BLK seeded: blocksim, netlist mode with a configuration argument" 1 qe "$RUN" blocksim "$T/blk_rtl" 500 1 2
+t "BLK seeded: blocksim, QB_FPGA_SIM=other"            1 env QB_FPGA_SIM=other QB_FPGA_DESIGN="$QE" "$RUN" blocksim "$T/blk_rtl" 500 1
+# a run script that ignores the bench's exit status: the runner's record of the simulator's status refuses it
+QL=$T/qlax/qf_pe_lax.design; mkdir -p "$T/qlax"
+printf '%s\n' '#!/usr/bin/env bash' '# stub run script: the bench on a vector file, its exit status ignored' 'mkdir -p "$QB_FPGA_OUT" && echo 1 > "$QB_FPGA_OUT/v"' \
+    '"$QB_FPGA_BENCH" +stim="$QB_FPGA_OUT/v" +exp="$QB_FPGA_OUT/v"; exit 0' > "$T/qlax/run_lax.sh"; chmod +x "$T/qlax/run_lax.sh"
+sed "s#^block_run .*#block_run run_lax.sh#; s#\.\./#$T/tree/fp16acc/#" "$QE" > "$QL"
+ql() { QB_FPGA_DESIGN=$QL "$@"; }
+t "BLK good: lax run script: synth"                    0 ql "$RUN" synth "$T/blk_lax" xcstub 10
+t "BLK good: lax run script: impl"                     0 ql "$RUN" impl "$T/blk_lax" 10
+t "BLK good: lax run script: blocksim"                 0 ql "$RUN" blocksim "$T/blk_lax"
+t "BLK seeded: lax run script, simulator exit status 1 with a PASS line" 1 env STUB_PE=rc1 QB_FPGA_DESIGN="$QL" "$RUN" blocksim "$T/blk_lax"
+t "BLK seeded: the refused lax run left no PASS log"   0 absent "$T/blk_lax/qf_pe_blocksim.log" "$T/blk_lax/qf_pe_blocksim.log.ok"
+# another route of the same synth.dcp: its netlist and record are not those of the first
+rm -rf "$T/blk_r2"; cp -r "$G" "$T/blk_r2"
+t "BLK good: a second route and its blocksim"          0 bash -c "STUB_ROUTE=2 QB_FPGA_DESIGN='$QE' '$RUN' impl '$T/blk_r2' 10 && QB_FPGA_DESIGN='$QE' '$RUN' blocksim '$T/blk_r2' 500 1"
+rm -rf "$T/blk_x"; cp -r "$G" "$T/blk_x"; cp "$T/blk_r2/qf_pe_funcsim.v" "$T/blk_r2/qf_pe_funcsim.v.src" "$T/blk_x/"
+t "BLK seeded: check, the netlist of the second route next to the first's record" 1 qe "$RUN" check "$T/blk_x"
+t "BLK good: blocksim with the second route's netlist: makes the netlist of its own route" 0 qe "$RUN" blocksim "$T/blk_x" 500 1
+t "BLK good: ... and simulates that one"               0 cmp "$G/qf_pe_funcsim.v" "$T/blk_x/qf_pe_funcsim.v"
+cp "$G/qf_pe_blocksim.log" "$G/qf_pe_blocksim.log.ok" "$T/blk_r2/"
+t "BLK seeded: check, the first route's blocksim record copied to the second route's dir" 1 qe "$RUN" check "$T/blk_r2"
+# a file the step reads, changed after synth: the bench, its file list, the harness RTL, the run script, the generator, a dep
+for f in tb_qf_pe.sv tb_qf_pe.f ../rtl/qf_fx.sv run_tb.sh gen.py ../../../qc18bacc/compile/pe_code.py; do
+    f=$T/tree/fp16acc/hw/tb/$f; cp "$f" "$T/keep"; echo '// changed' >> "$f"
+    t "BLK seeded: ${f#$T/} changed after synth: blocksim" 1 qe "$RUN" blocksim "$T/blk_rtl" 500 1
+    t "BLK seeded: ${f#$T/} changed after synth: check"    1 qe "$RUN" check "$G"
+    cp "$T/keep" "$f"
+    t "BLK good: ${f#$T/} restored: check"                 0 qe "$RUN" check "$G"
+done
+# the step needs a block bench: the 1-bit design (its records untouched by the refusal), a sub-block without one
+rm -rf "$T/blk_q"; cp -r "$P/sim" "$T/blk_q"
+t "BLK seeded: blocksim under the 1-bit design"        1 "$RUN" blocksim "$T/blk_q" 500 1
+t "BLK good: the 1-bit dir still passes check"         0 "$RUN" check "$T/blk_q"
+t "BLK seeded: blocksim of a sub-block without block bench" 1 qp "$RUN" blocksim "$F" 500 1
+t "BLK seeded: blocksim records under the qf_pe description without block bench: check" 1 qp "$RUN" check "$G"
+# the description: the block keys all or none, dep must be a file
+for x in block_tag block_run; do
+    grep -v "^$x " "$QE" | sed "s#\.\./#$T/tree/fp16acc/#" > "$T/qbad/no_$x.design"
+    t "BLK seeded: description without $x: synth"      1 env QB_FPGA_DESIGN="$T/qbad/no_$x.design" "$RUN" synth "$T/qbad/run" xcstub 10
+done
+{ sed "s#\.\./#$T/tree/fp16acc/#" "$QE"; echo "dep $T/tree/fp16acc/hw"; } > "$T/qbad/depdir.design"
+t "BLK seeded: description with a directory as dep: synth" 1 env QB_FPGA_DESIGN="$T/qbad/depdir.design" "$RUN" synth "$T/qbad/run" xcstub 10
 
 # ---- the real bench (Verilator, real vectors): 3 distinct images pass; its distinct-images check ($fatal, before any simulation)
 # refuses equal img words in any format the bench reads equal (raw copy, CR, leading zeros, bits above 511), equal logits.txt with

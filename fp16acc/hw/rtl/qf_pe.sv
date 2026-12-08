@@ -45,6 +45,11 @@ module qf_pe
     localparam int WW  = MW + 1;              // ones'-complement term word
     localparam int SW  = WW + 2 * qf_tree_lv(NT + 1);
 
+    // qf_fx magnitudes are 40 bits: a narrower MW would drop their top bits, so such a PE does not elaborate
+    if (MW < 40) begin : g_mw_below_40
+        $fatal(1, "qf_pe: MW = %0d, qf_fx magnitudes need MW >= 40", MW);
+    end
+
     // ---- S0: input registers (magnitudes, per-term word signs, rotate amounts, activity, controls)
     logic [KB*8*MW-1:0] mag_q;
     logic [NT*8-1:0]    e_q;                  // term m = 2j + n (n = 0: k1 / t1), word w at [8m + w]
@@ -63,15 +68,18 @@ module qf_pe
         end
     end
 
-    // control pipeline: {valid, first, capture, shift}; stage LAT-1 acts at the S5 update
+    // control pipeline: {valid, first, capture, shift}; stage LAT-1 acts at the S5 update; ctl_d[s] = input of stage s
     logic [3:0] ctl_q [LAT];
+    logic [3:0] ctl_d [LAT];
+    always_comb begin : ctl_in
+        ctl_d[0] = {valid, first, capture, shift};
+        for (int s = 1; s < LAT; s++) ctl_d[s] = ctl_q[s-1];
+    end
     always_ff @(posedge clk) begin : ctl_pipe
         for (int s = 0; s < LAT; s++) begin : stage
-            logic [3:0] d;
-            d = (s == 0) ? {valid, first, capture, shift} : ctl_q[s-1];
-            ctl_q[s][2] <= d[2];
+            ctl_q[s][2] <= ctl_d[s][2];
             if (!rst_n) {ctl_q[s][3], ctl_q[s][1:0]} <= 3'b000;
-            else        {ctl_q[s][3], ctl_q[s][1:0]} <= {d[3], d[1:0]};
+            else        {ctl_q[s][3], ctl_q[s][1:0]} <= {ctl_d[s][3], ctl_d[s][1:0]};
         end
     end
 

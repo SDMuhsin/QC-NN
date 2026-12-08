@@ -1,5 +1,15 @@
-# Sub-block qf_pe routed alone (synth / impl only, no bench); syntax: qc18bacc/fpga/run.sh design_load
+# Sub-block qf_pe routed alone (synth / impl, no chip bench) and its block bench on the routed netlist (blocksim: the
+# netlist-mode bench of tb_qf_pe.f, run by run_tb.sh, vectors of gen.py); syntax: qc18bacc/fpga/run.sh design_load
 top qf_pe
 flist ../hw/rtl/qf_pe.f
+block_tb ../hw/tb/tb_qf_pe.f
+block_top tb_qf_pe
+block_run ../hw/tb/run_tb.sh
+block_tag QF_PE_TB
 root ../hw/rtl
+root ../hw/tb
 root ../fpga
+# what gen.py imports from qc18bacc (plain Python)
+dep ../../qc18bacc/__init__.py
+dep ../../qc18bacc/compile/__init__.py
+dep ../../qc18bacc/compile/pe_code.py
