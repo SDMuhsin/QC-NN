@@ -38,4 +38,11 @@ package qf_pkg;
     function automatic int qf_pe_lat(input int kb);
         return 2 + qf_tree_lv(2 * kb + 1);
     endfunction
+
+    // qf_lane latency: an input presented in cycle c (sampled at that cycle's clock edge) gives y / sat / y_vld in
+    // cycle c + qf_lane_lat().  Stages: input / DSP A-B, DSP M, DSP P, product sum + residual shift, T (qf_lane);
+    // |T|, >> GS, leading zeros, normalise, round bit, round add, format (qf_lane_rne).
+    function automatic int qf_lane_lat();
+        return 12;
+    endfunction
 endpackage
