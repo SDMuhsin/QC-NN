@@ -1,0 +1,13 @@
+# Sub-block qf_seq (the sequencer: layer table + command stream) routed alone (synth / impl, no chip bench) and its
+# block bench on the routed netlist (blocksim: the netlist-mode bench of tb_qf_seq.f, run by run_tb_seq.sh on
+# pre-made vector directories given as arguments); syntax: qc18bacc/fpga/run.sh design_load
+top qf_seq
+flist ../hw/rtl/qf_seq.f
+block_tb ../hw/tb/tb_qf_seq.f
+block_top tb_qf_seq
+block_run ../hw/tb/run_tb_seq.sh
+block_tag QF_SEQ_TB
+root ../hw/rtl
+root ../hw/tb
+root ../fpga
+# no dep: in netlist mode run_tb_seq.sh runs no Python (gen_seq.py and the schedule model run locally only)
