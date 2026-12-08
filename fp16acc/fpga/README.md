@@ -92,7 +92,15 @@ RTL-sim script `../hw/tb/run_tb_qf_chip.sh` (executable), called by `run.sh rtls
 Bench `tb_qf_chip` (`../hw/tb/tb_qf_chip.sv`; DUT `qf_chip dut (...)`, ports by name):
 * Plusargs: `+prog=` `+n=` (1..8) `+dir0=` .. `+dir<N-1>=` `+out=` `+tag=`, and `+vsaif=<file>` under `QBT_VSAIF`;
   optional `+abort=<c>` (both modes): c cycles after the h_go of image 0, rst_n low for 16 edges, then ALL images
-  again from image 0 without a program reload (expected: the same PASS, with `abort <c>` among the free fields).
+  again from image 0 without a program reload (expected: the same PASS, with `abort <c>` among the free fields);
+  optional `+hammer` (both modes, may be combined with `+abort`): in every cycle in which st_idle was observed 0 inside
+  a busy period (from the first 0 observed after the bench's h_go, or after a reset assertion, through the release,
+  until st_idle is observed 1) the bench presents for the next edge h_go = 1 and a junk write (sel 0..5 in turn, an
+  address within that sel's width, LFSR data new every cycle); elsewhere only the legal stream, nothing between its
+  h_go and the observed fall; an image starts on the bench's own h_go only.  Expected: the same PASS with `hammer` among
+  the free fields and the same logits; the line `QF_CHIP hammer junk <n> cycles; ...: <period> <a>..<b> ...` gives per
+  busy period the first junk edge minus the observed fall (`a`) and the last minus the observed rise (`b`; 0 = the
+  last cycle in which the port showed 0 was hit; `cut` = ended by the +abort reset).
   Logits of image i: `<out>/logits_img<i><tag>.txt`, the format of `logits.txt` (`x` = not received) (run.sh deletes
   `rtlsim/logits_img*_fpga_rtl.txt`, `vcs/logits_img*_fpga_net.txt`, `xsim/...` before a run).
 * Vectors are checked before the first clock edge (`$fatal` with a `QF_CHIP_TB REFUSED` line): `prog.txt` 30 688 lines
@@ -102,6 +110,10 @@ Bench `tb_qf_chip` (`../hw/tb/tb_qf_chip.sv`; DUT `qf_chip dut (...)`, ports by 
 * Sequence: rst_n low 16 edges (st_idle must be 0 in the last one: the chip lowers it within 8 edges of rst_n falling),
   release, wait for st_idle (at most timeout cycles); prog.txt one write per cycle; per image img.txt one write per
   cycle, h_go in the next cycle, collect, wait for st_idle; the next image at once.  Clock period 10 time units.
+* Host contract: the host presents writes and h_go only in cycles in which the port shows st_idle = 1; after its h_go
+  it presents nothing until st_idle has fallen and risen again.
+* Whatever is presented in a cycle in which the port shows st_idle = 0 (during an image, during the head, during and
+  after a reset until st_idle rises) is ignored by the chip, with no effect on this or any later image (`+hammer`).
 * Checks (each failure counted, `MISMATCH img <i> cycle <c> (+<c - go>) <item>`, the first 10 printed): err = 0 in every
   cycle out of reset; st_idle 1 from its rise to the next h_go, falling within 8 cycles of h_go, 0 until the 100th logit,
   1 again within 64 cycles of it; exactly 100 lo_vld with lo_idx 0..99 in order, lo_val `!==` logits.txt; no lo_vld
@@ -138,7 +150,9 @@ fault per run (`+qs_fault=`, list in its header).  It builds RTL mode through `r
 regular expressions above; logits files equal logits.txt), the exact-limit case (`edge`: idle falls at +8, last logit
 at +timeout, idle rises +64) PASSes, every fault FAILs with its item as the first MISMATCH (core-write faults FAIL in
 RTL mode, PASS in port-only mode), `+abort` and `QF_CHIP_RANDINIT` PASS, equal images and short or malformed files are
-refused.  One line `ok|BAD <case>` per case, last line `failed cases: <n>` (exit status non-zero unless 0).
+refused.  `+hammer` in both modes: the good chip PASSes (alone and with `+abort`) with the same logits and every busy
+period hit up to its last 0 cycle (`..0`); the fault `busy_accept` (the stand-in takes the host inputs of the last
+cycle its st_idle is still 0) FAILs with `+hammer` and PASSes without it (only the option exposes it).  One line `ok|BAD <case>` per case, last line `failed cases: <n>` (exit status non-zero unless 0).
 
 ## Checks of the 1-bit design without an equivalent here
 

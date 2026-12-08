@@ -103,6 +103,21 @@ done
 # ---- reset in the middle of image 0, then all images again without a program reload
 script abort_rtl "$W/rtl" QF_CHIP_PLUS="${QS[*]} +abort=5000"; judge abort_rtl rtl pass $? " abort 5000 "
 sim gls abort_gls "$P" "${I[@]}" -- +abort=60000; judge abort_gls gls pass $? " abort 60000 "
+# ---- +hammer: junk write + h_go in every cycle in which the port showed st_idle 0 inside a busy period; the chip must
+# ignore them (same PASS, same logits; every busy period hit up to its last 0 cycle: "..0" on the QF_CHIP hammer line).
+# busy_accept (the stand-in takes the inputs of that last cycle) must FAIL with +hammer and PASS without it.
+for m in rtl gls; do
+    sim $m hammer_$m "$P" "${I[@]}" -- +hammer; judge hammer_$m $m pass $? " hammer "
+    s=1
+    for i in 0 1 2; do cmp -s "$W/hammer_$m/logits_img${i}_t.txt" "${I[$i]}/logits.txt" || s=0; done
+    h=$(grep -m 1 '^QF_CHIP hammer' "$W/hammer_$m.log")
+    if [ -z "$h" ] || grep -q ' none' <<< "$h" || grep -oE '\.\.[^ ]+' <<< "$h" | grep -qvx '\.\.0'; then s=0; fi
+    verdict hammer_logits_hits_$m $s "logits = logits.txt; ${h:0:150}"
+    sim $m hammer_abort_$m "$P" "${I[@]}" -- +hammer +abort=5000; judge hammer_abort_$m $m pass $? " abort 5000 hammer "
+    sim $m busy_accept_hammer_$m "$P" "${I[@]}" -- +hammer +qs_fault=busy_accept
+    judge busy_accept_hammer_$m $m fail $? "st_idle 0 while idle (before h_go)"
+    sim $m busy_accept_$m "$P" "${I[@]}" -- +qs_fault=busy_accept; judge busy_accept_$m $m pass $?
+done
 # ---- random initial values of everything without a reset (script option)
 script randinit_rtl "$W/rand" QF_CHIP_RANDINIT=7; judge randinit_rtl rtl pass $?
 # ---- refused vectors

@@ -22,7 +22,9 @@
 //   t = timeout + 1), edge (no fault: fall at 8, last logit at t = timeout, rise after 64: every limit exactly met),
 //   wr_data / wr_addr (core write 40 001: data bit 0 / word bit 0 flipped), wr_miss (it is dropped), wr_extra (it is
 //   repeated), wr_stray (a core write 3 cycles after the image's idle rise), noprog (program writes ignored),
-//   rst_idle (st_idle stays 1 during reset; acts on every reset).
+//   rst_idle (st_idle stays 1 during reset; acts on every reset), busy_accept (acts on the host write and go presented
+//   in the last cycle its st_idle output is still 0, after every image and every reset: a port that lets a host input
+//   through one cycle early; only the bench's +hammer presents anything there).
 module qf_chip (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] h_addr, input [127:0] h_data, input h_go,
                 output st_idle, lo_vld, output [6:0] lo_idx, output [63:0] lo_val, output err);
     qf_chip_standin u_top (.clk, .rst_n, .h_we, .h_sel, .h_addr, .h_data, .h_go, .st_idle, .lo_vld, .lo_idx, .lo_val, .err);
@@ -141,6 +143,21 @@ module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] 
         fall_t = !fi ? FALL : is("idle_nofall") ? -1 : is("fall9") ? 9 : is("edge") ? 8 : FALL;
     endtask
 
+    // the host inputs of this edge, taken while idle (and, under busy_accept, in the edge at which st_idle rises: the
+    // inputs presented in the last cycle the port still showed 0)
+    task automatic host_in();
+        if (h_we) begin
+            if (h_sel <= 3'd4) begin
+                if (!is("noprog")) begin
+                    if (np < NPROG && prog[np] == {h_sel, h_addr, h_data}) np++;
+                    else prog_bad = 1;
+                end
+            end else if (h_sel == 3'd5 && cap.size() < NIMGW) cap.push_back({h_addr, h_data});
+            else prog_bad = 1;
+        end
+        if (h_go) start();
+    endtask
+
     always @(posedge clk) begin : model
         lo_vld <= 0;
         cw_vld <= 0;
@@ -159,6 +176,7 @@ module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] 
                         st_idle <= 1;
                         it = 0;
                         stray = 0;
+                        if (is("busy_accept")) host_in();
                     end
                 end
                 S_IDLE: begin
@@ -167,16 +185,7 @@ module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] 
                         if (is("lo_stray")) begin lo_vld <= 1; lo_idx <= 0; lo_val <= 64'(clg[0][0]); end
                         if (is("wr_stray")) emit_write_any();
                     end
-                    if (h_we) begin
-                        if (h_sel <= 3'd4) begin
-                            if (!is("noprog")) begin
-                                if (np < NPROG && prog[np] == {h_sel, h_addr, h_data}) np++;
-                                else prog_bad = 1;
-                            end
-                        end else if (h_sel == 3'd5 && cap.size() < NIMGW) cap.push_back({h_addr, h_data});
-                        else prog_bad = 1;
-                    end
-                    if (h_go) start();
+                    host_in();
                 end
                 default: begin                   // S_BUSY
                     t++;
@@ -204,6 +213,7 @@ module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] 
                         st = S_IDLE;
                         it = 0;
                         stray = fi;
+                        if (is("busy_accept")) host_in();
                     end
                 end
             endcase

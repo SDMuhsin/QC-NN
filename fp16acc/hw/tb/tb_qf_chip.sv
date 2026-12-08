@@ -4,7 +4,7 @@
 // section "Contract of the bench and the RTL-sim script (qf_chip)" of fp16acc/fpga/README.md; it is the sign-off
 // gate of the chip in RTL simulation (run_tb_qf_chip.sh) and on the routed netlist (QBT_GLS).
 //
-// Plusargs: +prog=<prog dir> +n=<N> +dir0=<img dir> .. +dir<N-1>= +out=<dir> [+tag=<s>] [+abort=<c>]
+// Plusargs: +prog=<prog dir> +n=<N> +dir0=<img dir> .. +dir<N-1>= +out=<dir> [+tag=<s>] [+abort=<c>] [+hammer]
 //           [+vsaif=<file> under QBT_VSAIF].  Logits received for image i: <out>/logits_img<i><tag>.txt, the format of
 //           logits.txt (one signed decimal per line, class 0 first; x = never received).
 // Vectors, all checked before the first clock edge (a missing, short, long or malformed file is a $fatal):
@@ -15,6 +15,10 @@
 // Sequence: rst_n low for 16 edges, st_idle must be 0 in the last of them, release, wait for st_idle (at most
 // timeout cycles); prog.txt one write per cycle; per image: img.txt one write per cycle, h_go in the next cycle,
 // collect, wait for st_idle; the next image follows at once, the program is never reloaded.
+// Host contract: the host presents writes and h_go only in cycles in which the port shows st_idle = 1; after its h_go
+// it presents nothing until st_idle has fallen and risen again.  Whatever is presented in a cycle in which the port
+// shows st_idle = 0 (during an image, during the head, during and after a reset until st_idle rises) is ignored by
+// the chip, with no effect on this or any later image.
 // Checks (each failed one counted, with a MISMATCH line naming image, cycle and item; the first 10 printed; a level
 // item, err or st_idle, counts once per run of consecutive bad cycles):
 //   err = 0 in every cycle out of reset; st_idle 1 from its rise to the next h_go; after h_go it falls within 8
@@ -25,6 +29,13 @@
 //   A timeout, an idle that never comes back, or no idle after reset ends the run at once (FAIL line, $fatal).
 // +abort=<c>: c cycles after the h_go of image 0 rst_n goes low for 16 edges (same reset checks), then ALL images
 // run again from image 0 without a program reload; the PASS line then carries "abort <c>".
+// +hammer (tests the "ignored" clause above; may be combined with +abort): in every cycle in which st_idle was
+// observed 0 inside a busy period (from the first 0 observed after a legal h_go, or after a reset assertion, until
+// st_idle is observed 1 again) the bench presents for the next edge h_go = 1 and a junk write: sel 0..5 in turn, an
+// address within that sel's width, data from an xorshift LFSR, new every cycle.  Elsewhere it presents exactly the
+// legal stream; the monitor starts an image on its own legal h_go only.  Expected: the same PASS (with "hammer" on
+// the last line) and the same logits; line "QF_CHIP hammer ..." gives per busy period the first junk edge minus the
+// observed fall and the last junk edge minus the observed rise (0: the last cycle the port showed 0 was hit).
 // Cycle numbers count rising clock edges from the first one; an output is observed 1 time unit after each edge, an
 // input changes 4 units before the next.  No timescale of its own: the first input change is T0 = 10 time units
 // after start (after glbl's 100 ns power-on GSR at the flow's 1 us unit), the clock period is 10 units.
@@ -59,6 +70,7 @@ module tb_qf_chip;
     // ---- vectors
     string  pdir, odir, otag, dir [MAXI];
     int     N, T, abort_c;
+    bit     hammer;
     hw_t    prog [$];
     hw_t    img [MAXI][$];
     longint xlg [MAXI][NLOG];
@@ -68,7 +80,12 @@ module tb_qf_chip;
     // ---- monitor state
     ph_t    ph = P_RST;
     int     cyc = 0, cur = 0, goc = -1, lastc, nlg, nwr, nerr = 0, nmm = 0, ndone = 0;
-    bit     fell, timeout = 0, aborted = 0, w_err = 0, w_idle = 0, w_run = 0;
+    bit     fell, timeout = 0, aborted = 0, w_err = 0, w_idle = 0, w_run = 0, go_legal = 0;
+    // +hammer: busy period open / st_idle 0 seen in it / last observation 0; junk edges; LFSR; per-period log
+    bit     h_arm = 0, h_zero = 0, h_obs0 = 0;
+    int     h_fall, h_first, h_last, h_sel_j = 0, njunk = 0;
+    logic [31:0] h_lfsr = 32'h2545f491;
+    string  h_label, h_log = "";
     logic [63:0] rlg [MAXI][NLOG];
     bit     got [MAXI][NLOG];
     int     go_i [MAXI], fall_i [MAXI], last_i [MAXI], rise_i [MAXI], nlg_i [MAXI], nwr_i [MAXI], err_i [MAXI];
@@ -303,6 +320,11 @@ module tb_qf_chip;
         end
 `endif
         ab = abort_c > 0 ? $sformatf(" abort %0d", abort_c) : "";
+        if (hammer) begin
+            ab = {ab, " hammer"};
+            $display("QF_CHIP hammer junk %0d cycles; per busy period, first junk - observed fall .. last junk - observed rise:%s",
+                     njunk, h_log);
+        end
         $display("QF_CHIP_TB %simages %0d done %0d err %0d timeout %0d logits %0d%s cycles %0d%s distinct %0d %s", MODE, N,
                  ndone, nerr, timeout, nl, wr, cyc, ab, N, pass ? "PASS" : "FAIL");
         if (!pass) $fatal(1, "QF_CHIP_TB FAIL");
@@ -335,7 +357,7 @@ module tb_qf_chip;
     // everything observed after one rising edge (skipped while rst_n is low)
     task automatic mon();
         if (rst_n !== 1'b1) return;
-        if (h_go === 1'b1) image_start();
+        if (go_legal) image_start();
         mm_lvl(err !== 1'b0, w_err, $sformatf("err %b (must be 0 in every cycle)", err), w_err);
         // logits
         if (lo_vld === 1'b1) begin
@@ -410,7 +432,58 @@ module tb_qf_chip;
         #1;
         cyc++;
         mon();
+        h_observe();
         #4 clk = 0;
+    endtask
+
+    // ---- +hammer
+    // a busy period starts (legal h_go, reset assertion); one still open (cut by an abort) is logged as such
+    task automatic h_open(input string label);
+        if (h_arm && h_first >= 0) h_log = {h_log, $sformatf(" %s %0d..cut", h_label, h_first - h_fall)};
+        h_arm = 1;
+        h_zero = 0;
+        h_first = -1;
+        h_label = label;
+    endtask
+
+    task automatic h_observe();
+        h_obs0 = st_idle === 1'b0;
+        if (!h_arm) return;
+        if (h_obs0 && !h_zero) begin
+            h_zero = 1;
+            h_fall = cyc;
+        end else if (st_idle === 1'b1 && h_zero) begin
+            h_arm = 0;
+            if (hammer) begin
+                if (h_first < 0) h_log = {h_log, $sformatf(" %s none", h_label)};
+                else h_log = {h_log, $sformatf(" %s %0d..%0d", h_label, h_first - h_fall, h_last - cyc)};
+            end
+        end
+    endtask
+
+    function automatic logic [31:0] h_step();
+        h_lfsr ^= h_lfsr << 13;
+        h_lfsr ^= h_lfsr >> 17;
+        h_lfsr ^= h_lfsr << 5;
+        return h_lfsr;
+    endfunction
+
+    // one cycle without a legal input; with +hammer and st_idle observed 0 in a busy period: junk write + h_go
+    task automatic busy_tick();
+        if (hammer && h_arm && h_zero && h_obs0) begin
+            h_we = 1;
+            h_go = 1;
+            h_sel = 3'(h_sel_j);
+            h_addr = 16'(h_step() & ((32'd1 << aw(h_sel_j)) - 1));
+            h_data = {h_step(), h_step(), h_step(), h_step()};
+            h_sel_j = (h_sel_j + 1) % 6;
+            if (h_first < 0) h_first = cyc + 1;
+            h_last = cyc + 1;
+            njunk++;
+            tick();
+            h_we = 0;
+            h_go = 0;
+        end else tick();
     endtask
 
     task automatic host_write(input hw_t w);
@@ -423,20 +496,21 @@ module tb_qf_chip;
     endtask
 
     // rst_n low for RST_EDGES edges (st_idle must be 0 in the last one), release, wait for st_idle (at most T cycles)
-    task automatic do_reset();
+    task automatic do_reset(input string label);
+        h_open(label);
         rst_n = 0;
         h_we = 0;
         h_go = 0;
         h_sel = '0;
         h_addr = '0;
         h_data = '0;
-        repeat (RST_EDGES) tick();
+        repeat (RST_EDGES) busy_tick();
         if (st_idle !== 1'b0) mm($sformatf("st_idle %b in the last cycle of reset (must be 0)", st_idle));
         rst_n = 1;
         ph = P_RST;
         for (int c = 0; ph != P_IDLE; c++) begin
             if (c >= T) dead($sformatf("st_idle not 1 within %0d cycles of the reset release", T));
-            tick();
+            busy_tick();
         end
     endtask
 
@@ -450,6 +524,7 @@ module tb_qf_chip;
         if (!$value$plusargs("tag=%s", otag)) otag = "";
         if (!$value$plusargs("abort=%d", abort_c)) abort_c = 0;
         else if (abort_c < 1) $fatal(1, "QF_CHIP_TB +abort=%0d: need >= 1", abort_c);
+        hammer = $test$plusargs("hammer");
 `ifdef QBT_VSAIF
         if (!$value$plusargs("vsaif=%s", vsaif)) $fatal(1, "QF_CHIP_TB need +vsaif=<file> (QBT_VSAIF)");
         if (N < 3) $fatal(1, "QF_CHIP_TB QBT_VSAIF needs 3 images or more (window: image 1)");
@@ -460,7 +535,7 @@ module tb_qf_chip;
             for (int k = 0; k < NLOG; k++) got[i][k] = 0;
         end
         #T0;
-        do_reset();
+        do_reset("reset");
         foreach (prog[k]) host_write(prog[k]);
         for (int i = 0; i < N; i++) begin
             cur = i;
@@ -478,16 +553,19 @@ module tb_qf_chip;
             end
 `endif
             h_go = 1;
+            go_legal = 1;
+            h_open($sformatf("img%0d", i));
             tick();
             h_go = 0;
+            go_legal = 0;
             while (ph != P_IDLE) begin
                 if (i == 0 && abort_c > 0 && !aborted && cyc - goc >= abort_c) break;
-                tick();
+                busy_tick();
             end
             if (i == 0 && abort_c > 0 && !aborted) begin
                 if (ph == P_IDLE) $fatal(1, "QF_CHIP_TB +abort=%0d: image 0 ended %0d cycles after h_go", abort_c, cyc - goc);
                 aborted = 1;
-                do_reset();
+                do_reset("abort");
                 for (int k = 0; k < NLOG; k++) got[0][k] = 0;
                 nlg_i[0] = 0;
                 nwr_i[0] = 0;
