@@ -124,6 +124,11 @@ Bench `tb_qf_chip` (`../hw/tb/tb_qf_chip.sv`; DUT `qf_chip dut (...)`, ports by 
   err or st_idle, counts once per run of consecutive bad cycles).
 * It refuses (`$fatal`, before simulating) two images with equal inputs or equal expected outputs; `distinct <N>` on the PASS
   line counts pairwise-distinct images.  PASS = every output of every image equal to its expected file, no timeout.
+* Heartbeat (both modes, always on): every 16 384 clock cycles one line `TB_HEARTBEAT cycle <c> phase <reset|prog|img<i> load|img<i> run|img<i> done>
+  logits <received for the current image> err <failed checks so far>`, followed by a flush (the simulator's output goes
+  through a pipe, a routed-netlist run takes hours).  It contains none of `QF_CHIP`, `MISMATCH`, `ERROR`, `Error`,
+  `Fatal`, so the echo greps of run.sh and the anchored PASS gates ignore it.  Each MISMATCH line and the `QF_CHIP_VSAIF`
+  line are flushed too.
 * RTL mode (no `QBT_GLS`), last line, exactly (fields between `done` and `distinct` are free, at least one):
   `QF_CHIP_TB images <N> done <N> err 0 distinct <N> PASS`   (run.sh: `^QF_CHIP_TB images N done N .* distinct N PASS$`)
 * Netlist mode (`+define+QBT_GLS`; the DUT is `qf_chip_funcsim.v` of the routed design: ports only, no hierarchical

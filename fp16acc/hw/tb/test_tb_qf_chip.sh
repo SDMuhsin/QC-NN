@@ -74,6 +74,14 @@ judge good_rtl rtl pass $rc
 s=1
 for i in 0 1 2; do cmp -s "$W/rtl/logits_img${i}_fpga_rtl.txt" "${I[$i]}/logits.txt" || s=0; done
 verdict logits_files_rtl $s "rtl/logits_img<i>_fpga_rtl.txt = logits.txt (3 images)"
+# ---- heartbeat of the good run (judged above with the heartbeat lines in the log): >= 17 lines, cycles strictly
+# increasing multiples of 16384, no line that the echo greps of run.sh (QF_CHIP|MISMATCH|ERROR|Error|Fatal) would pick up
+n=$(grep -c '^TB_HEARTBEAT cycle ' "$W/good_rtl.log")
+s=0
+if [ "$n" -ge 17 ] && [ "$(grep -c -E 'QF_CHIP|MISMATCH|ERROR|Error|Fatal' <(grep '^TB_HEARTBEAT' "$W/good_rtl.log"))" = 0 ]; then
+    grep '^TB_HEARTBEAT cycle ' "$W/good_rtl.log" | awk 'BEGIN { s = 1 } $3 % 16384 != 0 || $3 <= p { s = 0 } { p = $3 } END { exit !s }' && s=1
+fi
+verdict heartbeat_rtl $s "$n TB_HEARTBEAT lines, last: $(grep '^TB_HEARTBEAT' "$W/good_rtl.log" | tail -n 1 | cut -c1-100)"
 # ---- port-only build (the stand-in as the netlist)
 mkdir -p "$W/gls"
 "$QF_VL" --binary -j 8 -Wno-fatal -Werror-USERFATAL +define+QBT_GLS --Mdir "$W/gls/obj" -o sim --top-module tb_qf_chip \

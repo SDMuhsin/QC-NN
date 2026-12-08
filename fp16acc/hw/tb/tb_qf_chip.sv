@@ -39,10 +39,14 @@
 // Cycle numbers count rising clock edges from the first one; an output is observed 1 time unit after each edge, an
 // input changes 4 units before the next.  No timescale of its own: the first input change is T0 = 10 time units
 // after start (after glbl's 100 ns power-on GSR at the flow's 1 us unit), the clock period is 10 units.
+// Progress: every HB = 16384 clock cycles one line "TB_HEARTBEAT cycle <c> phase <reset|prog|img<i> load|run|done>
+// logits <received for the current image> err <failed checks so far>", flushed at once (the simulator's output goes
+// through a pipe and a routed-netlist run takes hours); it matches no gate or echo pattern of the flow.
 // Last line: "QF_CHIP_TB [GLS ]images <N> done <D> err <E> ... distinct <N> PASS|FAIL" (E = failed checks); exit
 // status 0 only after a PASS.
 module tb_qf_chip;
     localparam int MAXI = 8;                     // images per run
+    localparam int HB = 16384;                   // clock cycles between two TB_HEARTBEAT lines
     localparam int NPROG = 30688;                // host writes of prog.txt (counts of fp16acc/compile/README.md)
     localparam int NIMGW = 1024;                 // host writes of img.txt
     localparam int NLOG = 100;                   // logits per image
@@ -79,6 +83,8 @@ module tb_qf_chip;
 `endif
     // ---- monitor state
     ph_t    ph = P_RST;
+    typedef enum int {S_RST, S_PROG, S_LOAD, S_RUN, S_DONE} stg_t;   // what the host is doing, for the heartbeat
+    stg_t   stg = S_RST;
     int     cyc = 0, cur = 0, goc = -1, lastc, nlg, nwr, nerr = 0, nmm = 0, ndone = 0;
     bit     fell, timeout = 0, aborted = 0, w_err = 0, w_idle = 0, w_run = 0, go_legal = 0;
     // +hammer: busy period open / st_idle 0 seen in it / last observation 0; junk edges; LFSR; per-period log
@@ -274,7 +280,10 @@ module tb_qf_chip;
     task automatic mm(input string what);
         nerr++;
         err_i[cur]++;
-        if (nmm < NPRINT) $display("MISMATCH %s %s", where_(), what);
+        if (nmm < NPRINT) begin
+            $display("MISMATCH %s %s", where_(), what);
+            $fflush;
+        end
         nmm++;
     endtask
 
@@ -336,6 +345,7 @@ module tb_qf_chip;
         nerr++;
         err_i[cur]++;
         $display("MISMATCH %s %s", where_(), what);
+        $fflush;
         report();
     endtask
 
@@ -433,7 +443,21 @@ module tb_qf_chip;
         cyc++;
         mon();
         h_observe();
+        if (cyc % HB == 0) heartbeat();
         #4 clk = 0;
+    endtask
+
+    task automatic heartbeat();
+        string p;
+        case (stg)
+            S_RST:  p = "reset";
+            S_PROG: p = "prog";
+            S_LOAD: p = $sformatf("img%0d load", cur);
+            S_RUN:  p = ph == P_DONE ? $sformatf("img%0d done", cur) : $sformatf("img%0d run", cur);
+            default: p = $sformatf("img%0d done", cur);
+        endcase
+        $display("TB_HEARTBEAT cycle %0d phase %s logits %0d err %0d", cyc, p, nlg, nerr);
+        $fflush;
     endtask
 
     // ---- +hammer
@@ -497,6 +521,7 @@ module tb_qf_chip;
 
     // rst_n low for RST_EDGES edges (st_idle must be 0 in the last one), release, wait for st_idle (at most T cycles)
     task automatic do_reset(input string label);
+        stg = S_RST;
         h_open(label);
         rst_n = 0;
         h_we = 0;
@@ -536,9 +561,11 @@ module tb_qf_chip;
         end
         #T0;
         do_reset("reset");
+        stg = S_PROG;
         foreach (prog[k]) host_write(prog[k]);
         for (int i = 0; i < N; i++) begin
             cur = i;
+            stg = S_LOAD;
             for (int k = 0; k < NIMGW; k++) host_write(img[i][k]);
 `ifdef QBT_VSAIF
             if (i == 1) begin
@@ -550,8 +577,10 @@ module tb_qf_chip;
                 $toggle_stop;
                 $toggle_report(vsaif, 1.0e-12, "tb_qf_chip.dut");
                 $display("QF_CHIP_VSAIF %0s cycles %0d..%0d (%0d)", vsaif, vs_c0, cyc + 1, cyc + 1 - vs_c0);
+                $fflush;
             end
 `endif
+            stg = S_RUN;
             h_go = 1;
             go_legal = 1;
             h_open($sformatf("img%0d", i));
@@ -572,7 +601,8 @@ module tb_qf_chip;
                 i = -1;                                  // all images again from image 0
             end
         end
-        repeat (RISE_MAX) tick();                        // no stray output after the last image
+        stg = S_DONE;
+        repeat (RISE_MAX) tick();                      // no stray output after the last image
         report();
     end
 endmodule
