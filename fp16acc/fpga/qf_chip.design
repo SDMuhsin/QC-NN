@@ -1,0 +1,13 @@
+# The chip qf_chip (qf_top behind port registers and the reset synchroniser): every step of qc18bacc/fpga/run.sh, with
+# the chip bench in RTL and netlist mode; syntax: qc18bacc/fpga/run.sh design_load
+top qf_chip
+flist ../hw/rtl/qf_chip.f
+tb ../hw/tb/tb_qf_chip.sv
+tb_top tb_qf_chip
+rtlsim ../hw/tb/run_tb_qf_chip.sh
+tag QF_CHIP_TB
+saif tb_qf_chip/dut
+name qf_chip
+root ../hw/rtl
+root ../hw/tb
+root ../fpga
