@@ -13,7 +13,11 @@ table with a reset in the middle of a pass followed by a clean run of the same t
 Every table fills all 32 entries: the entries beyond `last` hold random 49-b garbage.
 Environment per image: idle cycles before go (0 = go in the first idle cycle, images back to back); per pass the delay
 d from the tag.last command to wr_last (1 .. 60: 1, values within the rest of the flush group, just above it and
-anything up to 60); head_busy rising 1 .. 4 cycles after head_start, high 1 .. 40 cycles; go pulses and layer-table
+anything up to 60) and four kinds of extra wr_last pulses that the sequencer must ignore (the real pulse, the first
+one after the tag.last command, alone defines the expected stream and the barrier): a = a pulse in pass cycle a
+before the tag.last command (-1: none), b = a pulse in the very cycle of the tag.last command, c = a second pulse c
+cycles after the real one (0: none; it may fall after the launch of the next pass), e = a pulse in cycle e (0 .. 7)
+of the pass, just after the previous pass's launch (-1: none); head_busy rising 1 .. 4 cycles after head_start, high 1 .. 40 cycles; go pulses and layer-table
 writes while busy (cycle offsets from go up to GO_WAIT + the active cycles, so the sequencer is busy for sure; the
 writes change a descriptor of a pass that runs, so honouring one would change the stream); `goedge`: go and a table
 write in the last busy cycle (head_busy back at 0, idle still 0).
@@ -23,7 +27,8 @@ DIR/seq.txt (one record per line, decimal unless marked hex):
   per run:
     run <nwr> <nimg> <ndist> <rst_pass> <rst_rec> <rst_len> <nrec>
     nwr lines   <addr> <data hex>                     table writes, one per cycle, while idle
-    nimg times  <gap> <hrise> <hlen> <goedge> <npass>, then npass lines <d_p> (pass p's wr_last delay)
+    nimg times  <gap> <hrise> <hlen> <goedge> <npass>, then npass lines <d_p> <a_p> <b_p> <c_p> <e_p> (pass p's
+                wr_last delay and extra pulses, see above)
     ndist lines <img> <offset> <go> <we> <addr> <data hex>
     nrec lines  textio.sched_line of every record of schedule.commands (cycles, barrier and head markers)
   rst_len > 0: image 0 is first played up to cycle rst_rec of pass rst_pass (counted from its first cycle), then
@@ -90,14 +95,36 @@ def delay(rng, d):
     return rng.choice((1, rng.randint(1, max(rest, 1)), rng.randint(rest + 1, rest + 3), rng.randint(1, MAX_DELAY)))
 
 
-def environment(rng, descs, words, go_wait, nimg):
+def tag_last_cycles(descs, cmds):
+    """Per pass, the cycle index (within the pass) of its tag.last command."""
+    tl = [None] * len(descs)
+    idx = [0] * len(descs)
+    for c in cmds:
+        if c.kind == 0:
+            if c.ln_vld and c.tag_last:
+                tl[c.pas] = idx[c.pas]
+            idx[c.pas] += 1
+    assert all(t is not None for t in tl)
+    return tl
+
+
+def extra_pulses(rng, tl, wr_lat):
+    """a, b, c, e of one pass (the wr_last pulses to ignore, see the module text)."""
+    a = -1 if rng.random() < 0.4 else rng.choice((tl - 1, rng.randrange(tl), rng.randrange(tl)))
+    b = int(rng.random() < 0.5)
+    c = 0 if rng.random() < 0.4 else rng.randint(1, wr_lat + 8)
+    e = -1 if rng.random() < 0.4 else rng.randint(0, 7)
+    return a, b, c, e
+
+
+def environment(rng, descs, words, go_wait, wr_lat, tl, nimg):
     """Image lines and disturbances (go / table writes while busy) of one run."""
     imgs, dist = [], []
     busy = go_wait + schedule.active_cycles(descs)
     for i in range(nimg):
         gap = 0 if rng.random() < 0.6 else rng.randint(1, 5)
         imgs.append(([gap, rng.randint(1, 4), rng.randint(1, 40), rng.randrange(2), len(descs)],
-                     [delay(rng, d) for d in descs]))
+                     [(delay(rng, d), *extra_pulses(rng, t, wr_lat)) for d, t in zip(descs, tl)]))
         for _ in range(rng.randint(1, 4)):
             a = rng.randrange(len(descs))
             data = words[a] ^ (1 + rng.randrange(GARBAGE - 1))
@@ -114,12 +141,12 @@ def records(words):
     return descs, cmds
 
 
-def run_lines(rng, descs, go_wait, nimg, reset):
+def run_lines(rng, descs, go_wait, wr_lat, nimg, reset):
     """Lines of one run and its statistics."""
     wr, words = table_writes(rng, descs)
     model, cmds = records(words)
     assert model == descs
-    imgs, dist = environment(rng, descs, words, go_wait, nimg)
+    imgs, dist = environment(rng, descs, words, go_wait, wr_lat, tag_last_cycles(descs, cmds), nimg)
     rp = rr = rl = 0
     if reset:
         rp = rng.randrange(len(descs))
@@ -128,7 +155,7 @@ def run_lines(rng, descs, go_wait, nimg, reset):
     out = [f"run {len(wr)} {nimg} {len(dist)} {rp} {rr} {rl} {len(cmds)}"]
     out += [f"{a} {v:013x}" for a, v in wr]
     for head, dl in imgs:
-        out += [" ".join(map(str, head))] + list(map(str, dl))
+        out += [" ".join(map(str, head))] + [" ".join(map(str, p)) for p in dl]
     out += [f"{i} {o} {g} {w} {a} {v:013x}" for i, o, g, w, a, v in dist]
     out += map(textio.sched_line, cmds)
     return out, len(descs), schedule.active_cycles(descs)
@@ -177,7 +204,7 @@ def main():
         runs = [(t, rng.choice((1, 1, 2)), k % 3 == 2) for k, t in enumerate(random_tables(rng, a.tables))]
     body, npass, cyc = [], 0, 0
     for descs, nimg, reset in runs:
-        lines, p, c = run_lines(rng, descs, a.go_wait, nimg, reset)
+        lines, p, c = run_lines(rng, descs, a.go_wait, a.wr_lat, nimg, reset)
         body += lines
         npass += p * nimg
         cyc += c * nimg

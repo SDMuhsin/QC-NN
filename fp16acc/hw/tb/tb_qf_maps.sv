@@ -1,6 +1,7 @@
 // Self-check bench of qf_maps.  The DUT is instantiated without parameters and only its ports are observed.
 // Netlist mode (QBT_GLS; qc18bacc/fpga/run.sh blocksim): the DUT is the routed netlist module qf_maps (no
-// parameters).  No timescale of its own (the flow compiles at 1 us): the first input change comes after T0, i.e.
+// parameters; Vivado writes the packed port rd_word as three 8-b ports \rd_word[2] , \rd_word[1] , \rd_word[0] ,
+// so every port is connected by name).  No timescale of its own (the flow compiles at 1 us): the first input change comes after T0, i.e.
 // after glbl's 100 ns power-on GSR.
 //   +cfg       prints "QF_MAPS_CFG fetch <FETCH_LAT> wr <WR_LAT>" (qf_mem_pkg) and stops (the run script gives them
 //              to gen_maps.py, which writes the same line to cfg.txt; a vector directory with another line is refused)
@@ -29,7 +30,13 @@ module tb_qf_maps;
     logic [127:0]       rs_data, wr_data;
     logic [WINW-1:0]    win16;
 
+`ifdef QBT_GLS
+    qf_maps u_dut (.clk, .rd_en, .rd_map, .\rd_word[2] (rd_word[2]), .\rd_word[1] (rd_word[1]),
+                   .\rd_word[0] (rd_word[0]), .rd_rmask, .rd_tile, .rd_hl, .win16, .rs_en, .rs_map, .rs_word, .rs_col,
+                   .rs_data, .wr_vld, .wr_map, .wr_word, .wr_col, .wr_data);
+`else
     qf_maps u_dut (.*);
+`endif
 
     logic [WINW-1:0] ew;
     logic [127:0]    er;

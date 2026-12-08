@@ -38,9 +38,9 @@
 // Estimate [E] (yosys synth_xilinx, not Vivado): 184 LUT + 4 RAM32M16 (32 LUTM, the table), 296 FF (dsc 49, walk
 // ~130, outputs 98, control ~20), 40 CARRY4-equivalents.
 module qf_seq
-    import qf_mem_pkg::WR_LAT;
+    import qf_mem_pkg::WR_LAT, qf_mem_pkg::SEQ_GO_WAIT;
 #(
-    parameter int GO_WAIT = 16
+    parameter int GO_WAIT = SEQ_GO_WAIT
 ) (
     input  logic            clk,
     input  logic            rst_n,
@@ -87,7 +87,7 @@ module qf_seq
     state_t st;
 
     // ---- layer table (LUT RAM) and the descriptor register
-    logic [48:0] lt [32];
+    (* ram_style = "distributed" *) logic [48:0] lt [32];
     logic [48:0] dsc;
     logic [4:0]  pidx;                      // pass being loaded / run
     always_ff @(posedge clk) begin : table_wr

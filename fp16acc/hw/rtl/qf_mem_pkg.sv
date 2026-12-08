@@ -21,10 +21,12 @@ package qf_mem_pkg;
     localparam int MAPS_RD_REG = 2;                       // qf_maps read-command register stages
     localparam int MAPS_SEL    = 2;                       // qf_maps map-select + column-select / mask stages
     localparam int MAPS_WR_REG = 3;                       // qf_maps write register stages
-    localparam int FETCH_LAT   = MAPS_RD_REG + RAM_LAT + MAPS_SEL;
-    // read by the sequencer / top and by the qf_maps bench; a lint of qf_head alone does not see a user
+    // FETCH_LAT, WR_LAT and SEQ_GO_WAIT are read by the top and the benches; a lint of qf_seq or qf_head alone does not see a user
     /* verilator lint_off UNUSEDPARAM */
+    localparam int FETCH_LAT   = MAPS_RD_REG + RAM_LAT + MAPS_SEL;
     localparam int WR_LAT      = MAPS_WR_REG + 1 - MAPS_RD_REG;
+    // qf_seq: cycles from an accepted go to the first command; the chip top checks host write latency + WR_LAT <= SEQ_GO_WAIT
+    localparam int SEQ_GO_WAIT = 16;
     /* verilator lint_on UNUSEDPARAM */
 
     // qf_head schedule: 65 slots of HEAD_NK cycles (slot s pools group s, s < HEAD_NG, and runs the FC of group

@@ -3,7 +3,8 @@
 // pulses / table writes while busy and resets, and checks every cycle against the records of
 // fp16acc.compile.schedule (vectors of gen_seq.py, format there).
 // Netlist mode (QBT_GLS; qc18bacc/fpga/run.sh blocksim): the DUT is the routed netlist module qf_seq as is (no
-// parameters, rd_word a flat 24-b port; port widths checked); WR_LAT and GO_WAIT for the checks are then those of the
+// parameters; Vivado writes the packed output rd_word as three 8-b ports \rd_word[2] , \rd_word[1] , \rd_word[0] ,
+// connected by name; the other port widths are checked); WR_LAT and GO_WAIT for the checks are then those of the
 // vector header.  RTL mode: WR_LAT from qf_mem_pkg, GO_WAIT the bench parameter (given to the DUT); vectors with
 // another header are refused.  No timescale of its own; the first input change comes T0 = 10 time units after start.
 //   +cfg        prints "QF_SEQ_CFG wr_lat <WR_LAT> go_wait <GO_WAIT>" and stops (the run script passes these to
@@ -17,7 +18,9 @@
 //   - the first command of pass 0 in [t0 + GO_WAIT, t0 + GO_WAIT + 8]; within a pass the cycles are consecutive and
 //     equal to the records: every enable bit always, the chunk fields under pe_valid, ln_tag / ln_relu / p_addr under
 //     ln_vld, rs_* under rs_en (!==: an X fails);
-//   - wr_last d cycles after the tag.last command (cycle t); the first command of the next pass, or head_start
+//   - wr_last d cycles after the tag.last command (cycle t; the real pulse); the vectors add pulses that must be
+//     ignored: before the tag.last command, in its cycle, a second one after the real pulse, one in the first cycles
+//     of a pass; the first command of the next pass, or head_start
 //     after the last pass, in [lo, lo + 8], lo = max(t + WR_LAT, F + 1), F = the flush group's last cycle; every
 //     enable 0 in between;
 //   - exactly one head_start per image (a 1-cycle pulse), none elsewhere.
@@ -46,7 +49,7 @@ module tb_qf_seq;
     logic [48:0] lt_data;
     logic        idle, pe_valid, pe_first, rd_en, rd_tile, pe_capture, pe_shift, ln_vld, ln_relu, rs_en, head_start;
     logic [1:0]  rd_map, rd_hl, rs_map;
-    logic [23:0] rd_word;
+    logic [2:0][7:0] rd_word;
     logic [2:0]  rd_rmask;
     logic [14:0] w_addr;
     logic [15:0] ln_tag;
@@ -54,13 +57,17 @@ module tb_qf_seq;
     logic [7:0]  rs_word;
     logic [4:0]  rs_col;
 
-    qf_seq
-`ifndef QBT_GLS
-        #(.GO_WAIT(GO_WAIT))
-`endif
+`ifdef QBT_GLS
+    qf_seq dut (.clk, .rst_n, .lt_we, .lt_addr, .lt_data, .go, .idle, .pe_valid, .pe_first, .rd_en, .rd_map,
+                .\rd_word[2] (rd_word[2]), .\rd_word[1] (rd_word[1]), .\rd_word[0] (rd_word[0]), .rd_rmask, .rd_tile,
+                .rd_hl, .w_addr, .pe_capture, .pe_shift, .ln_vld, .ln_tag, .ln_relu, .p_addr, .rs_en, .rs_map, .rs_word,
+                .rs_col, .wr_last, .head_start, .head_busy);
+`else
+    qf_seq #(.GO_WAIT(GO_WAIT))
         dut (.clk, .rst_n, .lt_we, .lt_addr, .lt_data, .go, .idle, .pe_valid, .pe_first, .rd_en, .rd_map, .rd_word,
              .rd_rmask, .rd_tile, .rd_hl, .w_addr, .pe_capture, .pe_shift, .ln_vld, .ln_tag, .ln_relu, .p_addr, .rs_en,
              .rs_map, .rs_word, .rs_col, .wr_last, .head_start, .head_busy);
+`endif
 
     int fd, nlines, nread, cyc, nchk, nerr, wr_lat, go_wait;
     string line;
@@ -72,7 +79,7 @@ module tb_qf_seq;
     int nwr, nimg, ndist, rst_pass, rst_rec, rst_len, nrec;
     int rec[];                                      // nrec x NF
     int gap[], hrise[], hlen[], goedge[], npass[];
-    int dly[][32];
+    int dly[][32], xa[][32], xb[][32], xc[][32], xe[][32];       // per pass: delay, extra wr_last pulses (gen_seq.py)
     int d_img[], d_off[], d_go[], d_we[], d_addr[];
     logic [48:0] d_data[];
 
@@ -98,7 +105,7 @@ module tb_qf_seq;
             fail_now($sformatf("malformed run line %0d", nread));
         rec = new[nrec * NF];
         gap = new[nimg]; hrise = new[nimg]; hlen = new[nimg]; goedge = new[nimg]; npass = new[nimg];
-        dly = new[nimg];
+        dly = new[nimg]; xa = new[nimg]; xb = new[nimg]; xc = new[nimg]; xe = new[nimg];
         d_img = new[ndist]; d_off = new[ndist]; d_go = new[ndist]; d_we = new[ndist]; d_addr = new[ndist];
         d_data = new[ndist];
         // table writes: one per cycle, while idle
@@ -117,7 +124,8 @@ module tb_qf_seq;
                 fail_now($sformatf("malformed image line %0d", nread));
             for (int p = 0; p < npass[i]; p++) begin : d
                 get_line();
-                if ($sscanf(line, "%d", dly[i][p]) != 1) fail_now($sformatf("malformed delay, line %0d", nread));
+                if ($sscanf(line, "%d %d %d %d %d", dly[i][p], xa[i][p], xb[i][p], xc[i][p], xe[i][p]) != 5)
+                    fail_now($sformatf("malformed delay, line %0d", nread));
             end
         end
         for (int i = 0; i < ndist; i++) begin : disturb
@@ -184,7 +192,7 @@ module tb_qf_seq;
         if (rec[j+F_PE_VALID] != 0) begin : ch
             chk("rd_map", 16'(rd_map), rec[j+F_RD_MAP]);
             for (int k = 0; k < 3; k++) begin : w
-                chk($sformatf("rd_word%0d", k), 16'(rd_word[8*k +: 8]), rec[j+F_RD_WORD+k]);
+                chk($sformatf("rd_word%0d", k), 16'(rd_word[k]), rec[j+F_RD_WORD+k]);
                 chk($sformatf("rd_rmask%0d", k), 16'(rd_rmask[k]), rec[j+F_RD_RMASK+k]);
             end
             chk("rd_tile", 16'(rd_tile), rec[j+F_RD_TILE]);
@@ -206,7 +214,8 @@ module tb_qf_seq;
 
     // ---- one image: go .. idle again (abort: stop with a reset at cycle rst_rec of pass rst_pass)
     task automatic image(input int m, input bit abort);
-        int t0, n, k = 0, p = 0, pc = 0, lo, hi, tw = -1, fo = -1, u = -1, v = -1;
+        int t0, n, k = 0, p = 0, pc = 0, lo, hi, tw = -1, tp = 0, fo = -1, u = -1, v = -1;
+        bit xp;
         bit run = 0, head = 0;
         for (int i = 0; i < gap[m]; i++) idle_cycle();
         if (idle !== 1'b1) fail_now("idle = 0 where go is due");
@@ -215,7 +224,7 @@ module tb_qf_seq;
         hi = lo + 8;
         forever begin : cycle
             n = cyc;
-            go = n == t0; wr_last = 0; lt_we = 0; head_busy = 0;
+            go = n == t0; wr_last = 0; lt_we = 0; head_busy = 0; xp = 0;
             for (int i = 0; i < ndist; i++) begin : disturb
                 if (d_img[i] == m && t0 + d_off[i] == n) begin : apply
                     go |= d_go[i] != 0;
@@ -276,7 +285,12 @@ module tb_qf_seq;
                 if (run) begin : cmd
                     chk_rec(k);
                     n_rec++;
-                    if (rec[k*NF+F_LN_VLD] != 0 && rec[k*NF+F_TAG_LAST] != 0) tw = n + dly[m][p];
+                    if (pc == xa[m][p] || pc == xe[m][p]) xp = 1;
+                    if (rec[k*NF+F_LN_VLD] != 0 && rec[k*NF+F_TAG_LAST] != 0) begin : tl
+                        tw = n + dly[m][p];
+                        tp = p;
+                        xp |= xb[m][p] != 0;
+                    end
                     if (abort && p == rst_pass && pc == rst_rec) begin : rst
                         rst_n = 0;
                         go = 0; lt_we = 0;
@@ -295,7 +309,7 @@ module tb_qf_seq;
                         n_pass++;
                     end
                 end
-                wr_last = n == tw;
+                wr_last = n == tw || xp || (tw >= 0 && xc[m][tp] != 0 && n == tw + xc[m][tp]);
             end
             tick();
         end
@@ -306,7 +320,7 @@ module tb_qf_seq;
         string sf, kw;
         int nruns;
 `ifdef QBT_GLS
-        if ($bits(dut.lt_data) != 49 || $bits(dut.rd_word) != 24 || $bits(dut.w_addr) != 15 || $bits(dut.ln_tag) != 16 ||
+        if ($bits(dut.lt_data) != 49 || $bits(dut.w_addr) != 15 || $bits(dut.ln_tag) != 16 ||
             $bits(dut.p_addr) != 10 || $bits(dut.rs_col) != 5)
             $fatal(1, "QF_SEQ_TB GLS: netlist qf_seq port widths differ from the interface");
 `endif
