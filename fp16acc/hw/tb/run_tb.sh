@@ -25,8 +25,7 @@ else
     d=$(mktemp -d "$HERE/work.XXXXXX"); trap 'rm -rf "$d"' EXIT
 fi
 
-# flist <file list>: its sources, absolute (comments // and blank lines skipped)
-flist() { sed 's#//.*##' "$1" | while read -r f; do [ -z "$f" ] || realpath -e "$(dirname "$1")/$f"; done; }
+. "$HERE/flist.sh"
 
 # check <work dir> <bench command>...: the bench's configuration -> gen.py -> the bench on the vectors; its exit status
 check() {

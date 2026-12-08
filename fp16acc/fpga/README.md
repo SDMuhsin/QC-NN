@@ -10,6 +10,7 @@ The fp16acc designs run through the qc18bacc FPGA flow by import: `../../qc18bac
 | `qf_chip.design` | chip `qf_chip`: file list `../hw/rtl/qf_chip.f`, bench `../hw/tb/tb_qf_chip.sv` (`tb_qf_chip`), RTL-sim script `../hw/tb/run_tb_qf_chip.sh`, tag `QF_CHIP_TB`, SAIF instance `tb_qf_chip/dut`: all steps, verdict |
 | `qf_pe.design`, `qf_col.design`, `qf_core.design` | sub-blocks routed alone (file lists `../hw/rtl/<top>.f`): `synth`, `impl` (same impl gate), `srcs`, `check`; `rtlsim` / `sim` / `power` / `verdict` are refused |
 | `qf_pe.design` | also `blocksim` (block bench on the routed netlist, below): bench file list `../hw/tb/tb_qf_pe.f`, module `tb_qf_pe`, run script `../hw/tb/run_tb.sh`, tag `QF_PE_TB` |
+| `qf_col.design` | also `blocksim`: bench file list `../hw/tb/tb_qf_col.f`, module `tb_qf_col`, run script `../hw/tb/run_tb_col.sh`, tag `QF_COL_TB` (section "qf_col" below) |
 
 ```
 R=qc18bacc/fpga/run.sh; export QB_FPGA_DESIGN=fp16acc/fpga/qf_chip.design
@@ -21,8 +22,9 @@ $R synth PE xcvu23p-vsva1365-2-e 7 && $R impl PE 7 && $R blocksim PE [N] [seed] 
 
 Provenance: the description, every file under `../hw/rtl`, `../hw/tb` (qf_chip, qf_pe) and this directory, every file the
 file lists reach (also the imported qc18bacc RTL, e.g. `qb_dec.sv`), the benches and the scripts are hashed, plus all of
-qc18bacc `fpga/`, `hw/rtl/`, `hw/tb/` and the `dep` files of qf_pe (what `gen.py` imports: `qc18bacc/__init__.py`,
-`qc18bacc/compile/__init__.py`, `qc18bacc/compile/pe_code.py`).  Run directories must lie outside these.
+qc18bacc `fpga/`, `hw/rtl/`, `hw/tb/` and the `dep` files of qf_pe / qf_col (what `gen.py` / `gen_col.py` import outside
+the roots: `fp16acc/__init__.py`, `fp16acc/oracle.py`, `qc18bacc/__init__.py`, `qc18bacc/compile/__init__.py`,
+`qc18bacc/compile/pe_code.py`).  Run directories must lie outside these.
 
 ## Contract of a block bench (blocksim; qf_pe)
 
@@ -48,6 +50,22 @@ no parameters), `+define+QBT_GLS`, a 1 us time unit, then calls the run script.
   `9/40/52 8/44/50`: KB 9 has adder-tree groups of 3 and 1 only, KB 8 also a group of 2, and ACC_W 50 cuts its 51-bit
   tree sum).  qf_pe refuses MW < 40 at elaboration (`$fatal` in a generate branch; run_tb.sh builds with
   `-Werror-USERFATAL`).
+
+## qf_col block bench (blocksim; same contract as qf_pe)
+
+`tb_qf_col` (`../hw/tb/tb_qf_col.f`: `qf_pkg.sv`, `qf_fx.sv`, `tb_qf_col.sv`): 432 RTL `qf_fx` expand a binary16 window into
+`win`; the DUT is one `qf_col` (netlist mode: no parameters, port widths checked with `$bits`); `+cfg` prints
+`QF_COL_CFG rows <ROWS> kb <KB> mw <MW> acc_w <ACC_W> lat <qf_pkg::qf_col_lat(KB)>`; last line
+`QF_COL_TB [GLS ]vectors <N> checks <M> err <E> PASS|FAIL`.  Vector files (format in `../hw/tb/gen_col.py`) start with
+the configuration they were made for; the bench refuses any other.
+* Sources: A = `gen_col.py` (plain Python, made on the host: directed + random streams), B = `gen_col_net.py` (torch,
+  local only: real layers of the golden network on 2 VALIDATION images, expected values = the golden's accumulators,
+  each asserted equal to source A's reference on the same stream).
+* RTL mode: `fp16acc/hw/tb/run_tb_col.sh CKPT [N] [seed]` (Verilator build, A and B).  To pre-make the B vectors for
+  netlist mode: `QF_TB_WORK=<dir> fp16acc/hw/tb/run_tb_col.sh CKPT` keeps `<dir>/vec_b` (about 17 MB), made with the
+  latency of this tree's `qf_pkg`.
+* Netlist mode: `run.sh blocksim <dir> [N] [seed] [VECDIR ...]` (`QB_FPGA_DESIGN=fp16acc/fpga/qf_col.design`): source A
+  (default 6000 random cycles) plus one bench run per VECDIR, every run through the runner.
 
 ## Contract of the bench and the RTL-sim script (qf_chip)
 

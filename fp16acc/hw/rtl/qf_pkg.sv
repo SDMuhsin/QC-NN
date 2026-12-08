@@ -45,4 +45,11 @@ package qf_pkg;
     function automatic int qf_lane_lat();
         return 12;
     endfunction
+
+    // qf_col latency: an input sampled at clock edge e reaches PE 0's acc / shadow at edge e + qf_col_lat(KB).
+    // Stages: 2 broadcast registers (decoded codes / window / controls at the column input, then the per-PE copies),
+    // then qf_pe.  qf_col builds its broadcast stages from this function.
+    function automatic int qf_col_lat(input int kb);
+        return 2 + qf_pe_lat(kb);
+    endfunction
 endpackage

@@ -9,7 +9,9 @@ block_tag QF_PE_TB
 root ../hw/rtl
 root ../hw/tb
 root ../fpga
-# what gen.py imports from qc18bacc (plain Python)
+# what gen.py imports outside the roots (plain Python): the golden's oracle, the qc18bacc code table
+dep ../__init__.py
+dep ../oracle.py
 dep ../../qc18bacc/__init__.py
 dep ../../qc18bacc/compile/__init__.py
 dep ../../qc18bacc/compile/pe_code.py
