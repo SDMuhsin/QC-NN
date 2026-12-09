@@ -11,3 +11,17 @@ name qf_chip
 root ../hw/rtl
 root ../hw/tb
 root ../fpga
+# sealed vectors (run.sh vectors / vecs): the export, every directory of python sources it imports (relative to the tree
+# root), the sha256 of the checkpoint runs/fp16acc/s8kd_s0/best.pt
+vec_export fp16acc.compile.export
+vec_src fp16acc/*.py
+vec_src fp16acc/compile/*.py
+vec_src nn/*.py
+vec_src nn/model/*.py
+vec_src qc/*.py
+vec_src qc18/*.py
+vec_src qc18/diag/*.py
+vec_src qc18b/*.py
+vec_src qc18bacc/*.py
+vec_src qc18bacc/compile/*.py
+vec_ckpt 3e6ee422a401c756b25c62872b6eb8de84265507f33ce88e0804a58973a8633d

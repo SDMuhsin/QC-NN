@@ -6,7 +6,8 @@
 # and Verilator also the real bench cases: the bench's own distinct-images check (equal img.txt words or equal logits.txt,
 # tb_qb_chip.sv) is tested there; the stub bench / simv only emit its PASS token ("distinct <N>"), STUB_SIM=old / STUB_VCS=old
 # emit the line of a bench without it (run.sh refuses it).  The DES cases run a second design (QB_FPGA_DESIGN) built from stub
-# files in the work dir; the BLK cases run blocksim with the real fp16acc qf_pe description, bench, run script and generator.
+# files in the work dir; the BLK cases run blocksim with the real fp16acc qf_pe description, bench, run script and generator;
+# the VEC cases run the sealed-vector steps with a stub python export (python3, no torch) in the work dir's tree root.
 # Prints "ok" / "BAD" per case (expected exit status accept / refuse), exit status 0 = all ok.  Work dir: QB_TEST_WORK or mktemp.
 set -u
 ROOT=$(cd "${1:-$(dirname "$0")/..}" && pwd)
@@ -48,6 +49,7 @@ cat > simv << 'EOS'
 # tb_<x>: tag <X>_TB (STUB_TAG: another), distinct STUB_DIST (default n); SAIF nested in that top
 top=$(cat simv.top)
 [ -z "${STUB_ARGS:-}" ] || echo "$*" >> "$STUB_ARGS"      # the argument list of each run
+[ -z "${STUB_SIM_HOOK:-}" ] || bash -c "$STUB_SIM_HOOK"   # a command run while "simulating"
 if [ "$top" = tb_qf_pe ]; then
     for a; do case $a in +cfg) echo "QF_PE_CFG kb 9 mw 40 acc_w 52 npe 2 lat 5"; [ "${STUB_PE:-}" != cfgrc ]; exit ;; +stim=*) st=${a#+stim=} ;; +exp=*) ex=${a#+exp=} ;; esac; done
     [ -s "$st" ] && [ -s "$ex" ] || { echo "QF_PE_TB no vectors"; exit 1; }
@@ -638,6 +640,134 @@ for m in fail rc1; do
     t "SIMV seeded: STUB_PE=$m left no PASS log"  0 absent "$SB/qf_pe_blocksim.log" "$SB/qf_pe_blocksim.log.ok"
 done
 t "SIMV seeded: blocksim, QB_FPGA_SIMV set, QB_FPGA_SIM=xsim: refused" 1 env QB_FPGA_SIM=xsim QB_FPGA_SIMV="$SV" QB_FPGA_DESIGN="$QE" "$RUN" blocksim "$SB" 500 1
+
+# ---- VEC: sealed vectors (vec_export / vec_src / vec_ckpt): the stub chip of DES with a stub export vstub.export in the tree root
+# (python, the package vstub = vec_src); vectors exports + seals, vecs / sim / check / verdict verify; refusals are QB_FPGA_FAIL lines
+Y=$T/tree/vstub; mkdir -p "$Y"; : > "$Y/__init__.py"; echo 'def logits(i): return "1%d\n2%d\n" % (i, i)' > "$Y/gold.py"
+cat > "$Y/export.py" << 'EOF'
+"""stub vector export: CKPT OUT [--images I ...] -> OUT/prog/prog.txt (the checkpoint's text), OUT/img<I>/img.txt, logits.txt;
+STUB_EXP: topfile (also OUT/x.txt), noprog (OUT/program, no prog), symlink (img<I>/link.txt), badname (img<I>/"a b.txt")"""
+import os
+import sys
+
+from vstub.gold import logits
+
+ck, out, rest = sys.argv[1], sys.argv[2], sys.argv[3:]
+v = os.environ.get("STUB_EXP", "")
+p = os.path.join(out, "program" if v == "noprog" else "prog")
+os.makedirs(p)
+open(os.path.join(p, "prog.txt"), "w").write(open(ck).read())
+if v == "topfile":
+    open(os.path.join(out, "x.txt"), "w").write("x\n")
+for i in (rest[1:] if rest[:1] == ["--images"] else ["0", "1", "2"]):
+    d = os.path.join(out, "img" + i)
+    os.makedirs(d)
+    open(os.path.join(d, "img.txt"), "w").write("a%s\n" % i)
+    open(os.path.join(d, "logits.txt"), "w").write(logits(int(i)))
+    if v == "symlink":
+        os.symlink("img.txt", os.path.join(d, "link.txt"))
+    if v == "badname":
+        open(os.path.join(d, "a b.txt"), "w").write("x\n")
+EOF
+# a second vstub (other logits) that PYTHONPATH (and its sitecustomize, which imports it first) would put in front of the tree's
+mkdir -p "$T/alt/vstub"; cp "$Y/export.py" "$T/alt/vstub/"; : > "$T/alt/vstub/__init__.py"; echo 'def logits(i): return "9%d\n" % i' > "$T/alt/vstub/gold.py"
+printf 'import sys\nsys.path.insert(0, "%s")\nimport vstub.gold\n' "$T/alt" > "$T/alt/sitecustomize.py"
+cp "$Y/gold.py" "$T/gold.py.good"; echo 'ckpt A' > "$T/ck.pt"; echo 'ckpt B' > "$T/ck2.pt"
+QS=$T/qbad/qs_chip.design; W=$T/vw; VS=$T/vs
+{ sed "s#\.\./#$X/#" "$QC"; printf '%s\n' 'vec_export vstub.export' 'vec_src vstub/*.py' "vec_ckpt $(sha256sum < "$T/ck.pt" | cut -c1-64)"; } > "$QS"
+qs() { QB_FPGA_DESIGN=$QS "$@"; }        # <command> under the sealed design
+qsvd() { QB_FPGA_DESIGN=$QS "$RUN" verdict "$@" > "$T/qsvd.out"; grep -q "^QB_FPGA_VERDICT PASS part xcstub period 10 io 0.5 design $QS\$" "$T/qsvd.out"; }
+vimg() { echo "$1/prog" "$1/img0" "$1/img1" "$1/img2"; }
+vref() { "$@" > "$T/vref.out" 2>&1 && return 0; ! grep -q QB_FPGA_FAIL "$T/vref.out"; }   # status 1 = refused with a QB_FPGA_FAIL line
+sealsha() { sha256sum < "$1/vectors.seal" | cut -c1-64; }
+t "VEC good: vectors, export + seal into a fresh dir"  0 qs "$RUN" vectors "$VS" "$T/ck.pt" --images 0 1 2
+t "VEC good: a seal in prog and in each image dir"     0 present "$VS/prog/vectors.seal" "$VS/img0/vectors.seal" "$VS/img1/vectors.seal" "$VS/img2/vectors.seal"
+t "VEC good: the seal lists the files, the checkpoint, the arguments" 0 bash -c "grep -q '^file [0-9a-f]\{64\} logits.txt\$' '$VS/img1/vectors.seal' && grep -qx 'ckpt $(sha256sum < "$T/ck.pt" | cut -c1-64)' '$VS/img1/vectors.seal' && grep -q '^args .*--images 0 1 2\$' '$VS/img1/vectors.seal'"
+t "VEC good: vecs"                                     0 qs "$RUN" vecs $(vimg "$VS")
+t "VEC good: vecs prints prog + 3 QB_FPGA_VECTORS lines" 0 bash -c "[ \$(QB_FPGA_DESIGN='$QS' '$RUN' vecs $(vimg "$VS") | grep -c '^QB_FPGA_VECTORS ') = 4 ]"
+t "VEC good: vectors with PYTHONPATH / PYTHONSAFEPATH of another vstub" 0 qs env PYTHONSAFEPATH=1 PYTHONPATH="$T/alt" "$RUN" vectors "$T/vs6" "$T/ck.pt" --images 0 1 2
+t "VEC seeded: PYTHONPATH of another vstub did not change the export" 0 diff -r -x vectors.seal "$VS" "$T/vs6"
+for v in topfile noprog symlink badname; do
+    t "VEC seeded: vectors, export with $v"            1 vref qs env STUB_EXP=$v "$RUN" vectors "$T/vx_$v" "$T/ck.pt"
+done
+{ cat "$QS"; echo 'vec_src nothere/*.py'; } > "$T/qbad/vecnone.design"
+t "VEC seeded: a vec_src pattern that matches nothing: vecs" 1 vref env QB_FPGA_DESIGN="$T/qbad/vecnone.design" "$RUN" vecs $(vimg "$VS")
+cp -r "$VS" "$T/vs8"; sed -i 's/^export .*/export vstub.other/' "$T/vs8/img0/vectors.seal"
+t "VEC seeded: a seal whose export is not vec_export: vecs" 1 vref qs "$RUN" vecs $(vimg "$T/vs8")
+t "VEC good: synth + impl"                             0 bash -c "QB_FPGA_DESIGN='$QS' '$RUN' synth '$W' xcstub 10 && QB_FPGA_DESIGN='$QS' '$RUN' impl '$W' 10"
+t "VEC good: sim with SAIF on sealed vectors"          0 qs env QB_FPGA_SAIF="$W/g.saif" "$RUN" sim "$W" $(vimg "$VS")
+t "VEC good: the SAIF record has the 4 vector lines with their seals" 0 bash -c "[ \$(grep -c '^vec ' '$W/g.saif.ok') = 4 ] && grep -qx 'vec img2 $(sealsha "$VS/img2") $VS/img2' '$W/g.saif.ok' && head -1 '$W/g.saif.ok' | grep -q '^QF_CHIP_TB GLS images 3 done 3'"
+t "VEC good: SAIF power"                               0 qs "$RUN" power "$W" "$W/route.dcp" 10 "$W/g.saif"
+t "VEC good: check"                                    0 qs "$RUN" check "$W"
+t "VEC good: verdict PASS"                             0 qsvd "$W" "$W" "$W" "$W"
+t "VEC good: verdict printed the 4 QB_FPGA_VECTORS lines before its verdict line" 0 bash -c "[ \$(grep -c '^QB_FPGA_VECTORS ' '$T/qsvd.out') = 4 ] && tail -1 '$T/qsvd.out' | grep -q '^QB_FPGA_VERDICT PASS'"
+cp -r "$W" "$T/vw0"
+t "VEC good: sim without SAIF, QB_FPGA_SIMV and QB_FPGA_VCS set (no sign-off run)" 0 qs env QB_FPGA_SIMV=-x QB_FPGA_VCS=-y "$RUN" sim "$T/vw0" $(vimg "$VS")
+cp -r "$VS" "$T/vs1"; sed -i '1s/^1/7/' "$T/vs1/img1/logits.txt"
+t "VEC seeded: a logits byte changed after sealing: vecs"   1 vref qs "$RUN" vecs $(vimg "$T/vs1")
+t "VEC seeded: same, sim"                              1 vref qs env STUB_ARGS="$T/vs1.args" STUB_VCS_ARGS="$T/vs1.vargs" "$RUN" sim "$T/vw0" $(vimg "$T/vs1")
+t "VEC seeded: the refused sim compiled and ran nothing" 0 absent "$T/vs1.args" "$T/vs1.vargs"
+cp -r "$VS" "$T/vs2"; echo x > "$T/vs2/img0/extra.txt"
+t "VEC seeded: an extra file in a vector dir: vecs"    1 vref qs "$RUN" vecs $(vimg "$T/vs2")
+t "VEC seeded: same, sim with SAIF"                    1 vref qs env QB_FPGA_SAIF="$T/vw0/g.saif" "$RUN" sim "$T/vw0" $(vimg "$T/vs2")
+cp -r "$VS" "$T/vs3"; rm "$T/vs3/img2/vectors.seal"
+t "VEC seeded: a vector dir without its seal: vecs"    1 vref qs "$RUN" vecs $(vimg "$T/vs3")
+t "VEC seeded: same, sim"                              1 vref qs "$RUN" sim "$T/vw0" $(vimg "$T/vs3")
+t "VEC seeded: vectors of another checkpoint (the step fails at its own check)" 1 vref qs "$RUN" vectors "$T/vs4" "$T/ck2.pt"
+t "VEC seeded: same, vecs"                             1 vref qs "$RUN" vecs $(vimg "$T/vs4")
+t "VEC seeded: same, sim"                              1 vref qs "$RUN" sim "$T/vw0" $(vimg "$T/vs4")
+echo '# changed' >> "$Y/gold.py"
+t "VEC seeded: a vec_src python file changed after sealing: vecs" 1 vref qs "$RUN" vecs $(vimg "$VS")
+t "VEC seeded: same, sim"                              1 vref qs "$RUN" sim "$T/vw0" $(vimg "$VS")
+t "VEC seeded: same, check"                            1 vref qs "$RUN" check "$W"
+t "VEC seeded: same, verdict"                          1 vref qs "$RUN" verdict "$W" "$W" "$W" "$W"
+cp "$T/gold.py.good" "$Y/gold.py"
+t "VEC good: python file restored: vecs"               0 qs "$RUN" vecs $(vimg "$VS")
+cp "$VS/img0/logits.txt" "$T/logits0.good"; sed -i '1s/^1/7/' "$VS/img0/logits.txt"
+t "VEC seeded: a vector file changed between sim and verdict: verdict" 1 vref qs "$RUN" verdict "$W" "$W" "$W" "$W"
+t "VEC seeded: same, check"                            1 vref qs "$RUN" check "$W"
+cp "$T/logits0.good" "$VS/img0/logits.txt"
+t "VEC good: vector file restored: verdict PASS"       0 qsvd "$W" "$W" "$W" "$W"
+cp -r "$W" "$T/vw7"; sed -i '/^vec /d' "$T/vw7/g.saif.ok"
+t "VEC seeded: a SAIF record without vector lines: verdict" 1 vref qs "$RUN" verdict "$T/vw7" "$T/vw7" "$T/vw7" "$T/vw7"
+t "VEC seeded: same, check"                            1 vref qs "$RUN" check "$T/vw7"
+cp -r "$W" "$T/vw8"; sed -i '/^vec img2 /s/ [0-9a-f]\{64\} / '"$(sealsha "$VS/img1")"' /' "$T/vw8/g.saif.ok"
+t "VEC seeded: a SAIF record vector line with another seal: verdict" 1 vref qs "$RUN" verdict "$T/vw8" "$T/vw8" "$T/vw8" "$T/vw8"
+t "VEC good: sim with SAIF g.saif in vw0"              0 qs env QB_FPGA_SAIF="$T/vw0/g.saif" "$RUN" sim "$T/vw0" $(vimg "$VS")
+md5sum "$T/vw0/g.saif" "$T/vw0/g.saif.ok" > "$T/vw0.saif.md5"
+for n in g n; do
+    t "VEC seeded: SAIF run $n.saif with QB_FPGA_SIMV set" 1 vref qs env QB_FPGA_SIMV=-x QB_FPGA_SAIF="$T/vw0/$n.saif" "$RUN" sim "$T/vw0" $(vimg "$VS")
+    t "VEC seeded: SAIF run $n.saif with QB_FPGA_VCS set"  1 vref qs env QB_FPGA_VCS=-y QB_FPGA_SAIF="$T/vw0/$n.saif" "$RUN" sim "$T/vw0" $(vimg "$VS")
+    t "VEC seeded: SAIF run $n.saif, a changed vector file" 1 vref qs env QB_FPGA_SAIF="$T/vw0/$n.saif" "$RUN" sim "$T/vw0" $(vimg "$T/vs1")
+    t "VEC seeded: SAIF run $n.saif, 2 images"         1 vref qs env QB_FPGA_SAIF="$T/vw0/$n.saif" "$RUN" sim "$T/vw0" "$VS/prog" "$VS/img0" "$VS/img1"
+done
+t "VEC seeded: the refused runs kept g.saif and g.saif.ok (md5)" 0 md5sum -c --quiet "$T/vw0.saif.md5"
+t "VEC seeded: the refused first runs left no n.saif"  0 absent "$T/vw0/n.saif" "$T/vw0/n.saif.ok"
+cp -r "$VS" "$T/vsx"; cp -r "$W" "$T/vw9"; qs "$RUN" vectors "$T/vs9" "$T/ck.pt" --images 0 1 3 > /dev/null
+t "VEC seeded: an image dir swapped for another sealed one during the run" 1 vref qs env STUB_SIM_HOOK="cp '$T/vs9/img3/'* '$T/vsx/img2/'" QB_FPGA_SAIF="$T/vw9/g.saif" "$RUN" sim "$T/vw9" $(vimg "$T/vsx")
+t "VEC seeded: the swap left no SAIF"                  0 absent "$T/vw9/g.saif" "$T/vw9/g.saif.ok"
+md5sum "$T/vw0/route.dcp" > "$T/vw0.md5"; mkdir -p "$T/vw0/d.saif"
+for n in route.dcp power.saif g.saif.ok d.saif .saif; do
+    t "VEC seeded: QB_FPGA_SAIF=<dir>/$n: sim"         1 vref qs env QB_FPGA_SAIF="$T/vw0/$n" "$RUN" sim "$T/vw0" $(vimg "$VS")
+done
+t "VEC seeded: QB_FPGA_SAIF=route.dcp under qb_chip (no vec_*): sim" 1 vref env QB_FPGA_SAIF="$T/vw0/route.dcp" "$RUN" sim "$SO" $(img)
+t "VEC seeded: the refused runs kept route.dcp"        0 md5sum -c --quiet "$T/vw0.md5"
+t "VEC good: valid SAIF name, sealed: sim"             0 qs env QB_FPGA_SAIF="$T/vw0/h.saif" "$RUN" sim "$T/vw0" $(vimg "$VS")
+sealsha "$VS/img0" > "$T/vs.seal0"
+t "VEC seeded: vectors into an existing non-empty dir" 1 vref qs "$RUN" vectors "$VS" "$T/ck.pt"
+t "VEC seeded: the refused vectors left the seal as it was" 0 bash -c "[ \"\$(sha256sum < '$VS/img0/vectors.seal' | cut -c1-64)\" = \"\$(cat '$T/vs.seal0')\" ]"
+t "VEC seeded: vectors under a design without vec_*"   1 vref qf "$RUN" vectors "$T/vs5" "$T/ck.pt"
+t "VEC seeded: vecs under a design without vec_*"      1 vref qf "$RUN" vecs $(vimg "$VS")
+for x in vec_export vec_src vec_ckpt; do
+    grep -v "^$x " "$QS" > "$T/qbad/no_$x.design"
+    t "VEC seeded: description without $x: synth"      1 env QB_FPGA_DESIGN="$T/qbad/no_$x.design" "$RUN" synth "$T/qbad/run" xcstub 10
+done
+for x in 'vec_ckpt abc123' 'vec_export 1bad.mod'; do
+    sed "s/^${x%% *} .*/$x/" "$QS" > "$T/qbad/bad_${x%% *}.design"
+    t "VEC seeded: description with '$x': synth"       1 env QB_FPGA_DESIGN="$T/qbad/bad_${x%% *}.design" "$RUN" synth "$T/qbad/run" xcstub 10
+done
+{ cat "$QS"; echo 'vec_src ../x/*.py'; } > "$T/qbad/vecdots.design"
+t "VEC seeded: description with a vec_src outside the tree: synth" 1 env QB_FPGA_DESIGN="$T/qbad/vecdots.design" "$RUN" synth "$T/qbad/run" xcstub 10
 
 # ---- the real bench (Verilator, real vectors): 3 distinct images pass; its distinct-images check ($fatal, before any simulation)
 # refuses equal img words in any format the bench reads equal (raw copy, CR, leading zeros, bits above 511), equal logits.txt with

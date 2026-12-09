@@ -14,6 +14,8 @@ The fp16acc designs run through the qc18bacc FPGA flow by import: `../../qc18bac
 
 ```
 R=qc18bacc/fpga/run.sh; export QB_FPGA_DESIGN=fp16acc/fpga/qf_chip.design
+$R vectors V runs/fp16acc/s8kd_s0/best.pt --images 60 0 61   # V new: PROG=V/prog I0 I1 I2=V/img60 V/img0 V/img61, sealed
+$R vecs PROG I0 I1 I2                                         # pre-flight on the run host (the vec_src files must be there)
 $R synth S xcvu23p-vsva1365-2-e 7; $R impl S 7; $R rtlsim S PROG I0 I1 I2
 QB_FPGA_SAIF=S/g.saif $R sim S PROG I0 I1 I2; $R power P S/route.dcp 7 S/g.saif; $R verdict S S S P
 export QB_FPGA_DESIGN=fp16acc/fpga/qf_pe.design
@@ -25,6 +27,13 @@ file lists reach (also the imported qc18bacc RTL, e.g. `qb_dec.sv`), the benches
 qc18bacc `fpga/`, `hw/rtl/`, `hw/tb/` and the `dep` files of qf_pe / qf_col (what `gen.py` / `gen_col.py` import outside
 the roots: `fp16acc/__init__.py`, `fp16acc/oracle.py`, `qc18bacc/__init__.py`, `qc18bacc/compile/__init__.py`,
 `qc18bacc/compile/pe_code.py`).  Run directories must lie outside these.
+
+Sealed vectors of qf_chip (`vec_*` keys of `qf_chip.design`, `../../qc18bacc/fpga/README.md`): `sim`, `check` and `verdict`
+accept only vectors of `run.sh vectors` (export `fp16acc.compile.export`, VALIDATION images only) of the checkpoint
+`vec_ckpt` (sha256 of `runs/fp16acc/s8kd_s0/best.pt`) whose seals verify against the python sources of the invoking tree:
+every `*.py` of `fp16acc/`, `fp16acc/compile/`, `nn/`, `nn/model/`, `qc/`, `qc18/`, `qc18/diag/`, `qc18b/`, `qc18bacc/`,
+`qc18bacc/compile/` (the directories of every repo module the export imports), so a deployed tree must hold them.  A
+sign-off SAIF run takes no `QB_FPGA_SIMV` / `QB_FPGA_VCS`.
 
 ## Contract of a block bench (blocksim; qf_pe)
 

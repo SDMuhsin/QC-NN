@@ -18,6 +18,9 @@
 #   run.sh srcs   <dir>                   only the resolved defines / sources (<dir>/srcs.tcl; refused next to a synth record)
 #   run.sh check  <dir>                   verify every provenance record <dir>/*.src, <dir>/*.ok (prov_ok) and re-hash every out file
 #   run.sh verdict <synth dir> <impl dir> <sim dir> <power dir>   QB_FPGA_VERDICT PASS part <p> period <ns> io <io> | FAIL io <io> [<reasons>] (verdict, below)
+#   run.sh vectors <out> <ckpt> [<option>...]  (a design with sealed vectors, vec_* keys) the design's vector export into the
+#                                         fresh <out>, then a seal vectors.seal in each vector dir it made (vectors, below)
+#   run.sh vecs   <prog> <img>...         only verify sealed vector dirs: one QB_FPGA_VECTORS line each (vec_dirs); status 0 if all do
 # Provenance: every artifact has a record (synth.dcp.src, route.dcp.src, qb_chip_funcsim.v.src (in route.dcp), <saif>.ok (in route.dcp and
 # the netlist), power.src, <name>_blocksim.log.ok (in route.dcp and the netlist)) with
 # "key <prov_key>", "part", "period", "out <basename> <md5>" (the artifact) and "in <basename> <md5>" (its direct inputs), "io".  prov_key =
@@ -46,9 +49,12 @@
 # above.  The description, its benches (and what their file lists reach), its scripts, every file under its roots, every dep
 # file and its realpath are in the provenance key.  A description without a bench (a sub-block) allows synth / impl / srcs /
 # check only, and blocksim when it has a block bench.
+# Sealed vectors (a description with vec_export / vec_src / vec_ckpt): sim, check and verdict accept only vector dirs made by
+# the vectors step whose seal still verifies (vec_ok), the SAIF record names them, and a SAIF sim takes no QB_FPGA_SIMV / QB_FPGA_VCS.
 # Log <dir>/<step>.log; exit non-zero unless Vivado exits 0 with QB_FPGA_DONE.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); QROOT=$(dirname "$HERE"); TB=$QROOT/hw/tb
+TROOT=$(dirname "$QROOT")    # the tree root: the vector export runs there (python3 -m), vec_src patterns are relative to it
 # posnum <what> <value> [<max>]: <value> as a normalised number (10, 10.0 and 1e1 are "10") > 0 and, with <max>, <= <max>; else a
 # QB_FPGA_FAIL line on stderr
 posnum() {
@@ -62,12 +68,15 @@ QB_FPGA_IO=$(posnum QB_FPGA_IO "${QB_FPGA_IO:-0.5}" 1) || exit 1
 # module, D_RTLSIM the RTL-sim script, D_TAG the bench's PASS-line tag, D_SAIF the DUT instance path of its SAIF, D_NAME the
 # artifact name (<name>_funcsim.v), D_ROOTS directories hashed whole, D_FILE the description (empty: qb_chip), D_BENCH 1 when
 # the chip-level steps (rtlsim, sim, power, verdict) are possible; the block bench (blocksim, D_BLOCK 1): D_BTB its file list,
-# D_BTOP its module, D_BRUN its run script, D_BTAG its PASS-line tag; D_DEPS files hashed into the provenance key
-D_ROOTS=(); D_DEPS=(); D_FILE=; D_BENCH=1; D_BLOCK=0; D_BTB=; D_BTOP=; D_BRUN=; D_BTAG=
+# D_BTOP its module, D_BRUN its run script, D_BTAG its PASS-line tag; D_DEPS files hashed into the provenance key; sealed
+# vectors (D_VEC_SEAL 1): D_VEC_EXPORT the python module of the vector export, D_VEC_SRC the path patterns (relative to TROOT)
+# of the python sources that define the vectors, D_VEC_CKPT the sha256 of the one checkpoint of the design
+D_ROOTS=(); D_DEPS=(); D_FILE=; D_BENCH=1; D_BLOCK=0; D_BTB=; D_BTOP=; D_BRUN=; D_BTAG=; D_VEC_SEAL=0; D_VEC_EXPORT=; D_VEC_SRC=(); D_VEC_CKPT=
 # design_load <file>: the D_* of a description, one "<key> <value>" per line (# comments): top, flist (required), defines,
 # name (default: top), tb, tb_top, rtlsim, tag, saif (all five or none), block_tb, block_top, block_run, block_tag (all four
-# or none), root, dep (repeatable); paths relative to the file.  Any other key, a repeated one, a missing path or a malformed
-# value fails
+# or none), root, dep (repeatable), vec_export, vec_src (repeatable), vec_ckpt (all or none; needs the bench); paths relative
+# to the file, vec_src patterns (bash globs, * within a directory) relative to TROOT.  Any other key, a repeated one, a
+# missing path or a malformed value fails
 design_load() {
     local k v w d p seen=" "
     D_FILE=$(realpath -e "$1" 2> /dev/null) && [ -f "$D_FILE" ] || { echo "QB_FPGA_FAIL: QB_FPGA_DESIGN $1: no such file"; return 1; }
@@ -75,7 +84,7 @@ design_load() {
     while read -r k v w || [ -n "$k" ]; do
         case $k in ''|'#'*) continue ;; esac
         [ -n "$v" ] && [ -z "$w" ] || { echo "QB_FPGA_FAIL: $D_FILE: '$k' needs one value"; return 1; }
-        case $k in root|dep) ;; *) [[ $seen != *" $k "* ]] || { echo "QB_FPGA_FAIL: $D_FILE: '$k' twice"; return 1; }; seen+="$k " ;; esac
+        case $k in root|dep|vec_src) ;; *) [[ $seen != *" $k "* ]] || { echo "QB_FPGA_FAIL: $D_FILE: '$k' twice"; return 1; }; seen+="$k " ;; esac
         case $k in flist|tb|rtlsim|block_tb|block_run|root|dep) case $v in /*) p=$v ;; *) p=$d/$v ;; esac
                    p=$(realpath -e "$p" 2> /dev/null) || { echo "QB_FPGA_FAIL: $D_FILE: $k $v: missing"; return 1; } ;; esac
         case $k in
@@ -85,11 +94,15 @@ design_load() {
         defines) [[ $v =~ ^\+define\+[^+] ]] || { echo "QB_FPGA_FAIL: $D_FILE: defines '$v' (+define+A[=v]+...)"; return 1; } ;;
         flist|tb|rtlsim|block_tb|block_run|dep) [ -f "$p" ] || { echo "QB_FPGA_FAIL: $D_FILE: $k $p is not a file"; return 1; } ;;
         root)    [ -d "$p" ] || { echo "QB_FPGA_FAIL: $D_FILE: root $p is not a directory"; return 1; } ;;
+        vec_export) [[ $v =~ ^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$ ]] || { echo "QB_FPGA_FAIL: $D_FILE: vec_export '$v' is not a python module"; return 1; } ;;
+        vec_src) [[ $v =~ ^[A-Za-z0-9_*?][A-Za-z0-9_.*?/-]*$ && /$v/ != */../* ]] || { echo "QB_FPGA_FAIL: $D_FILE: vec_src '$v' (relative path pattern, no ..)"; return 1; } ;;
+        vec_ckpt) [[ $v =~ ^[0-9a-f]{64}$ ]] || { echo "QB_FPGA_FAIL: $D_FILE: vec_ckpt '$v' is not a sha256"; return 1; } ;;
         esac
         case $k in
         top) D_TOP=$v ;; flist) D_FLIST=$p ;; defines) D_DEFS=$v ;; name) D_NAME=$v ;; tb) D_TB=$p ;; tb_top) D_TBTOP=$v ;;
         rtlsim) D_RTLSIM=$p ;; tag) D_TAG=$v ;; saif) D_SAIF=$v ;; root) D_ROOTS+=("$p") ;; dep) D_DEPS+=("$p") ;;
         block_tb) D_BTB=$p ;; block_top) D_BTOP=$v ;; block_run) D_BRUN=$p ;; block_tag) D_BTAG=$v ;;
+        vec_export) D_VEC_EXPORT=$v ;; vec_src) D_VEC_SRC+=("$v") ;; vec_ckpt) D_VEC_CKPT=$v ;;
         *) echo "QB_FPGA_FAIL: $D_FILE: unknown key '$k'"; return 1 ;;
         esac
     done < "$D_FILE"
@@ -105,6 +118,11 @@ design_load() {
     */*/*/*) [ -n "$D_BTB" ] && [ -n "$D_BTOP" ] && [ -n "$D_BRUN" ] && [ -n "$D_BTAG" ] && D_BLOCK=1 ||
                  { echo "QB_FPGA_FAIL: $D_FILE: block_tb, block_top, block_run, block_tag: all or none"; return 1; } ;;
     esac
+    case "$D_VEC_EXPORT/${#D_VEC_SRC[@]}/$D_VEC_CKPT" in
+    /0/) ;;
+    */*/*) [ -n "$D_VEC_EXPORT" ] && [ ${#D_VEC_SRC[@]} -gt 0 ] && [ -n "$D_VEC_CKPT" ] && [ "$D_BENCH" = 1 ] && D_VEC_SEAL=1 ||
+               { echo "QB_FPGA_FAIL: $D_FILE: vec_export, vec_src, vec_ckpt: all or none, and only with a bench"; return 1; } ;;
+    esac
 }
 if [ -n "${QB_FPGA_DESIGN:-}" ]; then
     design_load "$QB_FPGA_DESIGN" || exit 1
@@ -117,6 +135,7 @@ else
 fi
 NL=${D_NAME}_funcsim.v       # the functional netlist of the routed design (netlist step)
 BL=${D_NAME}_blocksim.log    # the simulator output of a PASS blocksim run (record <name>_blocksim.log.ok)
+VSEAL=vectors.seal           # the seal of a vector dir (vectors step)
 # chip <step>: the design has a bench (chip-level step)
 chip() { [ "$D_BENCH" = 1 ] || { echo "QB_FPGA_FAIL: $1: the design $D_FILE has no bench (a sub-block: synth / impl / srcs / check only)"; return 1; }; }
 # block <step>: the design has a block bench (blocksim)
@@ -417,6 +436,91 @@ gls_build() {
       echo 'echo "QB_FPGA_BENCH_EXIT $rc" >> sim.log; exit $rc'
     } > bench && chmod +x bench
 }
+# vec_on <step>: the design has sealed vectors (vec_* keys)
+vec_on() { [ "$D_VEC_SEAL" = 1 ] || { echo "QB_FPGA_FAIL: $1: the design ${D_FILE:-qb_chip} has no sealed vectors (vec_export, vec_src, vec_ckpt)"; return 1; }; }
+vec_sha() { sha256sum < "$1" | cut -c1-64; }
+# vec_src: the digest of the python sources that define the vectors = sha256 of the sha256sum lines (paths relative to TROOT) of
+# the sorted files that the vec_src patterns match in TROOT (each must match); a host without python recomputes it from a tree
+# holding those files: cd <tree root> && printf '%s\n' <vec_src patterns> | LC_ALL=C sort -u | xargs -d '\n' sha256sum | sha256sum
+vec_src() (
+    set -o pipefail; shopt -s nullglob; cd "$TROOT" || exit 1
+    for p in "${D_VEC_SRC[@]}"; do
+        f=($p); [ ${#f[@]} -gt 0 ] || { echo "QB_FPGA_FAIL: vec_src $p matches no file in $TROOT" >&2; exit 1; }
+        printf '%s\n' "${f[@]}"
+    done | LC_ALL=C sort -u | xargs -d '\n' sha256sum | sha256sum | cut -c1-64
+)
+# vec_ok <dir>: <dir> is a vector dir of the vectors step that still verifies: its seal (vectors step) lists every other entry of
+# <dir> with its sha256 and they match, its export is vec_export, its src the vec_src digest of this tree, its ckpt vec_ckpt;
+# prints "<sha256 of the seal> <src> <ckpt>"
+vec_ok() {
+    local d=$1 s=$1/$VSEAL v w
+    [ -d "$d" ] && [ -f "$s" ] || { echo "QB_FPGA_FAIL: $d: not a vector dir with a seal $VSEAL (run.sh vectors)"; return 1; }
+    v=$(vec_src) || { echo "QB_FPGA_FAIL: no vec_src digest of $TROOT"; return 1; }
+    [ "$(rec "$s" export)" = "$D_VEC_EXPORT" ] || { echo "QB_FPGA_FAIL: $s: export '$(rec "$s" export)', not vec_export $D_VEC_EXPORT"; return 1; }
+    [ "$(rec "$s" src)" = "$v" ] || { echo "QB_FPGA_FAIL: $s: python sources '$(rec "$s" src)', those of $TROOT are $v"; return 1; }
+    [ "$(rec "$s" ckpt)" = "$D_VEC_CKPT" ] || { echo "QB_FPGA_FAIL: $s: checkpoint '$(rec "$s" ckpt)', not vec_ckpt $D_VEC_CKPT"; return 1; }
+    [ "$(awk '$1 == "file" { print $3 }' "$s" | LC_ALL=C sort)" = "$(find "$d" -mindepth 1 -maxdepth 1 ! -name "$VSEAL" -printf '%f\n' | LC_ALL=C sort)" ] ||
+        { echo "QB_FPGA_FAIL: $d: its entries are not the files of its seal"; return 1; }
+    w=$(cd "$d" && awk '$1 == "file" { print $2 "  " $3 }' "$VSEAL" | sha256sum --strict --quiet -c 2>&1) ||
+        { echo "QB_FPGA_FAIL: $d: files other than sealed: $(tr '\n' ' ' <<< "$w")"; return 1; }
+    echo "$(vec_sha "$s") $v $D_VEC_CKPT"
+}
+# vec_dirs <prog> <img>...: vec_ok of each dir; per dir "QB_FPGA_VECTORS <role> <seal sha256> <src> <ckpt> <dir>", role prog, img0,
+# img1, ... (the position: +dir<i> of the bench)
+vec_dirs() {
+    local i=-1 d w
+    for d; do
+        w=$(vec_ok "$d") || { echo "$w"; return 1; }
+        echo "QB_FPGA_VECTORS $([ $i -lt 0 ] && echo prog || echo img$i) $w $d"; i=$((i + 1))
+    done
+}
+# vec_rec <SAIF record>: its lines "vec <role> <seal sha256> <dir>" (sim), one per vector dir of the run (prog + each image of its
+# PASS line), each dir still vec_ok with that seal; prints their QB_FPGA_VECTORS lines (vec_dirs)
+vec_rec() {
+    local k o h d w l= n=0
+    while read -r k o h d; do
+        [ "$k" = vec ] || continue
+        w=$(vec_ok "$d") || { echo "$w"; return 1; }
+        [ "${w%% *}" = "$h" ] || { echo "QB_FPGA_FAIL: $1: $o $d has another seal than that of the run"; return 1; }
+        l+="QB_FPGA_VECTORS $o $w $d"$'\n'; n=$((n + 1))
+    done < "$1"
+    [ "$n" = "$(awk 'NR == 1 { print $4 + 1 }' "$1")" ] ||
+        { echo "QB_FPGA_FAIL: $1: $n vector lines, not prog + one per image of its PASS line (sealed vectors)"; return 1; }
+    printf '%s' "$l"
+}
+# vectors <out> <ckpt> [<option>...]: (vec_on) python3 -E -s -m <vec_export> <ckpt> <out> <option>... run in TROOT into <out>, refused
+# when <out> is not empty (no dir made otherwise is ever sealed); the checkpoint and the vec_src digest must not change while it
+# runs; <out>/prog must exist and every entry of <out> be a dir of files named [A-Za-z0-9_.-]; then each gets its seal, plain
+# text: "export <vec_export>", "src <vec_src digest>", "ckpt <sha256 of <ckpt>>", "args <the export arguments, %q>", one
+# "file <sha256> <name>" per file; then vec_ok of each dir (QB_FPGA_VECTORS lines, role = dir name; fails unless <ckpt> is vec_ckpt)
+vectors() {
+    local o=$1 c h v a d l w; shift
+    vec_on vectors || return 1
+    [ $# -ge 1 ] || { echo "QB_FPGA_FAIL: vectors <out> <ckpt> [<option>...]"; return 1; }
+    [ -z "$(ls -A "$o")" ] || { echo "QB_FPGA_FAIL: vectors: $o is not empty (the export writes a fresh dir)"; return 1; }
+    c=$(realpath -e "$1") && [ -f "$c" ] || { echo "QB_FPGA_FAIL: vectors: no checkpoint file $1"; return 1; }; shift
+    h=$(vec_sha "$c") && v=$(vec_src) || return 1
+    a=$(printf '%q ' "$c" "$o" "$@")
+    (cd "$TROOT" && python3 -E -s -m "$D_VEC_EXPORT" "$c" "$o" "$@") || { echo "QB_FPGA_FAIL: vectors: python3 -E -s -m $D_VEC_EXPORT failed"; return 1; }
+    [ "$(vec_sha "$c")" = "$h" ] && [ "$(vec_src)" = "$v" ] || { echo "QB_FPGA_FAIL: vectors: the checkpoint or the vec_src files changed during the export"; return 1; }
+    [ -d "$o/prog" ] || { echo "QB_FPGA_FAIL: vectors: the export made no $o/prog"; return 1; }
+    for d in "$o"/*; do
+        l=$(find "$d" -mindepth 1 -maxdepth 1 -printf '%y %f\n')
+        [ -d "$d" ] && [ ! -L "$d" ] && [ -n "$l" ] && ! awk -v s="$VSEAL" '$1 != "f" || NF != 2 || $2 !~ /^[A-Za-z0-9_.-]+$/ || $2 == s { e = 1 } END { exit !e }' <<< "$l" ||
+            { echo "QB_FPGA_FAIL: vectors: $d is not a dir of files named [A-Za-z0-9_.-]"; return 1; }
+        { printf 'export %s\nsrc %s\nckpt %s\nargs %s\n' "$D_VEC_EXPORT" "$v" "$h" "${a% }"
+          (cd "$d" && cut -d' ' -f2 <<< "$l" | LC_ALL=C sort | xargs -d '\n' sha256sum) | awk '{ print "file", $1, $2 }'; } > "$d/$VSEAL" || return 1
+    done
+    for d in "$o"/*; do w=$(vec_ok "$d") || { echo "$w"; return 1; }; echo "QB_FPGA_VECTORS $(basename "$d") $w $d"; done
+}
+# vecs <prog> <img>...: (vec_on) only vec_dirs of the dirs, absolute (the pre-flight of a job, before synthesis)
+vecs() {
+    local m=() x
+    vec_on vecs || return 1
+    [ $# -ge 2 ] || { echo "QB_FPGA_FAIL: vecs <prog> <img>..."; return 1; }
+    for x; do m+=("$(realpath -m "$x")"); done
+    vec_dirs "${m[@]}"
+}
 # sim <dir> <prog> <img>...: gls_netlist, then the design's bench in its gate-level mode (QBT_GLS: ports only, no internal taps)
 # with the defines of <dir>/srcs.tcl (an input of synth.dcp.src: those synth read) on the netlist (gls_build) in <dir>/<simulator>;
 # the bench's clock period is 10 us, its first edge / host write at 5 us / 30 us.
@@ -424,14 +528,29 @@ gls_build() {
 # window of image 1, [go of image 1, go of image 2), via the bench's QBT_VSAIF hook (QB_CHIP_VSAIF line of tb_qb_chip in sim.log).
 # It, <file>.ok, sim.log and logits are deleted first; on a PASS run (simulator exit status 0 and the bench's PASS line)
 # <file>.ok is its record: the PASS line, key / part / period of route.dcp.src, out the SAIF, in route.dcp and the netlist
-# (checked by power: saif_ok), otherwise no SAIF is left.
+# (checked by power: saif_ok), otherwise no SAIF is left.  <file> (its realpath) must end in .saif and not be power.saif (the
+# output of power) nor an existing non-file.
+# Sealed vectors (vec_on): every dir is vec_ok (vec_dirs) before the build and again, with the same lines, after the run; the
+# SAIF record has, after its PASS line, one line "vec <role> <seal sha256> <dir>" per dir (vec_rec); a SAIF run refuses
+# QB_FPGA_SIMV / QB_FPGA_VCS.  Every refusal that needs no simulation (arguments, SAIF name / simulator / images, options,
+# vectors) comes before anything is deleted: a refused call leaves <dir> as it was.
 sim() {
-    local d=$1 p i=0 a=() x s=${QB_FPGA_SIM:-vcs} m=() sv= rc k=$1/route.dcp.src; shift
-    clean "$d" sim && chip sim || return 1
-    if [ -n "${QB_FPGA_SAIF:-}" ]; then sv=$(realpath -m "$QB_FPGA_SAIF") && rm -f "$sv" "$sv.ok" || return 1; fi
+    local d=$1 p i=0 a=() x s=${QB_FPGA_SIM:-vcs} m=() sv= rc k=$1/route.dcp.src l= v0=; shift
+    if [ -n "${QB_FPGA_SAIF:-}" ]; then
+        sv=$(realpath -m "$QB_FPGA_SAIF") || return 1
+        case $(basename "$sv") in power.saif|.saif) sv= ;; *.saif) ;; *) sv= ;; esac
+        [ -n "$sv" ] && { [ ! -e "$sv" ] || [ -f "$sv" ]; } || { echo "QB_FPGA_FAIL: QB_FPGA_SAIF $QB_FPGA_SAIF: not a <name>.saif file name (power.saif is the output of power)"; return 1; }
+    fi
+    chip sim || return 1
     [ $# -ge 2 ] || { echo "QB_FPGA_FAIL: sim <dir> <prog> <img>..."; return 1; }
     if [ -n "$sv" ] && { [ "$s" != vcs ] || [ $# -lt 4 ]; }; then echo "QB_FPGA_FAIL: QB_FPGA_SAIF needs vcs and 3 images"; return 1; fi
+    if [ -n "$sv" ] && [ "$D_VEC_SEAL" = 1 ] && [ -n "${QB_FPGA_SIMV:-}${QB_FPGA_VCS:-}" ]; then
+        echo "QB_FPGA_FAIL: a SAIF run of sealed vectors takes no QB_FPGA_SIMV / QB_FPGA_VCS"; return 1
+    fi
     for x in "$@"; do x=$(realpath -e "$x") || return 1; m+=("$x"); done     # the simulator runs in <dir>/<sim>
+    if [ "$D_VEC_SEAL" = 1 ]; then v0=$(vec_dirs "${m[@]}") && echo "$v0" || { echo "$v0"; return 1; }; fi
+    clean "$d" sim || return 1
+    [ -z "$sv" ] || rm -f "$sv" "$sv.ok" || return 1
     p=${m[0]}; set -- "${m[@]:1}"
     gls_netlist "$d" && gls_build "$d" "$d/$s" "$D_TBTOP" "$(defs "$d") QBT_GLS${sv:+ QBT_VSAIF}" "$D_TB" || return 1
     for x in "$@"; do a+=("+dir$i=$x"); i=$((i + 1)); done
@@ -443,7 +562,11 @@ sim() {
     fi
     [ -z "$sv" ] && return 0
     [ -s "$sv" ] || { echo "QB_FPGA_FAIL: no SAIF $sv"; return 1; }
-    prov_same && dcp_ok "$d/route.dcp" && prov_write "$sv.ok" "$(rec "$k" part)" "$(rec "$k" period)" - "$(grep -E -m 1 "$GLS_PASS" sim.log)" \
+    if [ "$D_VEC_SEAL" = 1 ]; then
+        l=$(vec_dirs "${m[@]}") && [ "$l" = "$v0" ] || { echo "$l"; echo "QB_FPGA_FAIL: the vector dirs changed during the run"; rm -f "$sv"; return 1; }
+        l=$'\n'$(sed 's/^QB_FPGA_VECTORS \([^ ]*\) \([^ ]*\) [^ ]* [^ ]* /vec \1 \2 /' <<< "$l")
+    fi
+    prov_same && dcp_ok "$d/route.dcp" && prov_write "$sv.ok" "$(rec "$k" part)" "$(rec "$k" period)" - "$(grep -E -m 1 "$GLS_PASS" sim.log)$l" \
         "$sv" -- "$d/route.dcp" "$d/$NL" || { rm -f "$sv"; return 1; }
 }
 # saif_ok <saif> <dcp>: <saif> is the SAIF of a PASS sim run (<saif>.ok of sim: prov_ok) of the netlist of <dcp> (a route.dcp)
@@ -534,7 +657,8 @@ power() {
 }
 # check <dir>: prov_ok of every record <dir>/*.src and <dir>/*.ok (artifact: the record's name without the extension; power.src:
 # power.log), every out file of a record (basename in <dir> or <dir>/rpt: e.g. all rpt/power_*) re-hashed, and each of its in
-# entries whose basename is a file of <dir> (e.g. the route.dcp next to a power.src) has that file's md5
+# entries whose basename is a file of <dir> (e.g. the route.dcp next to a power.src) has that file's md5; with sealed vectors
+# (vec_on) also vec_rec of every SAIF record <dir>/*.saif.ok (its QB_FPGA_VECTORS lines)
 check() {
     local r a n=0 k b m f
     for r in "$1"/*.src "$1"/*.ok; do
@@ -542,6 +666,7 @@ check() {
         a=${r%.*}; [ "$a" = "$1/power" ] && a=$1/power.log
         prov_ok "$r" "$a" || return 1
         [ "$r" != "$1/$BL.ok" ] || head -1 "$r" | grep -Eq "$BLOCK_PASS" || { echo "QB_FPGA_FAIL: $r: no $D_BTAG GLS PASS line"; return 1; }
+        case $D_VEC_SEAL/$r in 1/*.saif.ok) vec_rec "$r" || return 1 ;; esac
         while read -r k b m; do
             f=$1/$b; [ -f "$f" ] || f=$1/rpt/$b
             case $k in
@@ -565,6 +690,8 @@ vr() { local w; w=$("$@") || r+=" [$(tr '\n' ' ' <<< "$w")]"; }
 #    content are refused) passes prov_ok, names the impl dir's route.dcp and the sim dir's netlist (md5), and has a GLS PASS line with
 #    >= 3 images done (the bench refuses equal images and a SAIF run needs >= 3): the GLS / SAIF of the routed netlist, never of the synth
 #  - power.src names the route.dcp of the impl dir (md5) and the SAIF; power.log is SAIF mode, confidence High, >= 90 % matched
+#  - sealed vectors (vec_on): the SAIF record names its vector dirs and each still verifies with the run's seal (vec_rec; a record
+#    without them fails); their QB_FPGA_VECTORS lines are printed before the verdict line
 # so a power report of an older route (or synth, SAIF) fails by construction; every record must be of the selected design (its
 # key), which needs a bench; the PASS line of a described design names its description
 verdict() {
@@ -598,6 +725,7 @@ verdict() {
         vr prov_ok "$f" "${f%.ok}" "$i/route.dcp" "$m/$NL"
         l=$(head -1 "$f")
         grep -Eq "$GLS_PASS" <<< "$l" && [ "$(awk '{ print $4 }' <<< "$l")" -ge 3 ] || r+=" [$f: no GLS PASS line with >= 3 distinct images]"
+        if [ "$D_VEC_SEAL" = 1 ]; then l=$(vec_rec "$f") && echo "$l" || r+=" [$(tr '\n' ' ' <<< "$l")]"; fi
     fi
     vr power_gate "$p/power.log"
     [ -z "$r" ] && { echo "QB_FPGA_VERDICT PASS part $(rec "$s/synth.dcp.src" part) period $(rec "$s/synth.dcp.src" period) io $io${D_FILE:+ design $D_FILE}"; return 0; }
@@ -605,6 +733,7 @@ verdict() {
 }
 step=${1:-}; dir=${2:-}
 [ "$step" != verdict ] || { verdict "${@:2}"; exit; }
+[ "$step" != vecs ] || { vecs "${@:2}" || { echo "QB_FPGA_FAIL vecs"; exit 1; }; exit 0; }
 [ -n "$dir" ] && dir=$(realpath -m "$dir") || { sed -n '2,17p' "$0"; exit 1; }
 case $dir/ in "$QROOT/fpga/"*|"$QROOT/hw/"*) echo "QB_FPGA_FAIL: <dir> $dir inside the provenance files of $QROOT"; exit 1 ;; esac
 for f in ${D_ROOTS[@]+"${D_ROOTS[@]}"}; do
@@ -624,5 +753,6 @@ rtlsim) shift 2; rtlsim "$dir" "$@" ;;
 sim)   shift 2; sim "$dir" "$@" ;;
 blocksim) shift 2; blocksim "$dir" "$@" ;;
 check) check "$dir" ;;
+vectors) shift 2; vectors "$dir" "$@" ;;
 *)     sed -n '2,17p' "$0"; exit 1 ;;
 esac || { echo "QB_FPGA_FAIL $step $dir"; exit 1; }

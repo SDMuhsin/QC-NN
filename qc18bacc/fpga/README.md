@@ -9,7 +9,7 @@ copies or forks it; FPGA-specific files (memory mapping, constraints, build scri
 
 | file | contents |
 |---|---|
-| `run.sh` | single entry: `run.sh synth <dir> <part> [period]`, `run.sh impl <dir> <period>`, `run.sh power <dir> <dcp> <period> [saif]`, `run.sh srcs <dir>` (refused next to a `synth.dcp.src`), `run.sh check <dir>` (verify every record `<dir>/*.src` / `*.ok` and re-hash every out file, e.g. all `rpt/power_*`), `run.sh verdict <synth dir> <impl dir> <sim dir> <power dir>` (below) (Vivado batch, logs / reports in `<dir>`); `run.sh rtlsim` / `run.sh sim` (equivalence, below); `saif_prep`: a bench SAIF as read_saif reads it (DUT instance check, time base scaled from the bench clock to `<period>`, fails on `(null)`-named entries and on unbalanced / truncated parentheses; never in place); `impl` gate: `QB_FPGA_IMPL_PASS` or `QB_FPGA_IMPL_FAIL <reasons>` (route WNS / WHS >= 0; 0 unrouted, routing / DRC errors, latches, black boxes, route WPWS >= 0, check_timing no_clock / constant_clock / pulse_width_clock / unconstrained endpoints / loops / latch_loops / multiple_clock / generated_clocks / unexpandable_clocks (when the report lists it; Vivado 2024.2 does not) / no_input_delay / no_output_delay / partial_output_delay all 0; partial_input_delay is listed only: the port budget of `clk.xdc` is max-only by design), exit non-zero on FAIL; provenance (below); each step first deletes its own outputs and those of the steps that read them (`synth`: all; `impl`: route + power), before any check |
+| `run.sh` | single entry: `run.sh synth <dir> <part> [period]`, `run.sh impl <dir> <period>`, `run.sh power <dir> <dcp> <period> [saif]`, `run.sh srcs <dir>` (refused next to a `synth.dcp.src`), `run.sh check <dir>` (verify every record `<dir>/*.src` / `*.ok` and re-hash every out file, e.g. all `rpt/power_*`), `run.sh verdict <synth dir> <impl dir> <sim dir> <power dir>` (below), `run.sh vectors` / `run.sh vecs` (sealed vectors of a described design, below) (Vivado batch, logs / reports in `<dir>`); `run.sh rtlsim` / `run.sh sim` (equivalence, below); `saif_prep`: a bench SAIF as read_saif reads it (DUT instance check, time base scaled from the bench clock to `<period>`, fails on `(null)`-named entries and on unbalanced / truncated parentheses; never in place); `impl` gate: `QB_FPGA_IMPL_PASS` or `QB_FPGA_IMPL_FAIL <reasons>` (route WNS / WHS >= 0; 0 unrouted, routing / DRC errors, latches, black boxes, route WPWS >= 0, check_timing no_clock / constant_clock / pulse_width_clock / unconstrained endpoints / loops / latch_loops / multiple_clock / generated_clocks / unexpandable_clocks (when the report lists it; Vivado 2024.2 does not) / no_input_delay / no_output_delay / partial_output_delay all 0; partial_input_delay is listed only: the port budget of `clk.xdc` is max-only by design), exit non-zero on FAIL; provenance (below); each step first deletes its own outputs and those of the steps that read them (`synth`: all; `impl`: route + power), before any check |
 | `flow.tcl` | non-project Vivado flow, out of context (no package pins): synth_design (keeps equivalent registers: the RTL's per-PE / per-group copies); opt (fanout replication above 512 loads) / place / phys_opt (AggressiveFanoutOpt) / route / post-route phys_opt; reports + `QB_FPGA_*` check lines; `netlist` step: functional simulation netlist of the routed design (`route.dcp`); `power` step: report_power vectorless and SAIF-annotated (`QB_FPGA_POWER` total / dynamic / static W, confidence, nets matched (`run.sh power` with a SAIF fails unless confidence High and >= 90 % of the design nets matched; vectorless is not gated); `QB_FPGA_POWER_CONF` items below High with their reason) |
 | `qb_chip.f` | file list of top `qb_chip`: the ASIC chip build's RTL and defines (`../asic/tech/qb_chip_tech_r5e.f` + the chip defines of `../asic/flow/synth/run.sh chip`), memories from `mem/` |
 | `clk.xdc` | timing constraints, read unmanaged: the clock and the port paths (out of context: `set_max_delay -datapath_only` `QB_FPGA_IO` x period from every input / to every output port; no hold check at ports) |
@@ -51,7 +51,10 @@ run.sh sim    <dir> <prog> <img>...   # <dir>/route.dcp -> qb_chip_funcsim.v (wr
   netlist's `qb_chip`) over the inference window of image 1, [go of image 1, go of image 2), by the bench's
   `QBT_VSAIF` hook; the `QB_CHIP_VSAIF` line of `sim.log` gives the cycle window.  Only a PASS run leaves it, with its
   record `<file>.ok` (`in` the `route.dcp` and the netlist; `power` and `verdict` need the SAIF of the `route.dcp` they report); `run.sh power` reads it through `saif_prep`, which fails on a `(null)` name: Vivado names an unnamed scope with declarations `(null)` in the netlist,
-  so the shared RTL labels every such block (generate and procedural `begin : <label>`).
+  so the shared RTL labels every such block (generate and procedural `begin : <label>`).  `<file>` must be a `<name>.saif`
+  (its realpath), not `power.saif` (the output of `power`) and not a directory.  Every refusal of `sim` that needs no
+  simulation (arguments, this name, vcs and 3 images for a SAIF, options, sealed vectors) comes before anything is deleted:
+  a refused call leaves `<dir>` (and an earlier SAIF with its record) as it was.
 
 ## Provenance
 
@@ -90,6 +93,7 @@ in `run.sh`) has one `<key> <value>` per line (`#` comment lines; paths relative
 | `block_tb`, `block_top`, `block_run`, `block_tag` | block bench (`blocksim`, below): its file list (sources and `-f` only, compiled with the netlist), module, run script, PASS-line tag: all four or none; independent of the chip bench |
 | `root` | directory hashed whole into the provenance key (repeatable) |
 | `dep` | one more file hashed into the provenance key (repeatable), e.g. a module a stimulus generator imports from outside the roots |
+| `vec_export`, `vec_src`, `vec_ckpt` | sealed vectors (below): the python module of the vector export, the path patterns (relative to the tree root, bash globs; repeatable) of the python sources that define the vectors, the sha256 of the one checkpoint of the design: all or none, only with a bench |
 
 An unknown or repeated key, a missing path or a malformed value is refused.  The provenance key adds the description's
 realpath, and its files include the description, benches, scripts, every root, every dep and every file the file lists reach, so a
@@ -97,6 +101,24 @@ record of one design is refused under another and editing any of them invalidate
 description's script with the sources and defines of `srcs.tcl` (the `run_tb_chip.sh` list check applies to `qb_chip`
 only); `sim` compiles its bench with the same VCS / xsim command; PASS lines carry its tag.  The bench / script contract and
 the 1-bit checks without an equivalent: `../../fp16acc/fpga/README.md`.  The verdict line ends with ` design <description>`.
+
+Sealed vectors (a description with the `vec_*` keys; the 1-bit design and descriptions without them are unchanged):
+* `run.sh vectors <out> <ckpt> [<option>...]` runs `python3 -E -s -m <vec_export> <ckpt> <out> <option>...` in the tree root (no PYTHON* variables, no user site)
+  into `<out>`, refused unless `<out>` is new or empty (a dir made any other way is never sealed); the checkpoint and the
+  sources must not change while it runs.  Then each dir of `<out>` (`prog/` required, `img*/`; files only) gets
+  `vectors.seal`, plain text: `export <module>`, `src <digest>`, `ckpt <sha256 of the checkpoint>`, `args <the export
+  arguments>`, one `file <sha256> <name>` per file.  `<digest>` = sha256 of the `sha256sum` lines of the sorted files the
+  `vec_src` patterns match; any shell recomputes it in a tree root: `printf '%s\n' <patterns> | LC_ALL=C sort -u | xargs
+  -d '\n' sha256sum | sha256sum`.  It ends with one `QB_FPGA_VECTORS` line per dir (fails unless the checkpoint is `vec_ckpt`).
+* A dir verifies (`vec_ok`) when its seal lists exactly its other files with their sha256, `export` is `vec_export`,
+  `src` is the digest of the invoking tree and `ckpt` is `vec_ckpt`.  `run.sh vecs <prog> <img>...` only verifies:
+  `QB_FPGA_VECTORS <role> <seal sha256> <digest> <ckpt sha256> <dir>` per dir (role `prog`, `img0`, ... by position),
+  exit status 0 only if all do (a job's pre-flight, before `synth`).
+* `sim` refuses, before any build, dirs that do not verify and, with `QB_FPGA_SAIF`, a non-empty `QB_FPGA_SIMV` or
+  `QB_FPGA_VCS`; it verifies again after the run (same lines required, else no SAIF), and the SAIF record has after its PASS line one line
+  `vec <role> <seal sha256> <dir>` per dir.  `check` (SAIF records in `<dir>`) and `verdict` require those lines (prog + one
+  per image of the PASS line) with every dir still verifying with that seal; `verdict` prints their `QB_FPGA_VECTORS` lines
+  before its verdict line.
 
 Block bench of a sub-block on its routed netlist (a datapath mis-synthesis is found at block level, not in chip-level
 simulation): `run.sh blocksim <dir> [<arg>...]` (needs the block keys; refused under `qb_chip` and for a description without them).
