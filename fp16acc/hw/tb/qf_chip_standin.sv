@@ -9,12 +9,15 @@
 //     image writes (sel 5) per image.  On h_go it looks the received image up among the candidate img.txt files; with a
 //     complete program and a known image it replays that image's writes.txt on cw_* and logits.txt on lo_*, otherwise it
 //     misbehaves (no core write, every logit 0).  Writes and go while busy are ignored.
-//   * spacing after the go edge (offset t): st_idle 0 at t = 3; core writes from t = 20 in bursts of 32 per 36 cycles;
-//     logits from t = 86 470, 2 or 3 cycles apart; st_idle 1 five cycles after the last logit.
+//   * spacing after the go edge (offset t): st_idle 0 at t = 3; core writes from t = 20 in bursts of 32 per 36 cycles
+//     (the last at t = 86 419); a head phase of HEAD = 3 000 cycles without output (longer than the bench's default
+//     HBACK, so that its head-phase reset lands in it); logits from t = 89 420, 2 or 3 cycles apart; st_idle 1 five
+//     cycles after the last logit.
 // The files are read here with plain $fscanf, independently of the bench's parser, so that a parsing error of the bench
 // cannot be mirrored by its stand-in.
 // Plusargs: +qs_prog=<prog dir> +qs_n=<K> +qs_img0=<dir> .. +qs_img<K-1>= (candidate images), +qs_fault=<name>,
-// +qs_fimg=<g> (the fault acts on the image of go number g counted from 0 since time 0; default 1).  Faults:
+// +qs_fimg=<g> (the fault acts on the image of go number g counted from 0 since time 0; default 3: the complete run of
+// image 1 in the bench's default sequence, after X1, image 0 and X2).  Faults:
 //   logit_val (class 37 off by one), logit_miss (no 100th logit), logit_extra (a 101st: class 0 again),
 //   logit_swap (classes 10 and 11 in swapped order), lo_stray (a logit 3 cycles after the image's idle rise),
 //   err_pulse (err 1 for one cycle at t = 1000), idle_never (never idle again), idle_nofall (st_idle stays 1),
@@ -22,9 +25,15 @@
 //   t = timeout + 1), edge (no fault: fall at 8, last logit at t = timeout, rise after 64: every limit exactly met),
 //   wr_data / wr_addr (core write 40 001: data bit 0 / word bit 0 flipped), wr_miss (it is dropped), wr_extra (it is
 //   repeated), wr_stray (a core write 3 cycles after the image's idle rise), noprog (program writes ignored),
-//   rst_idle (st_idle stays 1 during reset; acts on every reset), busy_accept (acts on the host write and go presented
-//   in the last cycle its st_idle output is still 0, after every image and every reset: a port that lets a host input
-//   through one cycle early; only the bench's +hammer presents anything there).
+//   rst_idle (st_idle stays 1 during reset; acts on every reset), busy_accept_go / busy_accept_we (act on the host
+//   h_go / the host write presented in the last cycle its st_idle output is still 0, after every image and every reset:
+//   a port that lets that one input through one cycle early; only the bench's hammer presents anything there).
+//   Reset recovery (act on every reset):
+//   rst_conv / rst_head (a reset that arrives while the core writes run / in the head phase, all writes replayed and
+//   no logit yet, is not seen by the image engine: the replay goes on through and after the reset), rst_hold (a reset
+//   that arrives while idle leaves st_idle at 1), rst_slow (a reset during an image mutes the outputs, but st_idle
+//   returns only when the aborted image would have ended), img_stale (after a reset during an image, the next image
+//   is answered with the writes and logits of the aborted one).
 module qf_chip (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] h_addr, input [127:0] h_data, input h_go,
                 output st_idle, lo_vld, output [6:0] lo_idx, output [63:0] lo_val, output err);
     qf_chip_standin u_top (.clk, .rst_n, .h_we, .h_sel, .h_addr, .h_data, .h_go, .st_idle, .lo_vld, .lo_idx, .lo_val, .err);
@@ -33,7 +42,8 @@ endmodule
 module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] h_addr, input [127:0] h_data, input h_go,
                         output logic st_idle, lo_vld, output logic [6:0] lo_idx, output logic [63:0] lo_val, output logic err);
     localparam int MAXC = 8, NPROG = 30688, NIMGW = 1024, NLOG = 100, NWR = 76800, WIDX = 40000;
-    localparam int UP = 5, FALL = 3, W0 = 20, BURST = 32, BPER = 36, L0 = W0 + NWR / BURST * BPER + 50, RISE = 5;
+    localparam int UP = 5, FALL = 3, W0 = 20, BURST = 32, BPER = 36, HEAD = 3000,
+                   L0 = W0 + NWR / BURST * BPER + HEAD, RISE = 5;
     localparam int S_RST = 0, S_IDLE = 1, S_BUSY = 2;
 
     logic         cw_vld;
@@ -61,7 +71,7 @@ module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] 
         logic [7:0] w;
         logic [4:0] c;
         if (!$value$plusargs("qs_fault=%s", fault)) fault = "none";
-        if (!$value$plusargs("qs_fimg=%d", fimg)) fimg = 1;
+        if (!$value$plusargs("qs_fimg=%d", fimg)) fimg = 3;
         if (!$value$plusargs("qs_prog=%s", pdir)) $fatal(1, "qf_chip stand-in: need +qs_prog=");
         if (!$value$plusargs("qs_n=%d", ncand) || ncand < 1 || ncand > MAXC) $fatal(1, "qf_chip stand-in: need +qs_n=1..%0d", MAXC);
         fd = $fopen({pdir, "/prog.txt"}, "r");
@@ -95,8 +105,14 @@ module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] 
         else {rs2, rs1} <= {rs1, 1'b1};
 
     int st = S_RST, up, t, it, gon = 0, k, wi, li, lnext, rise_t, fall_t, np = 0;
-    bit fi, extra_w, extra_l, stray, prog_bad = 0;
+    int stale;                                   // 1 + candidate index of the image aborted by the last reset, 0 = none
+    bit fi, extra_w, extra_l, stray, prog_bad = 0, cont, mute, hold;   // cont: the engine goes on through this reset
     logic [143:0] cap [$];
+
+    // rst_conv / rst_head / rst_slow: the image engine does not see a reset that arrives now (while busy)
+    function automatic bit rst_missed();
+        return (is("rst_conv") && wi < NWR) || (is("rst_head") && wi == NWR && li == 0) || is("rst_slow");
+    endfunction
 
     // the planned time of logit li + 1 after logit li at time t0
     function automatic int next_logit(input int i, input int t0);
@@ -106,6 +122,7 @@ module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] 
     endfunction
 
     task automatic emit_logit(input int idx);
+        if (mute) return;
         lo_vld <= 1;
         lo_idx <= 7'(idx);
         lo_val <= k < 0 ? 64'd0 : 64'(clg[k][idx]) ^ ((fi && is("logit_val") && idx == 37) ? 64'd1 : 64'd0);
@@ -116,6 +133,7 @@ module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] 
         v = cwr[k][i];
         if (fi && i == WIDX && is("wr_data")) v[0] = ~v[0];
         if (fi && i == WIDX && is("wr_addr")) v[133] = ~v[133];
+        if (mute) return;
         cw_vld <= 1;
         {cw_map, cw_word, cw_col, cw_data} <= v;
     endtask
@@ -131,6 +149,9 @@ module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] 
         if (k < 0)
             $display("QS_STANDIN go %0d: program %0d/%0d writes%s, %0d image writes, image %s: misbehaving", gon - 1, np,
                      NPROG, prog_bad ? string'(" (spoilt)") : string'(""), cap.size(), ok ? string'("unknown") : string'("not looked up"));
+        if (k >= 0 && stale > 0 && is("img_stale")) k = stale - 1;   // the aborted image answers
+        stale = 0;
+        mute = 0;
         cap.delete();
         st = S_BUSY;
         t = 0;
@@ -143,10 +164,10 @@ module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] 
         fall_t = !fi ? FALL : is("idle_nofall") ? -1 : is("fall9") ? 9 : is("edge") ? 8 : FALL;
     endtask
 
-    // the host inputs of this edge, taken while idle (and, under busy_accept, in the edge at which st_idle rises: the
-    // inputs presented in the last cycle the port still showed 0)
-    task automatic host_in();
-        if (h_we) begin
+    // the host inputs we / go of this edge, taken while idle (and, under busy_accept_*, in the edge at which st_idle
+    // rises: the input presented in the last cycle the port still showed 0)
+    task automatic host_in(input bit we, go);
+        if (we) begin
             if (h_sel <= 3'd4) begin
                 if (!is("noprog")) begin
                     if (np < NPROG && prog[np] == {h_sel, h_addr, h_data}) np++;
@@ -155,18 +176,32 @@ module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] 
             end else if (h_sel == 3'd5 && cap.size() < NIMGW) cap.push_back({h_addr, h_data});
             else prog_bad = 1;
         end
-        if (h_go) start();
+        if (go) start();
+    endtask
+
+    task automatic early_in();
+        if (is("busy_accept_go")) host_in(1'b0, h_go);
+        if (is("busy_accept_we")) host_in(h_we, 1'b0);
     endtask
 
     always @(posedge clk) begin : model
         lo_vld <= 0;
         cw_vld <= 0;
         err <= 0;
-        if (!rs2) begin
+        if (!rs2 && !cont && st == S_BUSY && rst_missed()) begin   // the engine goes on through this reset
+            cont = 1;
+            mute = is("rst_slow");
+        end
+        if (rs2) cont = 0;
+        if (!rs2 && !cont) begin
+            if (st != S_RST) begin                     // the first cycle of this reset
+                hold = st == S_IDLE;
+                stale = st == S_BUSY ? k + 1 : 0;
+            end
             st = S_RST;
             up = 0;
             cap.delete();
-            st_idle <= is("rst_idle");
+            st_idle <= is("rst_idle") || (is("rst_hold") && hold);
         end else
             case (st)
                 S_RST: begin
@@ -176,7 +211,7 @@ module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] 
                         st_idle <= 1;
                         it = 0;
                         stray = 0;
-                        if (is("busy_accept")) host_in();
+                        early_in();
                     end
                 end
                 S_IDLE: begin
@@ -185,7 +220,7 @@ module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] 
                         if (is("lo_stray")) begin lo_vld <= 1; lo_idx <= 0; lo_val <= 64'(clg[0][0]); end
                         if (is("wr_stray")) emit_write_any();
                     end
-                    host_in();
+                    host_in(h_we, h_go);
                 end
                 default: begin                   // S_BUSY
                     t++;
@@ -213,7 +248,7 @@ module qf_chip_standin (input clk, rst_n, h_we, input [2:0] h_sel, input [15:0] 
                         st = S_IDLE;
                         it = 0;
                         stray = fi;
-                        if (is("busy_accept")) host_in();
+                        early_in();
                     end
                 end
             endcase
