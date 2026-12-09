@@ -53,6 +53,9 @@
 // its own legal h_go only.
 // From the h_go of the complete run of image 1 to that of image 2 the host is silent apart from the legal stream, so
 // that the SAIF window (the same two h_go) holds the nominal host activity and one image is checked with a silent host.
+// SAIF window (QBT_VSAIF): from 1 time unit after the falling clock edge before the h_go edge of image 1 (cycle c0) to 1
+// unit after the falling edge before the h_go edge of image 2 (cycle c1): N = c1 - c0 whole clock periods, no clk edge
+// at either end; inside: the rising edges of cycles c0 .. c1 - 1 and the falling edge after each, 2 N clk toggles.
 // Line "QF_CHIP hammer ..." gives the junk cycles in total and per pattern (write only, go only, both), then per
 // hammered busy period the first junk edge minus the observed fall and the last junk edge minus the observed rise (0:
 // the last cycle the port showed 0 was hit; "cut": ended by a reset).
@@ -603,17 +606,27 @@ module tb_qf_chip;
         stg = S_LOAD;
         for (int k = 0; k < NIMGW; k++) host_write(img[i][k]);
 `ifdef QBT_VSAIF
+        // window start / stop 1 time unit after this falling-edge instant (no clk edge there: see the README SAIF hook)
         if (kind == A_FULL && i == 1) begin
-            $set_toggle_region(tb_qf_chip.dut);
-            $toggle_start;
             vs_c0 = cyc + 1;
+            fork
+                begin
+                    #1;
+                    $set_toggle_region(tb_qf_chip.dut);
+                    $toggle_start;
+                end
+            join_none
         end
-        if (kind == A_FULL && i == 2) begin
-            $toggle_stop;
-            $toggle_report(vsaif, 1.0e-12, "tb_qf_chip.dut");
-            $display("QF_CHIP_VSAIF %0s cycles %0d..%0d (%0d)", vsaif, vs_c0, cyc + 1, cyc + 1 - vs_c0);
-            $fflush;
-        end
+        if (kind == A_FULL && i == 2)
+            fork
+                begin
+                    #1;
+                    $toggle_stop;
+                    $toggle_report(vsaif, 1.0e-12, "tb_qf_chip.dut");
+                    $display("QF_CHIP_VSAIF %0s cycles %0d..%0d (%0d)", vsaif, vs_c0, cyc + 1, cyc + 1 - vs_c0);
+                    $fflush;
+                end
+            join_none
 `endif
         pt = kind == A_CONV ? abort_c : f0 - hback_c;
         if (kind == A_HEAD) begin

@@ -197,7 +197,10 @@ Bench `tb_qf_chip` (`../hw/tb/tb_qf_chip.sv`; DUT `qf_chip dut (...)`, ports by 
   <c0>..<c1> (<c1 - c0>)`.  The SAIF's instance nesting must be exactly `tb_qf_chip` / `dut`, the DUT net `clk` must
   toggle with the bench clock, whose period is a whole number of time units.
   "Start of image k" = the h_go edge of image k: the window [go 1, go 2) is one whole image period (computation of
-  image 1, idle wait, load of image 2).
+  image 1, idle wait, load of image 2).  Start and stop are each 1 time unit after the falling clock edge before the
+  h_go edge (a forked `#1`; the stimulus is untouched), never at a clk edge: DURATION = (c1 - c0) clock periods,
+  holding the rising edges of cycles c0 .. c1 - 1 and the falling edge after each, so TC(`clk`) = 2 (c1 - c0) and
+  2 DURATION / TC is the period (run.sh `saif_prep`).
 * Exit status 0 only after a PASS line (`$finish`); any failure ends with a FAIL line or `$fatal`, a `+plain` run with
   its PLAIN line and `$fatal` (status non-zero).
 * run.sh echoes the log lines that contain `QF_CHIP` (tag without `_TB`), `MISMATCH`, `Error`, `ERROR`, `Fatal`.
