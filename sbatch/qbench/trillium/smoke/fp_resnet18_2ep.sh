@@ -3,14 +3,14 @@
 #SBATCH --partition=debug
 #SBATCH --gpus-per-node=1
 #SBATCH --time=00:15:00
-#SBATCH --job-name=qb_smoke_fp_r18_1ep
+#SBATCH --job-name=qb_smoke_fp_r18_2ep
 #SBATCH --output=/scratch/sdmuhsin/logs/%x_%j.out
 
-SNAP=/project/def-seokbum/sdmuhsin/qc-nn/d8aa60c
+SNAP=/project/def-seokbum/sdmuhsin/qc-nn/38ea585
 VENV=/scratch/sdmuhsin/qbench_venv
 OUT_ROOT=/scratch/sdmuhsin/qbench_runs/smoke
 DATA_ROOT=/scratch/sdmuhsin/data
-EPOCHS=1
+EPOCHS=2   # same epoch count as the qc and fsg smoke runs (spec trillium_smoke.yaml)
 NUM_WORKERS=8   # 24 cores per GPU quarter node; MNIST is tiny
 
 module load python/3.12.4
@@ -23,6 +23,7 @@ export MPLCONFIGDIR=/scratch/sdmuhsin/cache/mpl
 export XDG_CACHE_HOME=/scratch/sdmuhsin/cache
 export TRITON_CACHE_DIR=/scratch/sdmuhsin/cache/triton
 
+cat $SNAP/VERSION
 hostname
 nvidia-smi -L
 python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
