@@ -1,0 +1,31 @@
+# CIFAR-10 hyperparameter search of FSG: 3 models x 5 trials (trial 0 = the recipe), one trial per job.
+# length 1 and meta_amp are the structural settings of the grid (memory), not searched.
+# Generate: python -m qbench search gen qbench/configs/search/cifar10_fsg.yaml sbatch/qbench/trillium/hpsearch/fsg
+# Collect (cluster login node): python -m qbench search collect qbench/configs/search/cifar10_fsg.yaml OUT.csv
+name: cifar10_fsg
+seed: 20261212
+n_trials: 5
+epochs: 10
+dataset: cifar10
+models: [resnet18, fasternet_t0_bn, bnext_tiny]
+out_root: /scratch/sdmuhsin/qbench_runs/hpsearch/wave2
+snapshot: /project/def-seokbum/sdmuhsin/qc-nn/c0af53f
+fixed: [train.seed=0, data.root=/scratch/sdmuhsin/data, data.num_workers=4, distill.enabled=true]
+model_fixed:
+  resnet18:
+    - model.init=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/resnet18/fp/t11/checkpoints/best.pt
+    - distill.teacher=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/resnet18/fp/t11/checkpoints/best.pt
+  fasternet_t0_bn:
+    - model.init=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/fasternet_t0_bn/fp/t16/checkpoints/best.pt
+    - distill.teacher=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/fasternet_t0_bn/fp/t16/checkpoints/best.pt
+  bnext_tiny:
+    - model.init=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/bnext_tiny/fp/t10/checkpoints/best.pt
+    - distill.teacher=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/bnext_tiny/fp/t10/checkpoints/best.pt
+methods:
+  fsg:
+    trials_per_job: 1
+    time: "03:00:00"
+    fixed: [method.params.length=1, method.params.meta_amp=true]
+    space:
+      optim.lr: {dist: loguniform, low: 3.0e-4, high: 3.0e-3}
+      method.params.fast_lr: {dist: loguniform, low: 3.0e-3, high: 3.0e-2}
