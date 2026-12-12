@@ -30,6 +30,7 @@ class EmaPTTQLocalParams(EmaPTTQParams):
     """EMA-pTTQ parameters plus the EMA granularity (``method.params.ema_granularity``)."""
 
     ema_granularity: str = "channel"
+    ema_grad: bool = False  # a / b / alpha gradients at the EMA thresholds the forward uses (not the raw statistics)
 
     def __post_init__(self) -> None:
         if self.ema_granularity not in GRANULARITIES:
@@ -55,7 +56,7 @@ class EmaPTTQLocal(PTTQ):
         return replace_layers(model, self.target_layers(model),
                               lambda name, inner: LocalEmaLayer(inner, self.make_rules(), next(ids), self.has_thresholds,
                                                                 self.params.fix_scale_sign, self.adds_w_n,
-                                                                self.params.ema_granularity))
+                                                                self.params.ema_granularity, self.params.ema_grad))
 
 
 @dataclass
@@ -72,3 +73,19 @@ class EmaPTTQLocalLayer(EmaPTTQLocal):
 
     name = "ema_pttq_local_layer"
     Params = EmaPTTQLocalLayerParams
+
+
+@dataclass
+class EmaPTTQLocalLayerEmaGradParams(EmaPTTQLocalLayerParams):
+    """As :class:`EmaPTTQLocalLayerParams` with ``ema_grad`` on by default."""
+
+    ema_grad: bool = True
+
+
+@register
+class EmaPTTQLocalLayerEmaGrad(EmaPTTQLocalLayer):
+    """``ema_pttq_local_layer`` with ``ema_grad=True``: threshold learning evaluated at the EMA thresholds of the
+    forward pass; a distinct method name, hence a distinct run directory."""
+
+    name = "ema_pttq_local_layer_emagrad"
+    Params = EmaPTTQLocalLayerEmaGradParams

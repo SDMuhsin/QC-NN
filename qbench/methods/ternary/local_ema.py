@@ -45,15 +45,27 @@ class LocalEmaRules(EmaPTTQRules):
     """
 
     ema_granularity = "layer"
+    ema_grad = False  # True: evaluate the a / b / alpha gradients at the layer's EMA thresholds (see LocalEmaLayer)
+    ema_source: Any = None  # the owning LocalEmaLayer (set by it): holds the ema_min / ema_max buffers
 
     def get_grads(self, kernel_grad: torch.Tensor, kernel: torch.Tensor, w_p: torch.Tensor, w_n: torch.Tensor):
+        if self.ema_grad:
+            # thresholds the forward used: read before the vendored call, whose pruning call updates the EMA once more
+            ema_min, ema_max = self.ema_source.ema_min.clone(), self.ema_source.ema_max.clone()
         grad_fp, grad_wp, grad_wn, grad_a, grad_b, grad_alpha = super().get_grads(kernel_grad, kernel, w_p, w_n)
-        if self.ema_granularity == "layer":
-            return grad_fp, grad_wp, grad_wn, grad_a, grad_b, grad_alpha
+        if self.ema_grad:
+            _, std = kernel_statistics(kernel, self.ema_granularity)
+            grad_a, grad_b, grad_alpha = self._threshold_grads(kernel_grad, kernel, std, ema_min, ema_max)
+        elif self.ema_granularity == "channel":
+            mean, std = kernel_statistics(kernel, "channel")
+            grad_a, grad_b, grad_alpha = self._threshold_grads(kernel_grad, kernel, std, (mean + self.a * std).abs(),
+                                                               (mean + self.b * std).abs())
+        return grad_fp, grad_wp, grad_wn, grad_a, grad_b, grad_alpha
+
+    def _threshold_grads(self, kernel_grad: torch.Tensor, kernel: torch.Tensor, std: torch.Tensor,
+                         delta_min: torch.Tensor, delta_max: torch.Tensor):
+        """The vendored a / b / alpha formulas (summed to scalars) at the given thresholds; ``d delta / d t = std``."""
         sigmoid, alpha = torch.nn.functional.sigmoid, self.alpha
-        mean, std = kernel_statistics(kernel, "channel")
-        delta_min = (mean + self.a * std).abs()
-        delta_max = (mean + self.b * std).abs()
         zero = torch.tensor([0]).float().to(self.device)
         s_min = sigmoid(alpha * (-kernel - delta_min))
         s_max = sigmoid(alpha * (kernel - delta_max))
@@ -63,14 +75,19 @@ class LocalEmaRules(EmaPTTQRules):
                                  - std * delta_max * alpha * s_max * (1 - s_max))).sum()
         grad_alpha = (kernel_grad * (delta_max * (kernel - delta_max) * s_max * (1 - s_max)
                                      + delta_min * (kernel + delta_min) * s_min * (1 - s_min))).sum()
-        return grad_fp, grad_wp, grad_wn, grad_a, grad_b, grad_alpha
+        return grad_a, grad_b, grad_alpha
 
 
 class LocalEmaLayer(TernaryLayer):
-    """A :class:`TernaryLayer` that owns its EMA thresholds (buffers ``ema_min``, ``ema_max``, ``ema_ready``)."""
+    """A :class:`TernaryLayer` that owns its EMA thresholds (buffers ``ema_min``, ``ema_max``, ``ema_ready``).
+
+    ``ema_grad=True``: the surrogate gradients of ``a``, ``b``, ``alpha`` use the EMA thresholds the forward pass used
+    (the buffers as they stand when ``get_grads`` starts) instead of the raw ``|mean + t * std|`` of the current kernel;
+    ``d delta / d t`` stays ``std`` (straight-through through the EMA).
+    """
 
     def __init__(self, inner: nn.Conv2d | nn.Linear, rules: LocalEmaRules, layer_id: int, has_thresholds: bool,
-                 fix_scale_sign: bool, adds_w_n: bool, granularity: str) -> None:
+                 fix_scale_sign: bool, adds_w_n: bool, granularity: str, ema_grad: bool = False) -> None:
         super().__init__(inner, rules, layer_id, has_thresholds, fix_scale_sign, adds_w_n)
         if granularity not in GRANULARITIES:
             raise ValueError(f"ema_granularity must be one of {GRANULARITIES}, got {granularity!r}")
@@ -81,6 +98,8 @@ class LocalEmaLayer(TernaryLayer):
         self.register_buffer("ema_max", torch.zeros(shape, device=device))
         self.register_buffer("ema_ready", torch.zeros((), dtype=torch.bool, device=device))
         rules.ema_granularity = granularity
+        rules.ema_grad = ema_grad
+        rules.ema_source = self
         rules.pruning_function = self.prune
 
     def prune(self, x: torch.Tensor, alpha: float, t_min: Any, t_max: Any, k: float = 1, beta: float = 0.9,
