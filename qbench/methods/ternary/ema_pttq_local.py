@@ -56,3 +56,19 @@ class EmaPTTQLocal(PTTQ):
                               lambda name, inner: LocalEmaLayer(inner, self.make_rules(), next(ids), self.has_thresholds,
                                                                 self.params.fix_scale_sign, self.adds_w_n,
                                                                 self.params.ema_granularity))
+
+
+@dataclass
+class EmaPTTQLocalLayerParams(EmaPTTQLocalParams):
+    """As :class:`EmaPTTQLocalParams` with scalar (per-layer) thresholds by default."""
+
+    ema_granularity: str = "layer"
+
+
+@register
+class EmaPTTQLocalLayer(EmaPTTQLocal):
+    """``ema_pttq_local`` with ``ema_granularity=layer`` as the default: a distinct method name, hence a distinct run
+    directory in a grid that compares the two granularities (``method.params.ema_granularity`` still overrides)."""
+
+    name = "ema_pttq_local_layer"
+    Params = EmaPTTQLocalLayerParams

@@ -164,6 +164,17 @@ def test_ema_state_round_trips_through_state_dict(granularity: str) -> None:
     assert fresh.ema_min.shape == layer.ema_min.shape
 
 
+def test_layer_alias_defaults_to_layer_granularity_and_same_recipe() -> None:
+    alias, default = _method("ema_pttq_local_layer"), _method("ema_pttq_local")
+    assert alias.params.ema_granularity == "layer" and default.params.ema_granularity == "channel"
+    assert _method("ema_pttq_local_layer", "method.params.ema_granularity=channel").params.ema_granularity == "channel"
+    cfg_a = config_mod.resolve(overrides=["method.name=ema_pttq_local_layer", "model.name=resnet18", "data.name=cifar10"])
+    cfg_d = config_mod.resolve(overrides=["method.name=ema_pttq_local", "model.name=resnet18", "data.name=cifar10"])
+    assert (cfg_a.optim, cfg_a.sched) == (cfg_d.optim, cfg_d.sched)
+    model = alias.prepare(build_model("resnet18", get_dataset_spec("cifar10")), 0)
+    assert {m.granularity for m in model.modules() if isinstance(m, LocalEmaLayer)} == {"layer"}
+
+
 def test_prepare_builds_fresh_state_and_rejects_bad_granularity() -> None:
     method = _method("ema_pttq_local")
     model = method.prepare(build_model("resnet18", get_dataset_spec("cifar10")), 0)

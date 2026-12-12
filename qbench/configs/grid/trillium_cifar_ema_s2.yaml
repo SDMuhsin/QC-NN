@@ -1,0 +1,21 @@
+# Seed 2 of trillium_cifar_ema_s0.yaml (same grid, same recipe); see that file.
+name: trillium_cifar_ema_s2
+out_root: /scratch/sdmuhsin/qbench_runs/cifar_ema
+seed: 2
+epochs: 5
+datasets: [cifar10, cifar100]
+models: [resnet18, bnext_tiny]
+methods: [pttq, ema_pttq, ema_pttq_local_layer, ema_pttq_local]
+distill: [true]
+
+init_from_fp: [pttq, ema_pttq, ema_pttq_local_layer, ema_pttq_local]
+
+overrides: [data.root=/scratch/sdmuhsin/data]
+
+default_cost: light
+
+gpus: [0]
+gpu_slots: 12
+worker_budget: 32
+cost_classes:
+  light: {slots: 1, workers: 4}
