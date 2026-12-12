@@ -1,0 +1,33 @@
+# Example search: 2 methods x 1 model x 3 trials (trial 0 = the method's recipe; trials 1-2 sampled).
+# Generate: python -m qbench search gen qbench/configs/search/example.yaml OUT_DIR
+# Collect (on the cluster login node): python -m qbench search collect qbench/configs/search/example.yaml OUT.csv
+name: example
+seed: 0                      # sampler seed; every (method, model, trial, key) has its own stream
+n_trials: 3
+epochs: 10
+dataset: cifar10
+models: [resnet18]
+out_root: /scratch/sdmuhsin/qbench_runs/hpsearch_example   # runs: <out_root>/cifar10/<model>/<method>/t<NN>
+snapshot: /project/def-seokbum/sdmuhsin/qc-nn/f28773b
+fixed: [train.seed=0, distill.enabled=true, data.root=/scratch/sdmuhsin/data]
+model_fixed:
+  resnet18:
+    - model.init=/scratch/sdmuhsin/qbench_runs/hpsearch_p2a/fp/cifar10/resnet18/fp_s0/checkpoints/best.pt
+    - distill.teacher=/scratch/sdmuhsin/qbench_runs/hpsearch_p2a/fp/cifar10/resnet18/fp_s0/checkpoints/best.pt
+methods:
+  ttq:
+    trials_per_job: 3        # concurrent trials per job (default 3)
+    time: "00:30:00"         # sbatch --time (quote it)
+    space:
+      method.params.t: {dist: loguniform, low: 0.02, high: 0.4}
+      optim.lr: {dist: loguniform, low: 1.0e-5, high: 1.0e-3}
+    # model_space:           # per-model replacement of keys of `space`, e.g. bnext_tiny uses adamw
+    #   bnext_tiny:
+    #     optim.lr: {dist: loguniform, low: 1.0e-5, high: 1.0e-3}
+  pttq:
+    trials_per_job: 2
+    time: "00:20:00"
+    recipe_trial: []         # extra overrides of trial 0 only (e.g. a sparsity knob value)
+    space:
+      optim.lr: {dist: loguniform, low: 1.0e-5, high: 1.0e-3}
+      optim.weight_decay: {dist: choice, values: [0.0, 1.0e-4, 5.0e-4]}

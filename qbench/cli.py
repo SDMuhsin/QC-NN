@@ -1,4 +1,4 @@
-"""Command line: ``python -m qbench {train,eval,bench,grid,report} ...``.
+"""Command line: ``python -m qbench {train,eval,bench,grid,report,search} ...``.
 
     python -m qbench train [-c FILE.yaml ...] key.sub=value ...    # new run (presets + files + overrides)
     python -m qbench train --resume RUN_DIR                         # continue RUN_DIR from checkpoints/last.pt
@@ -6,6 +6,8 @@
     python -m qbench bench [-c FILE.yaml ...] key.sub=value ... [--iters 300]
     python -m qbench grid SPEC.yaml [--dry-run]      # run (or continue) every run of a grid, scheduled over the GPUs
     python -m qbench report SPEC.yaml                # summary table + anomaly checks of a grid
+    python -m qbench search gen SPEC.yaml OUT_DIR    # random search: trials.csv + one hardcoded sbatch script per job
+    python -m qbench search collect SPEC.yaml OUT.csv   # its results (read-only), one row per trial
 """
 from __future__ import annotations
 
@@ -100,6 +102,17 @@ def _report(args: argparse.Namespace) -> None:
         print(f"  {a.run}: {a.rule}: {a.detail}")
 
 
+def _search(args: argparse.Namespace) -> None:
+    from .search import collect, generate, load_spec
+
+    spec = load_spec(args.spec)
+    if args.action == "gen":
+        print(f"{generate(spec, args.out)} job scripts + trials.csv -> {args.out}")
+    else:
+        rows = collect(spec, args.out)
+        print(f"{len(rows)} trials, {sum(r['status'] == 'done' for r in rows)} done -> {args.out}")
+
+
 def main(argv: list[str] | None = None) -> None:
     """Entry point."""
     parser = argparse.ArgumentParser(prog="qbench", description=__doc__,
@@ -136,6 +149,13 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("report", help="summary table and anomaly checks of a grid")
     p.add_argument("spec", help="grid spec YAML")
     p.set_defaults(fn=_report)
+
+    p = sub.add_parser("search", help="random search: generate the sbatch scripts of a spec, or collect its results")
+    p.add_argument("action", choices=["gen", "collect"], help="gen: write trials.csv + job scripts into OUT (a directory); "
+                   "collect: read the run directories (read-only) into OUT (a CSV file)")
+    p.add_argument("spec", help="search spec YAML (configs/search/*.yaml)")
+    p.add_argument("out")
+    p.set_defaults(fn=_search)
 
     args = parser.parse_args(argv)
     _exit_on_sigterm()  # the grid scheduler installs its own handler (stop launching, forward SIGTERM to its jobs)
