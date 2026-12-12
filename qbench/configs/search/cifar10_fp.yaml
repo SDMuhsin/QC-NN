@@ -1,0 +1,25 @@
+# CIFAR-10 hyperparameter search of the full-precision baseline: 3 models x 17 trials (trial 0 = the fp recipe).
+# Generate: python -m qbench search gen qbench/configs/search/cifar10_fp.yaml sbatch/qbench/trillium/hpsearch/fp
+# Collect (cluster login node): python -m qbench search collect qbench/configs/search/cifar10_fp.yaml OUT.csv
+name: cifar10_fp
+seed: 20261212
+n_trials: 17
+epochs: 10
+dataset: cifar10
+models: [resnet18, fasternet_t0_bn, bnext_tiny]
+out_root: /scratch/sdmuhsin/qbench_runs/hpsearch/fp
+snapshot: /project/def-seokbum/sdmuhsin/qc-nn/c0af53f
+fixed: [train.seed=0, data.root=/scratch/sdmuhsin/data, data.num_workers=4]
+methods:
+  fp:
+    trials_per_job: 3
+    time: "00:30:00"
+    fixed: [distill.enabled=false]
+    # recipe: SGD lr 0.1 wd 5e-4 (resnet18, fasternet_t0_bn); bnext_tiny AdamW lr 1e-3 wd 0
+    space:
+      optim.lr: {dist: loguniform, low: 0.02, high: 0.3}
+      optim.weight_decay: {dist: loguniform, low: 1.0e-5, high: 2.0e-3}
+    model_space:
+      bnext_tiny:
+        optim.lr: {dist: loguniform, low: 2.0e-4, high: 3.0e-3}
+        optim.weight_decay: {dist: loguniform, low: 1.0e-6, high: 5.0e-2}
