@@ -5,10 +5,10 @@ seed: 1
 epochs: 5
 datasets: [cifar10, cifar100]
 models: [resnet18, bnext_tiny]
-methods: [pttq, ema_pttq, ema_pttq_local_layer, ema_pttq_local, ema_pttq_local_layer_emagrad]
+methods: [pttq, ema_pttq, ema_pttq_local_layer, ema_pttq_local, ema_pttq_local_layer_emagrad, ema_pttq_local_layer_once]
 distill: [true]
 
-init_from_fp: [pttq, ema_pttq, ema_pttq_local_layer, ema_pttq_local, ema_pttq_local_layer_emagrad]
+init_from_fp: [pttq, ema_pttq, ema_pttq_local_layer, ema_pttq_local, ema_pttq_local_layer_emagrad, ema_pttq_local_layer_once]
 
 overrides: [data.root=/scratch/sdmuhsin/data]
 

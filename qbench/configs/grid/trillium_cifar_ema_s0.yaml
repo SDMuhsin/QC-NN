@@ -1,7 +1,8 @@
-# CIFAR-10 / CIFAR-100 comparison of the ternary EMA variants on Trillium, seed 0: 2 datasets x 2 models x (fp + 5 methods
-# with distillation) = 24 runs, 5 epochs.  pttq, ema_pttq, ema_pttq_local_layer (per-layer EMA thresholds),
-# ema_pttq_local (per-channel EMA thresholds) and ema_pttq_local_layer_emagrad (per-layer, threshold gradients at the
-# EMA thresholds) start from the fp run of the same seed.  Each run is its own Slurm job
+# CIFAR-10 / CIFAR-100 comparison of the ternary EMA variants on Trillium, seed 0: 2 datasets x 2 models x (fp + 6 methods
+# with distillation) = 28 runs, 5 epochs.  pttq, ema_pttq, ema_pttq_local_layer (per-layer EMA thresholds),
+# ema_pttq_local (per-channel EMA thresholds), ema_pttq_local_layer_emagrad (per-layer, threshold gradients at the
+# EMA thresholds) and ema_pttq_local_layer_once (per-layer, EMA updated once per step) start from the fp run of the
+# same seed.  Each run is its own Slurm job
 # (sbatch/qbench/trillium/cifar_ema/); this spec only names the runs.  Seeds 1 and 2: the sibling files.
 name: trillium_cifar_ema_s0
 out_root: /scratch/sdmuhsin/qbench_runs/cifar_ema
@@ -9,10 +10,10 @@ seed: 0
 epochs: 5
 datasets: [cifar10, cifar100]
 models: [resnet18, bnext_tiny]
-methods: [pttq, ema_pttq, ema_pttq_local_layer, ema_pttq_local, ema_pttq_local_layer_emagrad]
+methods: [pttq, ema_pttq, ema_pttq_local_layer, ema_pttq_local, ema_pttq_local_layer_emagrad, ema_pttq_local_layer_once]
 distill: [true]
 
-init_from_fp: [pttq, ema_pttq, ema_pttq_local_layer, ema_pttq_local, ema_pttq_local_layer_emagrad]
+init_from_fp: [pttq, ema_pttq, ema_pttq_local_layer, ema_pttq_local, ema_pttq_local_layer_emagrad, ema_pttq_local_layer_once]
 
 overrides: [data.root=/scratch/sdmuhsin/data]
 
