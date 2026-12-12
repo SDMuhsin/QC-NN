@@ -100,7 +100,7 @@ def _attq_source(model: Tiny, device: str, p: dict[str, Any], lr: float) -> tupl
 def _make_source(name: str, model: Tiny, device: str, p: dict[str, Any], lr: float) -> tuple[Any, Callable[[], None]]:
     return {"ttq": lambda: _ttq_source(model, device, p, lr), "attq": lambda: _attq_source(model, device, p, lr),
             "pttq": lambda: _pttq_source(model, device, p, lr, False),
-            "ema_pttq": lambda: _pttq_source(model, device, p, lr, True)}[name]()
+            "ema_pttq_global": lambda: _pttq_source(model, device, p, lr, True)}[name]()
 
 
 def _source_state(exp: Any, name: str) -> dict[str, list[torch.Tensor | None]]:
@@ -109,7 +109,7 @@ def _source_state(exp: Any, name: str) -> dict[str, list[torch.Tensor | None]]:
              "fp_grad": [p.grad for p in exp.optimizer_fp.param_groups[0]["params"]],
              "scales": [p.data for p in exp.optimizer_sf.param_groups[0]["params"]],
              "scales_grad": [p.grad for p in exp.optimizer_sf.param_groups[0]["params"]]}
-    if name in ("pttq", "ema_pttq"):
+    if name in ("pttq", "ema_pttq_global"):
         state["thresholds"] = [p.data for p in exp.optimizer_t.param_groups[0]["params"]]
         state["thresholds_grad"] = [p.grad for p in exp.optimizer_t.param_groups[0]["params"]]
     return state
@@ -120,7 +120,7 @@ def _our_state(model: nn.Module, name: str) -> dict[str, list[torch.Tensor | Non
     state = {"kernel": [m.inner.weight.data for m in layers], "fp": [m.weight_fp.data for m in layers],
              "fp_grad": [m.weight_fp.grad for m in layers], "scales": [m.scales.data for m in layers],
              "scales_grad": [m.scales.grad for m in layers]}
-    if name in ("pttq", "ema_pttq"):
+    if name in ("pttq", "ema_pttq_global"):
         state["thresholds"] = [m.thresholds.data for m in layers]
         state["thresholds_grad"] = [m.thresholds.grad for m in layers]
     return state
@@ -141,9 +141,9 @@ def deterministic_cudnn(monkeypatch: pytest.MonkeyPatch) -> None:
     ("pttq", {}),
     ("pttq", {"alpha": 3000.0, "k": 1.5, "init_x": 0.4, "init_y": 0.9, "lr_scales": 3e-3, "lr_thresholds": 2e-3}),
     ("pttq", {"smart_initial_scales": True, "alpha": 3000.0}),
-    ("ema_pttq", {}),
-    ("ema_pttq", {"alpha": 3000.0, "k": 1.5, "beta": 0.7, "init_x": 0.4, "init_y": 0.9, "lr_scales": 3e-3}),
-    ("ema_pttq", {"smart_initial_scales": True, "alpha": 3000.0}),
+    ("ema_pttq_global", {}),
+    ("ema_pttq_global", {"alpha": 3000.0, "k": 1.5, "beta": 0.7, "init_x": 0.4, "init_y": 0.9, "lr_scales": 3e-3}),
+    ("ema_pttq_global", {"smart_initial_scales": True, "alpha": 3000.0}),
     ("attq", {}),
     ("attq", {"t_min": -0.5, "t_max": 1.0}),
 ])
@@ -193,7 +193,7 @@ def test_matches_source(name: str, overrides: dict[str, Any], device: str) -> No
 
 
 def _ema_states(name: str) -> Callable[[], tuple[dict, dict]] | None:
-    if name != "ema_pttq":
+    if name != "ema_pttq_global":
         return None
     from qbench.third_party.ema_pttq import model_compression as ours  # noqa: PLC0415
     mod = load_source(EMA_REPO, "src.Experiments.experiment_pTTQ_experimental")

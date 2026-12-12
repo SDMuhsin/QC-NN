@@ -4,7 +4,7 @@ Image classification on MNIST, CIFAR-10, CIFAR-100 and ImageNet-1k with ResNet-1
 Every quantization method plugs in through one interface (`qbench.methods.Method`).  The fairness knobs are shared
 by all methods: data, splits, augmentation, epochs, model, init checkpoint, the first/last-layer policy and
 distillation.  Implemented so far: `fp` (full precision; baseline and KD teacher), the ternary methods `ttq`, `pttq`,
-`ema_pttq`, `attq`, the binary methods `cyclebnn`, `esbnn`, `fsg`, and ours, `qc`.
+`ema_pttq` (and the source-faithful `ema_pttq_global`), `attq`, the binary methods `cyclebnn`, `esbnn`, `fsg`, and ours, `qc`.
 
 ## Usage
 
@@ -157,7 +157,7 @@ The method's recipe (optimizer, LR, schedule, epochs) goes in `configs/method/<n
 * Real-valued BNext diverges under SGD at LR 0.1 (NaN within 15 steps, also in fp32).  It therefore uses the BNext
   source optimizer instead: AdamW, LR 1e-3, weight decay 0.
 
-### Ternary methods (`ttq`, `pttq`, `ema_pttq`, `attq`)
+### Ternary methods (`ttq`, `pttq`, `ema_pttq`, `ema_pttq_global`, `attq`)
 
 Sources: TTQ, pTTQ and EMA-pTTQ from the EMA-pTTQ repository (`third_party/ema_pttq`, commit 1603187); aTTQ from the
 aTTQ repository (`third_party/attq`, commit 36e3f4f).  Vendored verbatim: the quantizer / gradient / initial-scale
@@ -173,7 +173,8 @@ scale and threshold summaries and a ternary check (at most 3 distinct values per
 |---|---|---|
 | `ttq` | Adamax lr 1e-4, `t` 0.05, quantized weights divided by their max magnitude before every forward | `parameters_files/*/*_TTQ.json` |
 | `pttq` | Adamax lr 5e-6 (weights, scales, thresholds), alpha 1e4, init_x = init_y = 1, k 1 | `*_pTTQ.json` (ResNet entries) |
-| `ema_pttq` | as `pttq`, k 1, beta 0.9 | `*_experimental.json`, `--k_override 1 --beta 0.9` |
+| `ema_pttq` | as `pttq`, k 1, beta 0.9; EMA state per layer (buffers, own statistics), `ema_granularity=layer`, `ema_once=true` (one EMA update per step), `ema_grad=false`; `k` is the per-task sparsity knob (bnext_tiny, 10 epochs: k 0.7 beat pTTQ by +0.35 pp on CIFAR-100 at sparsity 0.485 vs 0.429) | `*_experimental.json`, `--k_override 1 --beta 0.9` |
+| `ema_pttq_global` | source-faithful EMA-pTTQ (global function-attribute EMA, two updates per step); reference for the equivalence tests | `*_experimental.json` |
 | `attq` | Adamax lr 1e-3, t_min -1, t_max 0.5 | `parameters_files/MNIST/mnist_aTTQ.json` |
 
 All four: no weight decay, constant LR (the sources' `ReduceLROnPlateau` is stepped only when a separate validation set

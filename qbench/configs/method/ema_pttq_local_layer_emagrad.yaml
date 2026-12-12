@@ -1,5 +1,0 @@
-# ema_pttq_local_layer with ema_grad on by default: the same recipe as ema_pttq_local_layer (recipes are looked up by
-# method name); method parameters are the defaults of ``EmaPTTQLocalLayerEmaGradParams``.
-common:
-  optim: {name: adamax, lr: 5.0e-6, weight_decay: 0.0}
-  sched: {name: constant}

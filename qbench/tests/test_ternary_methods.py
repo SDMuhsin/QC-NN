@@ -13,9 +13,10 @@ from qbench.methods.ternary import TernaryLayer, ternary_layers
 from qbench.models import build_model, get_model_spec
 from qbench.tests.test_engine import _assert_same_run, _train_interrupted, _with
 
-NAMES = ["ttq", "pttq", "ema_pttq", "attq"]
+NAMES = ["ttq", "pttq", "ema_pttq", "ema_pttq_global", "attq"]
 MODELS = ["resnet18", "bnext_tiny", "fasternet_t0", "fasternet_t0_bn"]
-RECIPES = {"ttq": ("adamax", 1e-4), "pttq": ("adamax", 5e-6), "ema_pttq": ("adamax", 5e-6), "attq": ("adamax", 1e-3)}
+RECIPES = {"ttq": ("adamax", 1e-4), "pttq": ("adamax", 5e-6), "ema_pttq": ("adamax", 5e-6),
+           "ema_pttq_global": ("adamax", 5e-6), "attq": ("adamax", 1e-3)}
 
 
 def _setup(name: str, model_name: str, extra: tuple[str, ...] = ()):
@@ -111,7 +112,7 @@ def test_kernels_are_ternary_and_scales_are_learned(name: str) -> None:
 
 
 def test_ema_state_is_checkpointed() -> None:
-    cfg, spec, method, model, targets, ctx = _setup("ema_pttq", "resnet18")
+    cfg, spec, method, model, targets, ctx = _setup("ema_pttq_global", "resnet18")
     assert sorted(method.state_dict()["ema"]) == [0]  # the source's initial quantization only touches layer 0
     F.cross_entropy(model(torch.randn(2, 3, 32, 32)), torch.zeros(2, dtype=torch.long)).backward()
     method.after_backward(ctx)
