@@ -1,0 +1,27 @@
+# Step-4 smoke on Trillium: MNIST ResNet-18, fp -> {qc, fsg} with distillation, 2 epochs (QC's two stages need
+# train.epochs >= 2), into a separate out_root.  Same recipe overrides as trillium_mnist5.yaml.  Once the three runs have
+# finished: ``python -m qbench grid <this file>`` (starts nothing) then ``python -m qbench report <this file>``.
+name: trillium_smoke
+out_root: /scratch/sdmuhsin/qbench_runs/smoke
+seed: 0
+epochs: 2
+datasets: [mnist]
+models: [resnet18]
+methods: [fsg, qc]
+distill: [true]
+
+init_from_fp: [fsg, qc]
+
+overrides: [data.root=/scratch/sdmuhsin/data]
+
+rules:
+  - {method: fsg, set: [method.params.length=1, method.params.meta_amp=true]}
+  - {method: fsg, cost: fsg_small}
+default_cost: light
+
+gpus: [0]
+gpu_slots: 12
+worker_budget: 32
+cost_classes:
+  light: {slots: 1, workers: 2}
+  fsg_small: {slots: 3, workers: 2}

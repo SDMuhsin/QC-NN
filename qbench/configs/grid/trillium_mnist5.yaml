@@ -1,0 +1,30 @@
+# MNIST cells of smoke5.yaml for the Trillium reproduction: 1 dataset x 3 models x (fp + 8 methods with distillation)
+# = 27 runs, 5 epochs, identical recipe overrides.  Each run is its own Slurm job (sbatch/qbench/trillium/); this spec
+# only names the runs: ``python -m qbench grid <this file>`` once every run has finished writes the scheduler state
+# (it starts nothing when all runs are finished), then ``python -m qbench report <this file>`` writes the summary.
+name: trillium_mnist5
+out_root: /scratch/sdmuhsin/qbench_runs/grid5
+seed: 0
+epochs: 5
+datasets: [mnist]
+models: [resnet18, bnext_tiny, fasternet_t0_bn]
+methods: [ttq, pttq, ema_pttq, attq, cyclebnn, esbnn, fsg, qc]
+distill: [true]
+
+init_from_fp: [ttq, pttq, ema_pttq, attq, fsg, qc]
+
+overrides: [data.root=/scratch/sdmuhsin/data]
+
+rules:
+  - {method: fsg, set: [method.params.length=1, method.params.meta_amp=true]}
+  - {model: bnext_tiny, method: fsg, cost: fsg_bnext}
+  - {method: fsg, cost: fsg_small}
+default_cost: light
+
+gpus: [0]
+gpu_slots: 12
+worker_budget: 32
+cost_classes:
+  light: {slots: 1, workers: 2}
+  fsg_small: {slots: 3, workers: 2}
+  fsg_bnext: {slots: 8, workers: 2}
