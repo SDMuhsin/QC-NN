@@ -1,0 +1,28 @@
+#!/bin/bash
+#SBATCH --account=def-seokbum
+#SBATCH --gpus-per-node=1
+#SBATCH --time=00:30:00
+#SBATCH --job-name=qb_rep_bnext_tiny_cyclebnn
+#SBATCH --output=/scratch/sdmuhsin/logs/%x_%j.out
+
+# Determinism test: the grid5 cell mnist / bnext_tiny / cyclebnn re-run once, same overrides, into out_root
+# grid5_repeat; the teacher is pinned to the grid5 fp_s0 best.pt (distill.teacher), not to <out_root>.
+
+SNAP=/project/def-seokbum/sdmuhsin/qc-nn/38ea585
+VENV=/scratch/sdmuhsin/qbench_venv
+
+module load python/3.12.4
+source $VENV/bin/activate
+cd $SNAP
+export PYTHONPATH=$SNAP
+export PYTHONDONTWRITEBYTECODE=1   # project space is read-only on compute nodes
+export TORCH_HOME=/scratch/sdmuhsin/cache/torch
+export MPLCONFIGDIR=/scratch/sdmuhsin/cache/mpl
+export XDG_CACHE_HOME=/scratch/sdmuhsin/cache
+export TRITON_CACHE_DIR=/scratch/sdmuhsin/cache/triton
+
+cat $SNAP/VERSION
+hostname
+nvidia-smi -L
+
+python -m qbench train data.name=mnist model.name=bnext_tiny method.name=cyclebnn train.epochs=5 train.seed=0 run.out_root=/scratch/sdmuhsin/qbench_runs/grid5_repeat distill.enabled=true distill.teacher=/scratch/sdmuhsin/qbench_runs/grid5/mnist/bnext_tiny/fp_s0/checkpoints/best.pt data.root=/scratch/sdmuhsin/data data.num_workers=2
