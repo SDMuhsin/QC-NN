@@ -46,13 +46,19 @@ class LocalEmaRules(EmaPTTQRules):
 
     ema_granularity = "layer"
     ema_grad = False  # True: evaluate the a / b / alpha gradients at the layer's EMA thresholds (see LocalEmaLayer)
+    ema_once = False  # True: the EMA moves once per step (in quantize); the gradient path only reads it
     ema_source: Any = None  # the owning LocalEmaLayer (set by it): holds the ema_min / ema_max buffers
 
     def get_grads(self, kernel_grad: torch.Tensor, kernel: torch.Tensor, w_p: torch.Tensor, w_n: torch.Tensor):
         if self.ema_grad:
             # thresholds the forward used: read before the vendored call, whose pruning call updates the EMA once more
             ema_min, ema_max = self.ema_source.ema_min.clone(), self.ema_source.ema_max.clone()
-        grad_fp, grad_wp, grad_wn, grad_a, grad_b, grad_alpha = super().get_grads(kernel_grad, kernel, w_p, w_n)
+        # ema_once: the vendored call's pruning step reads the EMA without moving it (``quantize`` is the one update)
+        self.ema_source.read_only = self.ema_once
+        try:
+            grad_fp, grad_wp, grad_wn, grad_a, grad_b, grad_alpha = super().get_grads(kernel_grad, kernel, w_p, w_n)
+        finally:
+            self.ema_source.read_only = False
         if self.ema_grad:
             _, std = kernel_statistics(kernel, self.ema_granularity)
             grad_a, grad_b, grad_alpha = self._threshold_grads(kernel_grad, kernel, std, ema_min, ema_max)
@@ -87,7 +93,8 @@ class LocalEmaLayer(TernaryLayer):
     """
 
     def __init__(self, inner: nn.Conv2d | nn.Linear, rules: LocalEmaRules, layer_id: int, has_thresholds: bool,
-                 fix_scale_sign: bool, adds_w_n: bool, granularity: str, ema_grad: bool = False) -> None:
+                 fix_scale_sign: bool, adds_w_n: bool, granularity: str, ema_grad: bool = False,
+                 ema_once: bool = False) -> None:
         super().__init__(inner, rules, layer_id, has_thresholds, fix_scale_sign, adds_w_n)
         if granularity not in GRANULARITIES:
             raise ValueError(f"ema_granularity must be one of {GRANULARITIES}, got {granularity!r}")
@@ -99,6 +106,8 @@ class LocalEmaLayer(TernaryLayer):
         self.register_buffer("ema_ready", torch.zeros((), dtype=torch.bool, device=device))
         rules.ema_granularity = granularity
         rules.ema_grad = ema_grad
+        rules.ema_once = ema_once
+        self.read_only = False  # set by the rules around the gradient path when ema_once: prune does not update the EMA
         rules.ema_source = self
         rules.pruning_function = self.prune
 
@@ -108,14 +117,15 @@ class LocalEmaLayer(TernaryLayer):
         relu, sigmoid = torch.nn.ReLU(), torch.nn.Sigmoid()
         x_mean, x_std = kernel_statistics(x, self.granularity)
         with torch.no_grad():
-            new_min = (x_mean + t_min * x_std).abs()
-            new_max = (x_mean + t_max * x_std).abs()
-            if bool(self.ema_ready):
-                new_min = beta * self.ema_min + (1 - beta) * new_min
-                new_max = beta * self.ema_max + (1 - beta) * new_max
-            self.ema_min.copy_(new_min)
-            self.ema_max.copy_(new_max)
-            self.ema_ready.fill_(True)
+            if not (self.read_only and bool(self.ema_ready)):
+                new_min = (x_mean + t_min * x_std).abs()
+                new_max = (x_mean + t_max * x_std).abs()
+                if bool(self.ema_ready):
+                    new_min = beta * self.ema_min + (1 - beta) * new_min
+                    new_max = beta * self.ema_max + (1 - beta) * new_max
+                self.ema_min.copy_(new_min)
+                self.ema_max.copy_(new_max)
+                self.ema_ready.fill_(True)
         delta_min, delta_max = self.ema_min.clone(), self.ema_max.clone()
         return (relu(x - k * delta_max) + k * delta_max * sigmoid(alpha * (x - k * delta_max))
                 - relu(-x - k * delta_min) - k * delta_min * sigmoid(alpha * (-x - k * delta_min)))

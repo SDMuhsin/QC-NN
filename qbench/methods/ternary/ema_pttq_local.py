@@ -31,6 +31,7 @@ class EmaPTTQLocalParams(EmaPTTQParams):
 
     ema_granularity: str = "channel"
     ema_grad: bool = False  # a / b / alpha gradients at the EMA thresholds the forward uses (not the raw statistics)
+    ema_once: bool = False  # one EMA update per step (in quantize); the gradient path reads the EMA, masks = forward's
 
     def __post_init__(self) -> None:
         if self.ema_granularity not in GRANULARITIES:
@@ -56,7 +57,8 @@ class EmaPTTQLocal(PTTQ):
         return replace_layers(model, self.target_layers(model),
                               lambda name, inner: LocalEmaLayer(inner, self.make_rules(), next(ids), self.has_thresholds,
                                                                 self.params.fix_scale_sign, self.adds_w_n,
-                                                                self.params.ema_granularity, self.params.ema_grad))
+                                                                self.params.ema_granularity, self.params.ema_grad,
+                                                                self.params.ema_once))
 
 
 @dataclass
@@ -89,3 +91,18 @@ class EmaPTTQLocalLayerEmaGrad(EmaPTTQLocalLayer):
 
     name = "ema_pttq_local_layer_emagrad"
     Params = EmaPTTQLocalLayerEmaGradParams
+
+
+@dataclass
+class EmaPTTQLocalLayerOnceParams(EmaPTTQLocalLayerParams):
+    """As :class:`EmaPTTQLocalLayerParams` with ``ema_once`` on by default."""
+
+    ema_once: bool = True
+
+
+@register
+class EmaPTTQLocalLayerOnce(EmaPTTQLocalLayer):
+    """``ema_pttq_local_layer`` with ``ema_once=True`` (one EMA update per step); a distinct method name and run dir."""
+
+    name = "ema_pttq_local_layer_once"
+    Params = EmaPTTQLocalLayerOnceParams
