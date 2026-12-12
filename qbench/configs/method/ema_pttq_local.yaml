@@ -1,0 +1,6 @@
+# EMA-pTTQ with per-layer-owned EMA state and per-channel thresholds (ema_granularity: layer | channel): the recipe of
+# ema_pttq (Adamax, lr 5e-6, no weight decay, no LR schedule); method parameters are the defaults of
+# ``EmaPTTQLocalParams``.
+common:
+  optim: {name: adamax, lr: 5.0e-6, weight_decay: 0.0}
+  sched: {name: constant}
