@@ -1,0 +1,33 @@
+# CIFAR-10 hyperparameter search refinement round, resnet18: 8 trials per cell, narrowed spaces around the wave-2 sparsity target
+# (trial 0 = recipe values at the centre of the narrowed space).  Same fixed block, FP init and teacher as wave 2.
+# Generate: python -m qbench search gen qbench/configs/search/cifar10_refine_resnet18.yaml sbatch/qbench/trillium/hpsearch/refine/resnet18
+# Collect (cluster login node): python -m qbench search collect qbench/configs/search/cifar10_refine_resnet18.yaml OUT.csv
+name: cifar10_refine_resnet18
+seed: 20261213
+n_trials: 8
+epochs: 10
+dataset: cifar10
+models: [resnet18]
+out_root: /scratch/sdmuhsin/qbench_runs/hpsearch/refine
+snapshot: /project/def-seokbum/sdmuhsin/qc-nn/c0af53f
+fixed: [train.seed=0, data.root=/scratch/sdmuhsin/data, data.num_workers=4, distill.enabled=true]
+model_fixed:
+  resnet18:
+    - model.init=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/resnet18/fp/t11/checkpoints/best.pt
+    - distill.teacher=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/resnet18/fp/t11/checkpoints/best.pt
+methods:
+  ttq:
+    trials_per_job: 3
+    time: "00:30:00"
+    recipe_trial: [method.params.t=0.225]
+    space:
+      optim.lr: {dist: loguniform, low: 2.0e-5, high: 1.0e-3}
+      method.params.t: {dist: uniform, low: 0.215, high: 0.235}
+  pttq:
+    trials_per_job: 3
+    time: "00:30:00"
+    recipe_trial: [method.params.k=2.0, method.params.alpha=13000]
+    space:
+      optim.lr: {dist: loguniform, low: 1.0e-6, high: 5.0e-5}
+      method.params.k: {dist: uniform, low: 1.7, high: 2.4}
+      method.params.alpha: {dist: loguniform, low: 9.0e+3, high: 2.0e+4}

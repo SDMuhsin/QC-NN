@@ -1,0 +1,26 @@
+# CIFAR-10 hyperparameter search refinement round, fasternet_t0_bn: 8 trials per cell, narrowed space around the wave-2 sparsity target
+# (trial 0 = recipe values at the centre of the narrowed space).  Same fixed block, FP init and teacher as wave 2.
+# Generate: python -m qbench search gen qbench/configs/search/cifar10_refine_fasternet_t0_bn.yaml sbatch/qbench/trillium/hpsearch/refine/fasternet_t0_bn
+# Collect (cluster login node): python -m qbench search collect qbench/configs/search/cifar10_refine_fasternet_t0_bn.yaml OUT.csv
+name: cifar10_refine_fasternet_t0_bn
+seed: 20261213
+n_trials: 8
+epochs: 10
+dataset: cifar10
+models: [fasternet_t0_bn]
+out_root: /scratch/sdmuhsin/qbench_runs/hpsearch/refine
+snapshot: /project/def-seokbum/sdmuhsin/qc-nn/c0af53f
+fixed: [train.seed=0, data.root=/scratch/sdmuhsin/data, data.num_workers=4, distill.enabled=true]
+model_fixed:
+  fasternet_t0_bn:
+    - model.init=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/fasternet_t0_bn/fp/t16/checkpoints/best.pt
+    - distill.teacher=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/fasternet_t0_bn/fp/t16/checkpoints/best.pt
+methods:
+  pttq:
+    trials_per_job: 3
+    time: "00:30:00"
+    recipe_trial: [method.params.k=2.0, method.params.alpha=5600]
+    space:
+      optim.lr: {dist: loguniform, low: 1.0e-6, high: 5.0e-5}
+      method.params.k: {dist: uniform, low: 1.7, high: 2.4}
+      method.params.alpha: {dist: loguniform, low: 4.5e+3, high: 7.0e+3}
