@@ -1,0 +1,39 @@
+# CIFAR-10 QC with full-precision activations (weight-only stage: method.params.stage1_fraction=1, no BinAct): 3 models x 1 method x 17 trials
+# (same qc space, seed, per-model init / teacher as cifar10_wave2, so trial i samples the same values there and here).
+# Generate: python -m qbench search gen qbench/configs/search/cifar10_qc_a32.yaml sbatch/qbench/trillium/hpsearch/qc_a32
+# Collect (cluster login node): python -m qbench search collect qbench/configs/search/cifar10_qc_a32.yaml OUT.csv
+name: cifar10_qc_a32
+seed: 20261212
+n_trials: 17
+epochs: 10
+dataset: cifar10
+models: [resnet18, fasternet_t0_bn, bnext_tiny]
+out_root: /scratch/sdmuhsin/qbench_runs/hpsearch/qc_a32
+snapshot: /project/def-seokbum/sdmuhsin/qc-nn/c0af53f
+fixed: [train.seed=0, data.root=/scratch/sdmuhsin/data, data.num_workers=4, distill.enabled=true]
+model_fixed:
+  resnet18:
+    - model.init=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/resnet18/fp/t11/checkpoints/best.pt
+    - distill.teacher=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/resnet18/fp/t11/checkpoints/best.pt
+  fasternet_t0_bn:
+    - model.init=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/fasternet_t0_bn/fp/t16/checkpoints/best.pt
+    - distill.teacher=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/fasternet_t0_bn/fp/t16/checkpoints/best.pt
+  bnext_tiny:
+    - model.init=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/bnext_tiny/fp/t10/checkpoints/best.pt
+    - distill.teacher=/scratch/sdmuhsin/qbench_runs/hpsearch/fp/cifar10/bnext_tiny/fp/t10/checkpoints/best.pt
+methods:
+  qc:
+    trials_per_job: 3
+    time: "00:30:00"
+    fixed: [method.params.stage1_fraction=1]
+    # recipe: SGD lr 0.1 wd 5e-4 (resnet18, fasternet_t0_bn); bnext_tiny AdamW lr 1e-3 wd 0
+    space:
+      optim.lr: {dist: loguniform, low: 0.02, high: 0.3}
+      optim.weight_decay: {dist: loguniform, low: 1.0e-4, high: 2.0e-3}
+      method.params.qlr: {dist: loguniform, low: 3.0e-3, high: 3.0e-2}
+      method.params.qwd: {dist: loguniform, low: 0.03, high: 0.3}
+      method.params.ste_scale: {dist: uniform, low: 0.4, high: 0.8}
+    model_space:
+      bnext_tiny:
+        optim.lr: {dist: loguniform, low: 2.0e-4, high: 3.0e-3}
+        optim.weight_decay: {dist: loguniform, low: 1.0e-6, high: 5.0e-2}
