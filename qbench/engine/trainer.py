@@ -93,6 +93,8 @@ class Trainer:
                     ctx.scheduler.load_state_dict(ckpt["scheduler"])
                 else:
                     method.on_stage_start(ctx)
+                    if si == 0 and method.evaluates_initial_state():
+                        self._log_initial_state(run)
                 for epoch in range(max(first, start), last):
                     self._epoch(run, epoch)
             first = last
@@ -102,6 +104,12 @@ class Trainer:
         return {"model": {"name": self.cfg.model.name, "small_input": self.data.spec.small_input,
                           "params": sum(p.numel() for p in self.model.parameters()),
                           "target_layers": self.targets}}
+
+    def _log_initial_state(self, run: RunDir) -> None:
+        """Epoch -1: the validation record of the network before the first training step (opt-in per method)."""
+        val = evaluate(self.model, self.data.val, self.to_device, self.cfg.train.amp)
+        run.log_epoch({"epoch": -1, "stage": 0, "stage_name": self.ctx.stage.name, "val": val,
+                       "method": self.method.stats(self.model)})
 
     # ------------------------------------------------------------------------------------------- epoch
     def _epoch(self, run: RunDir, epoch: int) -> None:

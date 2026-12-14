@@ -161,6 +161,10 @@ class Method:
         """Method statistics logged every epoch (e.g. sparsity, bit-widths); default none."""
         return {}
 
+    def evaluates_initial_state(self) -> bool:
+        """Whether the run logs an epoch -1 record (validation of the network before any training step); default no."""
+        return False
+
     def deployable(self, model: nn.Module) -> bool:
         """Whether ``model`` is the network that is deployed (quantized as the method promises); only deployable epochs
         (in a ``select_best`` stage) can be the run's best checkpoint.  Default: always."""

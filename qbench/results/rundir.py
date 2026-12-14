@@ -51,15 +51,18 @@ class RunDir:
         (self.path / name).write_text(json.dumps(meta, indent=2, default=str))
 
     def records(self) -> list[dict[str, Any]]:
-        """The epoch records of ``metrics.jsonl`` (empty when the run has none yet; a torn last line is ignored)."""
+        """The epoch records (epoch >= 0) of ``metrics.jsonl`` (empty when the run has none yet; a torn last line is
+        ignored); the optional epoch -1 record (initial state) is left to direct readers of the file."""
         if not self.metrics.exists():
             return []
         out = []
         for line in self.metrics.read_text().splitlines():
             try:
-                out.append(json.loads(line))
+                record = json.loads(line)
             except json.JSONDecodeError:
                 break
+            if record["epoch"] >= 0:
+                out.append(record)
         return out
 
     def is_finished(self, epochs: int) -> bool:

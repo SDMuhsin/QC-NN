@@ -199,6 +199,124 @@ def test_interrupted_run_resumes_exactly_across_stages(synth_cfg: Config, cuda: 
     assert evaluate_run(full, "val", "last", cuda)["acc1"] == last["val"]["acc1"]
 
 
+# ---------------------------------------------------------------------------------------------- opt-in experiment knobs
+def _knob_run(cfg: Config, device: torch.device, monkeypatch: pytest.MonkeyPatch, name: str, **params):  # noqa: ANN202
+    """Train ``cfg`` (2 epochs = one per stage) with method params ``params``; returns the metrics records and, per
+    epoch, ``(momentum-carrying parameters at epoch start, theta before, theta after)``."""
+    cfg = _with(cfg, method={"name": "qc", "params": {"bn_recal_images": 200, **params}}, optim={"nesterov": True},
+                run={"name": name})
+    seen: dict[int, tuple] = {}
+    original = Trainer._epoch
+
+    def spy(self: Trainer, run, epoch: int) -> None:
+        theta = lambda: torch.cat([layer.theta.detach().flatten().clone() for _, layer in qc_layers(self.model)])  # noqa: E731
+        before = theta()
+        carried = len(self.ctx.optimizer.optimizers[0].state)
+        original(self, run, epoch)
+        seen[epoch] = (carried, before, theta())
+
+    with monkeypatch.context() as m:  # undone per run: spies must not stack
+        m.setattr(Trainer, "_epoch", spy)
+        Trainer(cfg, device).fit()
+    records = [json.loads(x) for x in (cfg.run_dir / "metrics.jsonl").read_text().splitlines()]
+    return records, seen
+
+
+def test_knob_defaults_are_the_source_recipe() -> None:
+    p = _method("resnet18")[1].params
+    assert (p.theta_warmup_epochs, p.carry_state, p.freeze_theta_bin, p.bin_qlr_mult, p.diagnostics) == \
+        (0.0, False, False, 1.0, False)
+    from qc18.train import lr_lambdas
+    from qbench.methods.qc.optim import qc_lr_lambdas
+    opt = type("Opt", (), {"param_groups": [0, 1, 2]})()
+    source, ours = lr_lambdas(40, 7, 2.0), qc_lr_lambdas(opt, 40, 7, 2.0)
+    assert all(ours[0](t) == source[0](t) and ours[1](t) == source[0](t) and ours[2](t) == source[1](t) for t in range(0, 280, 3))
+    with pytest.raises(ValueError):
+        _method("resnet18", 4, "method.params.bin_qlr_mult=-1")
+
+
+def test_theta_warmup_ramps_theta_lr_each_stage(cuda: torch.device) -> None:
+    """K1: theta lr = qlr * (t + 1) / N for the first N = int(warmup * spe) steps of every stage, then the cosine."""
+    method, model = _prepared("resnet18", 1, cuda, "method.params.theta_warmup_epochs=0.5")
+    for s, epochs in ((0, 2), (1, 3)):  # stages of 5 epochs, 100 steps each; theta warmup 50 steps
+        method._stage = s
+        opt = method.build_optimizer(model, method.stages()[s].optim)
+        sched = method.build_scheduler(opt, method.stages()[s], 100)
+        lrs = []
+        for _ in range(100):
+            lrs.append((opt.param_groups[-1]["lr"], opt.param_groups[0]["lr"]))
+            sched.step()
+        assert lrs[0][0] == pytest.approx(1e-2 / 50) and lrs[49][0] == pytest.approx(1e-2)
+        assert lrs[50][0] == pytest.approx(1e-2 * 0.5 * (1 + math.cos(math.pi * 50 / (100 * epochs))))
+        assert lrs[0][1] == pytest.approx(0.1 / (20, 30)[s])  # the main warmup (int(min(2, E / 10) * 100) steps) is untouched
+
+
+def test_bin_stage_theta_lr_multiplier_and_freeze(cuda: torch.device) -> None:
+    """K4 / K3: stage 2's theta lr is scaled by ``bin_qlr_mult`` (0 with ``freeze_theta_bin``); stage 1 is not."""
+    for extra, scale in ((("method.params.bin_qlr_mult=0.1",), 0.1), (("method.params.freeze_theta_bin=true",), 0.0),
+                         ((), 1.0)):
+        method, model = _prepared("resnet18", 1, cuda, *extra)
+        for s, expected, epochs in ((0, 1.0, 2), (1, scale, 3)):
+            method._stage = s
+            opt = method.build_optimizer(model, method.stages()[s].optim)
+            sched = method.build_scheduler(opt, method.stages()[s], 100)
+            assert opt.param_groups[-1]["lr"] == pytest.approx(1e-2 * expected)
+            sched.step()
+            assert opt.param_groups[-1]["lr"] == pytest.approx(
+                1e-2 * expected * 0.5 * (1 + math.cos(math.pi / (100 * epochs))))
+
+
+def test_frozen_theta_and_multiplier_in_a_run(synth_cfg: Config, cuda: torch.device,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    _, base = _knob_run(synth_cfg, cuda, monkeypatch, "base")
+    _, frozen = _knob_run(synth_cfg, cuda, monkeypatch, "frozen", freeze_theta_bin=True)
+    _, small = _knob_run(synth_cfg, cuda, monkeypatch, "small", bin_qlr_mult=0.01)
+    assert not torch.equal(base[1][1], base[1][2])  # default: theta moves in stage 2
+    assert torch.equal(frozen[1][1], frozen[1][2])  # frozen: bit-identical through the whole stage
+    assert torch.equal(frozen[0][1], base[0][1]) and torch.equal(frozen[1][1], base[1][1])  # stage 1 untouched
+    d_small, d_base = (r[1][2] - r[1][1] for r in (small, base))
+    assert 0 < float(d_small.norm()) < 0.5 * float(d_base.norm())
+
+
+def test_carry_state_keeps_moments_and_continues_the_schedule(synth_cfg: Config, cuda: torch.device,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    rec0, base = _knob_run(synth_cfg, cuda, monkeypatch, "base")
+    rec1, carry = _knob_run(synth_cfg, cuda, monkeypatch, "carry", carry_state=True)
+    assert base[1][0] == 0 and carry[1][0] > 0  # SGD momentum buffers exist at the first step of stage 2 only if carried
+    assert rec0[0]["lr_start"] == rec1[0]["lr_start"] == pytest.approx(0.05)
+    assert rec0[1]["lr_start"] == pytest.approx(0.05)  # a fresh schedule restarts at the peak lr
+    assert rec1[1]["lr_start"] == pytest.approx(0.05 * 0.5)  # continued: halfway through the one cosine
+
+
+def test_diagnostics_are_off_by_default_and_exact_when_on(synth_cfg: Config, cuda: torch.device,
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    off, _ = _knob_run(synth_cfg, cuda, monkeypatch, "off")
+    on, _ = _knob_run(synth_cfg, cuda, monkeypatch, "on", diagnostics=True)
+    assert [r["epoch"] for r in off] == [0, 1] and not any(k.startswith("diag/") for r in off for k in r["method"])
+    assert [r["epoch"] for r in on] == [-1, 0, 1]  # the initial evaluation is logged first
+    first = on[0]
+    assert first["method"]["diag/cos_to_init"] == pytest.approx(1.0, abs=1e-12) and first["method"]["diag/theta_norm"] > 0
+    assert 0 <= first["val"]["acc1"] <= 100 and math.isfinite(first["val"]["loss"])
+    assert all(-1 <= r["method"]["diag/cos_to_init"] < 1 for r in on[1:])
+    assert on[1]["method"]["diag/theta_norm"] != first["method"]["diag/theta_norm"]
+    for a, b in zip(off, on[1:]):  # the diagnostics do not change training
+        assert a["train"] == b["train"] and a["val"] == b["val"]
+    from qbench.results.rundir import RunDir
+    assert [r["epoch"] for r in RunDir(synth_cfg.run_dir.parent / "on").records()] == [0, 1]
+    assert RunDir(synth_cfg.run_dir.parent / "on").is_finished(2)
+
+
+def test_knob_run_resumes_exactly(synth_cfg: Config, cuda: torch.device, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Diagnostics (the initial weights travel in the checkpoint), theta warmup and the stage-2 multiplier survive a
+    resume at the stage boundary.  (``carry_state`` does not: the boundary checkpoint holds stage 1's optimiser, which
+    the resumed run does not hand to stage 2.)"""
+    params = {"bn_recal_images": 200, "diagnostics": True, "theta_warmup_epochs": 0.5, "bin_qlr_mult": 0.5}
+    cfg = _with(synth_cfg, method={"name": "qc", "params": params}, optim={"nesterov": True})
+    Trainer(_with(cfg, run={"name": "full"}), cuda).fit()
+    _train_interrupted(_with(cfg, run={"name": "resumed"}), cuda, 0, monkeypatch)
+    _assert_same_run(cfg.run_dir.parent / "full", cfg.run_dir.parent / "resumed")
+
+
 # ---------------------------------------------------------------------------------------------- distillation terms
 def test_block_terms_match_qc18b_distill(cuda: torch.device) -> None:
     """Feature (--fkd) and attention (--atkd) terms equal qc18b.distill's on the same student / teacher."""

@@ -9,6 +9,8 @@
 * Schedules (``qc18.train.lr_lambdas``): main (and the BN Adam) = linear warmup over
   ``int(min(warmup_epochs, epochs / 10) * steps_per_epoch)`` steps, then cosine over the whole stage (not shifted by
   the warmup); ``theta`` = the same cosine without warmup.
+* Opt-in variations (defaults = the source): linear ``theta`` warmup, a constant ``theta`` LR scale (0 freezes it), the
+  schedule continued over several stages (``offset`` / ``total``), the optimiser state carried across stages.
 
 The source steps two (three) ``torch.optim`` optimisers; :class:`ChainedOptimizer` presents them to the engine as one
 (shared parameter-group dicts, so LR changes and the GradScaler reach the inner optimisers).
@@ -76,10 +78,34 @@ def build_qc_optimizer(model: nn.Module, optim: OptimConfig, qlr: float, qwd: fl
     return ChainedOptimizer(optimizers)
 
 
-def qc_lr_lambdas(optimizer: ChainedOptimizer, epochs: int, steps_per_epoch: int,
-                  warmup_epochs: float) -> list[Callable[[int], float]]:
+def qc_lr_lambdas(optimizer: ChainedOptimizer, epochs: int, steps_per_epoch: int, warmup_epochs: float, *,
+                  theta_warmup_epochs: float = 0.0, theta_scale: float = 1.0, offset: int = 0,
+                  total_epochs: int | None = None) -> list[Callable[[int], float]]:
     """Per-group LR multipliers of :func:`build_qc_optimizer`'s optimiser: the source's warmup + cosine for every group
-    but the last (``theta``, cosine only)."""
-    main, cosine = lr_lambdas(epochs, steps_per_epoch, warmup_epochs)
-    return [main] * (len(optimizer.param_groups) - 1) + [cosine]
+    but the last (``theta``, cosine only).
 
+    Opt-in (defaults give the source's schedules exactly): ``theta_warmup_epochs`` linear warmup of ``theta`` over
+    ``int(theta_warmup_epochs * steps_per_epoch)`` steps; ``theta_scale`` constant factor on ``theta``'s LR;
+    ``total_epochs`` / ``offset``: the cosine spans ``total_epochs`` and this stage starts ``offset`` steps into it
+    (a schedule continued across stages; the warmups then act at the start of the run only).
+    """
+    main, cosine = lr_lambdas(total_epochs or epochs, steps_per_epoch, warmup_epochs)
+    warm = int(theta_warmup_epochs * steps_per_epoch)
+    theta = cosine if not warm else (lambda t: (t + 1) / warm if t < warm else cosine(t))
+    if theta_scale != 1.0:
+        theta = (lambda f: lambda t: theta_scale * f(t))(theta)
+    shift = (lambda f: lambda t: f(t + offset)) if offset else (lambda f: f)
+    return [shift(main)] * (len(optimizer.param_groups) - 1) + [shift(theta)]
+
+
+def carry_optimizer_state(old: ChainedOptimizer, new: ChainedOptimizer) -> int:
+    """Hand the state (momentum / Adam moments) of every parameter ``old`` and ``new`` share to ``new``; returns how
+    many parameters got state (parameters new to ``new``, e.g. BinAct thresholds, start fresh)."""
+    carried = 0
+    for before, after in zip(old.optimizers, new.optimizers, strict=True):
+        for group in after.param_groups:
+            for param in group["params"]:
+                if param in before.state:
+                    after.state[param] = before.state[param]
+                    carried += 1
+    return carried

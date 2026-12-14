@@ -33,7 +33,7 @@ import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import torch
 from torch import Tensor, nn
@@ -48,8 +48,9 @@ from ...models.registry import ModelSpec
 from ..base import Method, Stage, TrainContext
 from ..layers import replace_layers
 from ..registry import register
+from .diagnostics import cosine, main_weights, theta_norm
 from .layer import QCConv, convs_read_by_batchnorm, qc_layers, qc_proof, qc_unit
-from .optim import build_qc_optimizer, qc_lr_lambdas
+from .optim import build_qc_optimizer, carry_optimizer_state, qc_lr_lambdas
 from .wiring import make_binact, wire_binary_inputs
 
 
@@ -74,13 +75,20 @@ class QCParams:
     bn_lr: float = 1.0e-3  # --bn-lr
     bn_recal_images: int = 10_000  # --recal: unaugmented training images for BatchNorm recalibration (0: off)
     bn_recal_batch: int = 500  # qc18.train.recal_bn batch size
+    # Opt-in experiment knobs (defaults = the source recipe, runs unchanged):
+    theta_warmup_epochs: float = 0.0  # linear warmup of theta's AdamW over this many epochs at the start of every stage
+    carry_state: bool = False  # stage switch: keep optimiser state and continue the LR schedules (one cosine over all stages)
+    freeze_theta_bin: bool = False  # theta's LR is 0 during stage 2 (``bin``)
+    bin_qlr_mult: float = 1.0  # factor on qlr during stage 2 (``bin``)
+    diagnostics: bool = False  # log diag/cos_to_init and diag/theta_norm per epoch, and an epoch -1 evaluation
 
     def __post_init__(self) -> None:
         checks = {"estimator": self.estimator in ("ste", "gibbs"),
                   "tau_sched": self.tau_sched in ("geometric", "cosine"),
                   "stage1_fraction": 0 < self.stage1_fraction <= 1, "bn_opt": self.bn_opt in ("sgd", "adam"),
                   "ste": self.ste in ("clip", "approx", "bussgang", "stein"), "b": self.b >= 2,
-                  "bn_recal": self.bn_recal_images >= 0 and self.bn_recal_batch > 0}
+                  "bn_recal": self.bn_recal_images >= 0 and self.bn_recal_batch > 0,
+                  "theta_warmup_epochs": self.theta_warmup_epochs >= 0, "bin_qlr_mult": self.bin_qlr_mult >= 0}
         bad = [k for k, ok in checks.items() if not ok]
         if bad:
             raise ValueError(f"invalid QC parameter(s) {bad}: {self}")
@@ -156,6 +164,9 @@ class QCMethod(Method):
         self._snapshot: list[Tensor] = []
         self._flip_rate = math.nan
         self._recal_loader: DataLoader | None = None
+        self._stage = 0  # stage of the latest ``prepare`` (precedes that stage's optimiser / scheduler)
+        self._previous_optimizer: torch.optim.Optimizer | None = None  # stage 1's, kept for ``carry_state``
+        self._init_weights: Tensor | None = None  # ``diagnostics``: main weights when training starts
 
     # ------------------------------------------------------------------------------------------- structure
     def stages(self) -> list[Stage]:
@@ -170,6 +181,7 @@ class QCMethod(Method):
 
     def prepare(self, model: nn.Module, stage: int) -> nn.Module:
         p = self.params
+        self._stage = stage
         if stage == 0:
             names = self.target_layers(model)
             convs = [n for n in names if isinstance(model.get_submodule(n), nn.Conv2d)]
@@ -192,16 +204,31 @@ class QCMethod(Method):
     # ------------------------------------------------------------------------------------------- optimisation
     def build_optimizer(self, model: nn.Module, optim: OptimConfig) -> torch.optim.Optimizer:
         p = self.params
-        return build_qc_optimizer(model, optim, p.qlr, p.qwd, p.bn_opt, p.bn_lr)
+        optimizer = build_qc_optimizer(model, optim, p.qlr, p.qwd, p.bn_opt, p.bn_lr)
+        if self._previous_optimizer is not None and self._stage > 0:
+            carry_optimizer_state(self._previous_optimizer, optimizer)
+        self._previous_optimizer = None
+        return optimizer
 
     def build_scheduler(self, optimizer: torch.optim.Optimizer, stage: Stage,
                         steps_per_epoch: int) -> torch.optim.lr_scheduler.LRScheduler:
         if stage.sched.name != "cosine" or stage.sched.min_lr != 0:
             raise ValueError("QC uses the source's warmup + cosine-to-0 schedule (sched.name=cosine, min_lr=0)")
+        p, stages = self.params, self.stages()
+        binary = self._stage > 0  # stage 2 (``bin``)
+        scale = 0.0 if binary and p.freeze_theta_bin else p.bin_qlr_mult if binary else 1.0
+        kwargs = {"theta_warmup_epochs": p.theta_warmup_epochs, "theta_scale": scale}
+        if p.carry_state:  # one schedule over all stages
+            kwargs |= {"offset": sum(s.epochs for s in stages[: self._stage]) * steps_per_epoch,
+                       "total_epochs": sum(s.epochs for s in stages)}
         return torch.optim.lr_scheduler.LambdaLR(
-            optimizer, qc_lr_lambdas(optimizer, stage.epochs, steps_per_epoch, stage.sched.warmup_epochs))
+            optimizer, qc_lr_lambdas(optimizer, stage.epochs, steps_per_epoch, stage.sched.warmup_epochs, **kwargs))
 
     # ------------------------------------------------------------------------------------------- hooks
+    def on_stage_start(self, ctx: TrainContext) -> None:
+        if self.params.diagnostics and ctx.stage_index == 0:
+            self._init_weights = main_weights(ctx.model)
+
     def on_epoch_start(self, ctx: TrainContext) -> None:
         p, layers = self.params, qc_layers(ctx.model)
         first = sum(s.epochs for s in self.stages()[: ctx.stage_index])
@@ -212,6 +239,8 @@ class QCMethod(Method):
         self._snapshot = [layer.v.clone() for _, layer in layers]
 
     def on_epoch_end(self, ctx: TrainContext) -> None:
+        if self.params.carry_state and ctx.stage_index == 0:
+            self._previous_optimizer = ctx.optimizer
         layers = [layer for _, layer in qc_layers(ctx.model)]
         for layer in layers:
             layer.refresh()
@@ -228,6 +257,19 @@ class QCMethod(Method):
         return self._recal_loader
 
     # ------------------------------------------------------------------------------------------- reporting
+    def evaluates_initial_state(self) -> bool:
+        return self.params.diagnostics
+
+    def state_dict(self) -> dict[str, Any]:
+        state = super().state_dict()
+        if self._init_weights is not None:
+            state["init_weights"] = self._init_weights
+        return state
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        super().load_state_dict(state)
+        self._init_weights = state.get("init_weights")
+
     @torch.no_grad()
     def stats(self, model: nn.Module) -> dict[str, float]:
         """QC coefficient / block occupancy, flip rate of ``v``, QC proof; stage 2: ones fraction per QC-conv input
@@ -242,6 +284,9 @@ class QCMethod(Method):
             out[f"coef_nonzero/{name}"] = proof["nonzero_coefs"] / proof["coefs"]
         out.update({"coef_nonzero": nonzero / coefs, "coef_zero": 1 - nonzero / coefs,
                     "block_nonzero": used_blocks / blocks, "shifts_per_block": nonzero / blocks, "qc_proof": 1.0})
+        if self.params.diagnostics and self._init_weights is not None:
+            out["diag/cos_to_init"] = cosine(main_weights(model), self._init_weights)
+            out["diag/theta_norm"] = theta_norm(model)
         fractions = self.monitor.fractions()
         if fractions:
             for name, (ones, _) in fractions.items():

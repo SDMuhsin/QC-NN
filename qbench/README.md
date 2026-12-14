@@ -324,7 +324,12 @@ Every epoch, as `qc18.train.main`: tau from the tau schedule (Gibbs estimator on
 unaugmented training images (`bn_recal_images`; a class-balanced random subset fixed by `data.split_seed`; batches of 500,
 exact average) before validation.  The best
 checkpoint is chosen among stage-2 epochs only.  Options (off in the final recipe): `fp_blocks` (`--fp-blocks`),
-`bn_opt=adam` (`--bn-opt`), `estimator=gibbs`, `ste` shapes, `stage1_fraction=1` (QC weights only).  `stats()`:
+`bn_opt=adam` (`--bn-opt`), `estimator=gibbs`, `ste` shapes, `stage1_fraction=1` (QC weights only).  Experiment knobs
+(defaults = the final recipe, runs unchanged): `theta_warmup_epochs` (linear warmup of theta's AdamW at the start of every
+stage), `carry_state` (stage switch keeps the optimiser state and continues one cosine over all stages; a resume exactly at
+the stage boundary restarts the moments), `freeze_theta_bin` / `bin_qlr_mult` (theta's LR in stage 2: 0 / x mult),
+`diagnostics` (per-epoch `diag/cos_to_init`, `diag/theta_norm`, and an `epoch: -1` record, the validation of the
+network before the first step, in `metrics.jsonl`; `RunDir.records()` skips it).  `stats()`:
 coefficient / block occupancy (`coef_nonzero`, `coef_zero`, `block_nonzero`, `shifts_per_block`, per layer),
 `flip_rate` of `v` per epoch, `qc_proof` (every layer proven QC every epoch, else the run fails), stage 2: fraction of
 ones of every QC-conv input (`ones/<layer>`, mean `ones`; eval mode over the epoch's validation pass), `nonbinary_input_frac` (max over binary inputs; 0) and
