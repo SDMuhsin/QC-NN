@@ -1,4 +1,4 @@
-"""Command line: ``python -m qbench {train,eval,bench,grid,report,search} ...``.
+"""Command line: ``python -m qbench {train,eval,bench,grid,report,search,final} ...``.
 
     python -m qbench train [-c FILE.yaml ...] key.sub=value ...    # new run (presets + files + overrides)
     python -m qbench train --resume RUN_DIR                         # continue RUN_DIR from checkpoints/last.pt
@@ -8,6 +8,8 @@
     python -m qbench report SPEC.yaml                # summary table + anomaly checks of a grid
     python -m qbench search gen SPEC.yaml OUT_DIR    # random search: trials.csv + one hardcoded sbatch script per job
     python -m qbench search collect SPEC.yaml OUT.csv   # its results (read-only), one row per trial
+    python -m qbench final collect ROOT OUT.csv      # final runs ROOT/<dataset>/<model>/<method>/s<seed>: one row per run
+    python -m qbench final stats IN.csv OUT.md       # pre-registered paired analysis of that CSV
 """
 from __future__ import annotations
 
@@ -113,6 +115,17 @@ def _search(args: argparse.Namespace) -> None:
         print(f"{len(rows)} trials, {sum(r['status'] == 'done' for r in rows)} done -> {args.out}")
 
 
+def _final(args: argparse.Namespace) -> None:
+    from .report import final_runs, paired_stats
+
+    if args.action == "collect":
+        rows = final_runs.collect(Path(args.src), args.dataset, args.model, args.methods, args.seeds, Path(args.out))
+        print(f"{len(rows)} runs -> {args.out}")
+    else:
+        Path(args.out).write_text(paired_stats.render(final_runs.read_csv(Path(args.src))))
+        print(f"-> {args.out}")
+
+
 def main(argv: list[str] | None = None) -> None:
     """Entry point."""
     parser = argparse.ArgumentParser(prog="qbench", description=__doc__,
@@ -156,6 +169,16 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("spec", help="search spec YAML (configs/search/*.yaml)")
     p.add_argument("out")
     p.set_defaults(fn=_search)
+
+    p = sub.add_parser("final", help="final runs: collect them into a CSV, or run the paired analysis of that CSV")
+    p.add_argument("action", choices=["collect", "stats"])
+    p.add_argument("src", help="collect: the final out_root; stats: the collected CSV")
+    p.add_argument("out", help="collect: the CSV to write; stats: the Markdown file to write")
+    p.add_argument("--dataset", default="cifar10")
+    p.add_argument("--model", default="resnet18")
+    p.add_argument("--methods", nargs="+", default=["fp", "ttq", "attq", "pttq", "ema_pttq", "qc", "qc_a32", "cyclebnn", "esbnn"])
+    p.add_argument("--seeds", nargs="+", type=int, default=list(range(100, 110)))
+    p.set_defaults(fn=_final)
 
     args = parser.parse_args(argv)
     _exit_on_sigterm()  # the grid scheduler installs its own handler (stop launching, forward SIGTERM to its jobs)
