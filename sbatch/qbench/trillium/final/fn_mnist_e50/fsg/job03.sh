@@ -1,0 +1,31 @@
+#!/bin/bash
+#SBATCH --account=def-seokbum
+#SBATCH --gpus-per-node=1
+#SBATCH --time=03:00:00
+#SBATCH --job-name=fin_fnmnist_fsg_j03
+#SBATCH --output=/scratch/sdmuhsin/logs/%x_%j.out
+
+# final / fn_mnist_e50 / fsg, job 3: seed 103 (1 concurrent on the one GPU), 50 epochs on mnist, then the official-test
+# evaluation of the best and last checkpoint. Needs fp/s100 checkpoint (fp/job00.sh).
+# The train line is its source trial's line (hpsearch/fsg/fasternet_t0_bn/fsg/job02.sh, fasternet_t0_bn/fsg/t02) with only data.name, train.epochs, train.seed, run.out_root, run.name, model.init/distill.teacher (CIFAR-10 10-epoch fp checkpoint -> mnist 50-epoch fp seed 100 checkpoint) changed; every value is hardcoded.
+
+SNAP=/project/def-seokbum/sdmuhsin/qc-nn/ce0a231
+VENV=/scratch/sdmuhsin/qbench_venv
+
+module load python/3.12.4
+source $VENV/bin/activate
+cd $SNAP
+export PYTHONPATH=$SNAP
+export PYTHONDONTWRITEBYTECODE=1   # project space is read-only on compute nodes
+export TORCH_HOME=/scratch/sdmuhsin/cache/torch
+export MPLCONFIGDIR=/scratch/sdmuhsin/cache/mpl
+export XDG_CACHE_HOME=/scratch/sdmuhsin/cache
+export TRITON_CACHE_DIR=/scratch/sdmuhsin/cache/triton
+
+cat $SNAP/VERSION
+hostname
+
+python -m qbench train data.name=mnist model.name=fasternet_t0_bn method.name=fsg train.epochs=50 run.out_root=/scratch/sdmuhsin/qbench_runs/final/fn_mnist_e50 run.name=fsg/s103 data.num_workers=4 train.seed=103 data.root=/scratch/sdmuhsin/data data.num_workers=4 distill.enabled=true model.init=/scratch/sdmuhsin/qbench_runs/final/fn_mnist_e50/mnist/fasternet_t0_bn/fp/s100/checkpoints/best.pt distill.teacher=/scratch/sdmuhsin/qbench_runs/final/fn_mnist_e50/mnist/fasternet_t0_bn/fp/s100/checkpoints/best.pt method.params.length=1 method.params.meta_amp=true optim.lr=0.0009635 method.params.fast_lr=0.02638 &
+wait
+python -m qbench eval /scratch/sdmuhsin/qbench_runs/final/fn_mnist_e50/mnist/fasternet_t0_bn/fsg/s103 --split test --ckpt best
+python -m qbench eval /scratch/sdmuhsin/qbench_runs/final/fn_mnist_e50/mnist/fasternet_t0_bn/fsg/s103 --split test --ckpt last

@@ -1,0 +1,31 @@
+#!/bin/bash
+#SBATCH --account=def-seokbum
+#SBATCH --gpus-per-node=1
+#SBATCH --time=20:40:00
+#SBATCH --job-name=fin_bnmnist_fsg_j04
+#SBATCH --output=/scratch/sdmuhsin/logs/%x_%j.out
+
+# final / bn_mnist_e50 / fsg, job 4: seed 104 (1 concurrent on the one GPU), 50 epochs on mnist, then the official-test
+# evaluation of the best and last checkpoint. Needs fp/s100 checkpoint (fp/job00.sh).
+# The train line is its source trial's line (hpsearch/fsg/bnext_tiny/fsg/job04.sh, bnext_tiny/fsg/t04) with only data.name, train.epochs, train.seed, run.out_root, run.name, model.init/distill.teacher (CIFAR-10 10-epoch fp checkpoint -> mnist 50-epoch fp seed 100 checkpoint) changed; every value is hardcoded.
+
+SNAP=/project/def-seokbum/sdmuhsin/qc-nn/ce0a231
+VENV=/scratch/sdmuhsin/qbench_venv
+
+module load python/3.12.4
+source $VENV/bin/activate
+cd $SNAP
+export PYTHONPATH=$SNAP
+export PYTHONDONTWRITEBYTECODE=1   # project space is read-only on compute nodes
+export TORCH_HOME=/scratch/sdmuhsin/cache/torch
+export MPLCONFIGDIR=/scratch/sdmuhsin/cache/mpl
+export XDG_CACHE_HOME=/scratch/sdmuhsin/cache
+export TRITON_CACHE_DIR=/scratch/sdmuhsin/cache/triton
+
+cat $SNAP/VERSION
+hostname
+
+python -m qbench train data.name=mnist model.name=bnext_tiny method.name=fsg train.epochs=50 run.out_root=/scratch/sdmuhsin/qbench_runs/final/bn_mnist_e50 run.name=fsg/s104 data.num_workers=4 train.seed=104 data.root=/scratch/sdmuhsin/data data.num_workers=4 distill.enabled=true model.init=/scratch/sdmuhsin/qbench_runs/final/bn_mnist_e50/mnist/bnext_tiny/fp/s100/checkpoints/best.pt distill.teacher=/scratch/sdmuhsin/qbench_runs/final/bn_mnist_e50/mnist/bnext_tiny/fp/s100/checkpoints/best.pt method.params.length=1 method.params.meta_amp=true optim.lr=0.002333 method.params.fast_lr=0.005663 &
+wait
+python -m qbench eval /scratch/sdmuhsin/qbench_runs/final/bn_mnist_e50/mnist/bnext_tiny/fsg/s104 --split test --ckpt best
+python -m qbench eval /scratch/sdmuhsin/qbench_runs/final/bn_mnist_e50/mnist/bnext_tiny/fsg/s104 --split test --ckpt last
