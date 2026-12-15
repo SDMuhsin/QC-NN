@@ -21,6 +21,11 @@ from ..config import REPO_ROOT, Config
 from .meta import env_info, git_info
 
 
+def summary_dict(best: dict[str, Any], last_val: dict[str, float], epoch: int) -> dict[str, Any]:
+    """Content of ``summary.json``: the best validation result and the last epoch's."""
+    return {"best": best, "last": {"epoch": epoch, **{f"val_{k}": v for k, v in last_val.items()}}}
+
+
 class RunDir:
     """Paths and writers of one run directory."""
 

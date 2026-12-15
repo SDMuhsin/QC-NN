@@ -8,6 +8,11 @@ from typing import Any
 import torch
 
 
+def weights_state(model: torch.nn.Module, method: Any, stage: int, epoch: int) -> dict[str, Any]:
+    """The part of a checkpoint that ``qbench eval``, ``model.init`` and ``distill.teacher`` read."""
+    return {"model": model.state_dict(), "method": method.state_dict(), "stage": stage, "epoch": epoch}
+
+
 def save_checkpoint(path: Path, state: dict[str, Any]) -> None:
     """Atomic save (write to a temporary file, then rename)."""
     path.parent.mkdir(parents=True, exist_ok=True)

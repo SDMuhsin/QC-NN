@@ -19,9 +19,9 @@ from ..data import BatchToDevice, TrainData, build_train_data
 from ..distill import Distiller, build_feature_terms, load_teacher, teacher_path
 from ..methods import Method, StepOutput, TrainContext, build_method
 from ..models import build_model, get_model_spec
-from ..results.rundir import RunDir
+from ..results.rundir import RunDir, summary_dict
 from .amp import autocast, grad_scaler
-from .checkpoint import load_checkpoint, save_checkpoint
+from .checkpoint import load_checkpoint, save_checkpoint, weights_state
 from .evaluate import evaluate
 from .metrics import RunningSums, topk_correct
 from .seed import rng_state, seed_everything, set_rng_state
@@ -131,7 +131,7 @@ class Trainer:
                   "train_img_s": images / train_s, "epoch_time_s": time.time() - t0}
         # Metrics before the checkpoint: a run stopped in between resumes at this epoch and truncates its record.
         run.log_epoch(record)
-        run.write_json("summary.json", self._summary_dict(val, epoch))
+        run.write_json("summary.json", summary_dict(self.best, val, epoch))
         self._save(run, epoch, is_best)
         print(f"epoch {epoch} [{ctx.stage.name}] train loss {train['loss']:.4f} acc {train['acc1']:.2f} | "
               f"val loss {val['loss']:.4f} acc1 {val['acc1']:.2f} acc5 {val['acc5']:.2f} | "
@@ -184,16 +184,12 @@ class Trainer:
     # ------------------------------------------------------------------------------------------- state
     def _save(self, run: RunDir, epoch: int, is_best: bool) -> None:
         ctx = self.ctx
-        weights = {"model": self.model.state_dict(), "method": self.method.state_dict(), "stage": ctx.stage_index,
-                   "epoch": epoch}
+        weights = weights_state(self.model, self.method, ctx.stage_index, epoch)
         if is_best:  # first: last.pt records the new best, so a stop in between must not leave best.pt behind it
             save_checkpoint(run.checkpoints / "best.pt", {**weights, "val": self.best})
         save_checkpoint(run.checkpoints / "last.pt",
                         {**weights, "optimizer": ctx.optimizer.state_dict(), "scheduler": ctx.scheduler.state_dict(),
                          "scaler": self.scaler.state_dict(), "rng": rng_state(), "best": self.best})
-
-    def _summary_dict(self, last_val: dict[str, float], epoch: int) -> dict[str, Any]:
-        return {"best": self.best, "last": {"epoch": epoch, **{f"val_{k}": v for k, v in last_val.items()}}}
 
     def _summary(self, run: RunDir) -> dict[str, Any]:
         return json.loads(run.summary.read_text())

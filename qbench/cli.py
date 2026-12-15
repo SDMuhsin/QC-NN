@@ -1,6 +1,7 @@
-"""Command line: ``python -m qbench {train,eval,bench,grid,report,search,final} ...``.
+"""Command line: ``python -m qbench {train,eval,pretrained,bench,grid,report,search,final} ...``.
 
     python -m qbench train [-c FILE.yaml ...] key.sub=value ...    # new run (presets + files + overrides)
+    python -m qbench pretrained [-c FILE.yaml ...] key.sub=value ...   # torchvision weights as an FP run (ImageNet resnet18)
     python -m qbench train --resume RUN_DIR                         # continue RUN_DIR from checkpoints/last.pt
     python -m qbench eval RUN_DIR --split val|test [--ckpt best|last]
     python -m qbench bench [-c FILE.yaml ...] key.sub=value ... [--iters 300]
@@ -61,6 +62,13 @@ def _eval(args: argparse.Namespace) -> None:
     from .engine.run_eval import evaluate_run
 
     print(json.dumps(evaluate_run(Path(args.run), args.split, args.ckpt, _device()), indent=2))
+
+
+def _pretrained(args: argparse.Namespace) -> None:
+    from .engine.pretrained import torchvision_state, write_pretrained_run
+
+    cfg = _resolve(args)
+    print(json.dumps(write_pretrained_run(cfg, _device(), torchvision_state(cfg.model.name)), indent=2))
 
 
 def _bench(args: argparse.Namespace) -> None:
@@ -147,6 +155,10 @@ def main(argv: list[str] | None = None) -> None:
                    help="val = held-out validation split; test = official test set (final evaluation only)")
     p.add_argument("--ckpt", choices=["best", "last"], default="best")
     p.set_defaults(fn=_eval)
+
+    p = sub.add_parser("pretrained", help="run directory for torchvision's pretrained weights (FP row, init, teacher)")
+    add_config_args(p)
+    p.set_defaults(fn=_pretrained)
 
     p = sub.add_parser("bench", help="measure loader / step / end-to-end training throughput")
     add_config_args(p)
