@@ -1,5 +1,5 @@
 #!/bin/bash
-# Submit the whole r18_mnist_e50 batch: fp seed 100 first, everything else after it succeeds, fsg last.
+# Submit the whole r18_mnist_e50 batch: fp seed 100 first, everything else after it succeeds.
 cd "$(dirname "$0")" || exit 1
 FP=$(sbatch --parsable fp/job00.sh)
 echo "fp/job00.sh $FP"
@@ -41,13 +41,3 @@ echo "esbnn/job00.sh $(sbatch --parsable --dependency=afterok:$FP esbnn/job00.sh
 echo "esbnn/job01.sh $(sbatch --parsable --dependency=afterok:$FP esbnn/job01.sh)"
 echo "esbnn/job02.sh $(sbatch --parsable --dependency=afterok:$FP esbnn/job02.sh)"
 echo "esbnn/job03.sh $(sbatch --parsable --dependency=afterok:$FP esbnn/job03.sh)"
-echo "fsg/job00.sh $(sbatch --parsable --dependency=afterok:$FP fsg/job00.sh)"
-echo "fsg/job01.sh $(sbatch --parsable --dependency=afterok:$FP fsg/job01.sh)"
-echo "fsg/job02.sh $(sbatch --parsable --dependency=afterok:$FP fsg/job02.sh)"
-echo "fsg/job03.sh $(sbatch --parsable --dependency=afterok:$FP fsg/job03.sh)"
-echo "fsg/job04.sh $(sbatch --parsable --dependency=afterok:$FP fsg/job04.sh)"
-echo "fsg/job05.sh $(sbatch --parsable --dependency=afterok:$FP fsg/job05.sh)"
-echo "fsg/job06.sh $(sbatch --parsable --dependency=afterok:$FP fsg/job06.sh)"
-echo "fsg/job07.sh $(sbatch --parsable --dependency=afterok:$FP fsg/job07.sh)"
-echo "fsg/job08.sh $(sbatch --parsable --dependency=afterok:$FP fsg/job08.sh)"
-echo "fsg/job09.sh $(sbatch --parsable --dependency=afterok:$FP fsg/job09.sh)"
