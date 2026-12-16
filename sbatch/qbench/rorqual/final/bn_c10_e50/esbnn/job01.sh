@@ -3,7 +3,7 @@
 #SBATCH --gpus-per-node=1
 #SBATCH --cpus-per-task=12
 #SBATCH --mem=64G
-#SBATCH --time=01:20:00
+#SBATCH --time=02:40:00
 #SBATCH --job-name=fin_bnc10_esbnn_j01
 #SBATCH --output=/scratch/sdmuhsin/logs/%x_%j.out
 
