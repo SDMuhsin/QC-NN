@@ -1,0 +1,169 @@
+"""Every benchmark arm on PlainUSR-M: it converts exactly the 25 body convs, runs forward, and one training step."""
+import copy
+
+import pytest
+import torch
+from torch import nn
+
+from qbench.methods.base import StepOutput, TrainContext
+from srbench.methods import (ARMS, SRESBNN, SRQC, body_layer_count, build_sr_method, ls_scale, make_config,
+                             stabilize_softpool)
+from srbench.model import PlainUSR, SoftPooling2D
+
+# arm -> number of body-conv inputs binarized by the method (0: full-precision activations)
+BINARIZED_INPUTS = {"fp": 0, "qc_a32": 0, "qc": 25, "ttq": 0, "attq": 0, "pttq": 0, "ema_pttq": 0, "esbnn": 25,
+                    "cyclebnn": 25}
+
+
+def _ctx(method, model, cfg, chunk):
+    ctx = TrainContext(cfg, model, torch.device("cpu"), steps_per_epoch=chunk)
+    return ctx
+
+
+def _quantized_convs(method_name, model):
+    """Names of the body convs (by the original names) that the method changed, found by module type."""
+    from qbench.methods.binary.cyclebnn import CycleConv
+    from qbench.methods.qc.layer import QCConv
+    from qbench.methods.ternary.layer import TernaryLayer
+    from qbench.third_party.esbnn.bnext_rep_ops import HardBinaryConv
+    kind = {"ttq": TernaryLayer, "attq": TernaryLayer, "pttq": TernaryLayer, "ema_pttq": TernaryLayer,
+            "cyclebnn": CycleConv, "esbnn": HardBinaryConv, "qc": QCConv, "qc_a32": QCConv}.get(method_name)
+    return [n for n, m in model.named_modules() if kind and isinstance(m, kind)]
+
+
+def _binarized_inputs(model):
+    """Modules that binarize / quantize an activation: qc's ``BinAct``, ES-BNN's ``HardSign``, CycleBNN's input quantizer."""
+    from qbench.third_party.esbnn.bnext_rep_ops import HardSign
+    from qc18b.binact import BinAct
+    return [n for n, m in model.named_modules()
+            if isinstance(m, (BinAct, HardSign)) or (n and hasattr(m, "quantize_input"))]
+
+
+def test_stable_softpool_equals_plain_and_survives_large_inputs():
+    x = torch.randn(2, 4, 20, 23) * 3
+    plain = SoftPooling2D(7, stride=3)
+    stable = stabilize_softpool(nn.Sequential(plain))[0]
+    assert torch.allclose(plain(x), stable(x), atol=1e-5)
+    assert torch.isfinite(stable(x * 1000)).all() and not torch.isfinite(plain(x * 1000)).all()
+
+
+def test_body_layer_count_is_25():
+    assert body_layer_count(PlainUSR()) == 25
+
+
+@pytest.mark.parametrize("method_name", ARMS)
+def test_method_converts_25_body_convs_forward_and_backward(method_name):
+    torch.manual_seed(0)
+    chunk = 4
+    cfg = make_config(method_name, iters=8, chunk=chunk, warmup=2)
+    method = build_sr_method(cfg)
+    assert not (method_name == "esbnn") or isinstance(method, SRESBNN)
+    assert not (method_name == "qc") or isinstance(method, SRQC)
+    model = stabilize_softpool(PlainUSR())
+    head_w, tail_w = model.head.weight.clone(), model.tail[0].weight.clone()
+    stages = method.stages()
+    ctx = _ctx(method, model, cfg, chunk)
+    for si, stage in enumerate(stages):
+        model = method.prepare(model, si)
+        ctx.model, ctx.stage_index, ctx.stage = model, si, stage
+        ctx.optimizer = method.build_optimizer(model, stage.optim)
+        ctx.scheduler = method.build_scheduler(ctx.optimizer, stage, chunk)
+        method.on_stage_start(ctx)
+    assert len(_quantized_convs(method_name, model)) == (0 if method_name == "fp" else 25)
+    assert len(_binarized_inputs(model)) == BINARIZED_INPUTS[method_name]       # ternary / fp / qc_a32: none
+    if method_name == "cyclebnn":                                  # the vendored CycleBNN code calls ``.cuda()``
+        if not torch.cuda.is_available():
+            pytest.skip("CycleBNN's vendored quantizer needs CUDA (conversion checked above)")
+        model.to("cuda:0")
+        ctx.device = torch.device("cuda:0")
+    dev = ctx.device
+    ctx.epoch = 0
+    model.train()
+    method.on_epoch_start(ctx)
+    x, y = torch.rand(2, 3, 16, 16, device=dev), torch.rand(2, 3, 64, 64, device=dev)
+    method.on_step_start(ctx)
+    called = []
+    if method_name == "cyclebnn":                                  # its input quantizers are inside the conv forward
+        for _, m in model.named_modules():
+            if hasattr(m, "quantize_input"):
+                m.quantize_input.register_forward_hook(lambda *_: called.append(1))
+    pred = model(x)
+    assert len(called) == (25 if method_name == "cyclebnn" else 0)
+    assert pred.shape == y.shape
+    loss = (pred - y).abs().mean() + sum(method.loss_terms(ctx, StepOutput(x, y, pred)).values())
+    ctx.optimizer.zero_grad(set_to_none=True)
+    loss.backward()
+    method.after_backward(ctx)
+    ctx.optimizer.step()
+    ctx.scheduler.step()
+    method.on_step_end(ctx)
+    assert torch.isfinite(loss)
+    head = model.head.inner if hasattr(model.head, "inner") else model.head
+    tail = model.tail[0].inner if hasattr(model.tail[0], "inner") else model.tail[0]
+    assert isinstance(head, nn.Conv2d) and isinstance(tail, nn.Conv2d)         # head and tail stay full precision
+    assert head.weight.shape == head_w.shape and tail.weight.shape == tail_w.shape
+    model.eval()
+    assert model(x).shape == y.shape
+
+
+def test_qc_two_stages_binarize_body_inputs():
+    cfg = make_config("qc", iters=8, chunk=4, warmup=2)
+    method = build_sr_method(cfg)
+    assert [s.name for s in method.stages()] == ["s8kd", "bin"]
+    model = stabilize_softpool(PlainUSR())
+    for si in range(2):
+        model = method.prepare(model, si)
+    from qc18b.binact import BinAct
+    assert sum(isinstance(m, BinAct) for m in model.modules()) == 25
+
+
+def test_qc_a32_is_one_stage_without_binary_inputs():
+    method = build_sr_method(make_config("qc_a32", iters=8, chunk=4, warmup=2))
+    assert [s.name for s in method.stages()] == ["s8kd"]
+
+
+def test_qc_conversion_keeps_fp_bias_and_scale():
+    """The converted net (real QC weights ``Q``, nothing overridden) has gamma == ``ls_scale(W, Q)``, beta == the fp bias,
+    and in eval mode equals the reference net whose body convs are ``conv(x, gamma * Q) + bias``."""
+    torch.manual_seed(0)
+    fp = stabilize_softpool(PlainUSR())
+    for p in fp.parameters():
+        p.data.add_(0.05 * torch.randn_like(p))                    # non-zero biases and generic weights
+    converted = copy.deepcopy(fp)
+    reference = copy.deepcopy(fp)
+    method = build_sr_method(make_config("qc_a32", iters=8, chunk=4, warmup=2))
+    converted = method.prepare(converted, 0)
+    for n in method.positions:
+        w, bias = fp.get_submodule(n).weight.detach(), fp.get_submodule(n).bias.detach()
+        conv_q, bn = converted.get_submodule(n)
+        conv_q.eval()
+        q = conv_q.get_weight().detach()
+        assert float(bias.abs().max()) > 0 and bool((q != 0).any())
+        assert torch.equal(bn.weight.detach(), ls_scale(w, q))                   # gamma constrained to the LS scale
+        assert torch.equal(bn.bias.detach(), bias) and torch.equal(bn.running_mean, torch.zeros_like(bias))
+        ref = reference.get_submodule(n)
+        ref.weight.data.copy_(bn.weight.detach()[:, None, None, None] * q)
+    reference.eval()
+    converted.eval()
+    x = torch.rand(1, 3, 24, 24)
+    assert torch.allclose(converted(x), reference(x), atol=1e-4, rtol=1e-4)
+
+
+def test_qc_conversion_scale_is_least_squares():
+    method = build_sr_method(make_config("qc_a32", iters=8, chunk=4, warmup=2))
+    fp = stabilize_softpool(PlainUSR())
+    converted = method.prepare(copy.deepcopy(fp), 0)
+    n = method.positions[0]
+    w, (conv_q, bn) = fp.get_submodule(n).weight.detach(), converted.get_submodule(n)
+    conv_q.eval()
+    q = conv_q.get_weight().detach()
+    for r in range(w.shape[0]):
+        err = lambda t: float(((w[r] - t * q[r]) ** 2).sum())
+        s = bn.weight[r].item()
+        assert err(s) <= err(s * 1.05) + 1e-9 and err(s) <= err(s * 0.95) + 1e-9
+
+
+def test_esbnn_widths():
+    cfg = make_config("esbnn", iters=8, chunk=4, warmup=2)
+    model = build_sr_method(cfg).prepare(stabilize_softpool(PlainUSR()), 0)
+    assert model.im_feat == (96, 64, 32)
