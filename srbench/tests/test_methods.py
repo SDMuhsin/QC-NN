@@ -7,7 +7,7 @@ from torch import nn
 
 from qbench.methods.base import StepOutput, TrainContext
 from srbench.methods import (ARMS, SRESBNN, SRQC, body_layer_count, build_sr_method, ls_scale, make_config,
-                             stabilize_softpool)
+                             sr_spec, stabilize_softpool)
 from srbench.model import PlainUSR, SoftPooling2D
 
 # arm -> number of body-conv inputs binarized by the method (0: full-precision activations)
@@ -161,6 +161,98 @@ def test_qc_conversion_scale_is_least_squares():
         err = lambda t: float(((w[r] - t * q[r]) ** 2).sum())
         s = bn.weight[r].item()
         assert err(s) <= err(s * 1.05) + 1e-9 and err(s) <= err(s * 0.95) + 1e-9
+
+
+TERNARY_ARMS = ("ttq", "attq", "pttq", "ema_pttq")
+
+
+def _start_ternary(arm, fp):
+    """``fp`` converted by the arm exactly as the training loop does (prepare, optimizer, stage start); returns the model."""
+    cfg = make_config(arm, iters=8, chunk=4, warmup=2)
+    method = build_sr_method(cfg)
+    model = method.prepare(copy.deepcopy(fp), 0)
+    ctx = TrainContext(cfg, model, torch.device("cpu"), steps_per_epoch=4)
+    stage = method.stages()[0]
+    ctx.stage_index, ctx.stage = 0, stage
+    ctx.optimizer = method.build_optimizer(model, stage.optim)
+    method.on_stage_start(ctx)
+    return model, method, ctx
+
+
+def _effective_weight(model, name):
+    """Weight the unit applies at the first forward: ``gamma * q`` behind the ternary conv (``q`` alone without an affine)."""
+    unit = model.get_submodule(name)
+    if isinstance(unit, nn.Sequential):
+        layer, affine = unit
+        return affine.weight.detach()[:, None, None, None] * layer.inner.weight.detach()
+    return unit.inner.weight.detach()
+
+
+def _body_names(fp):
+    spec = sr_spec()
+    return [n for n, m in fp.named_modules() if spec.is_body_layer(n, m)]
+
+
+def _rms(t):
+    return float(t.detach().float().pow(2).mean().sqrt())
+
+
+def _heavy_tailed_fp():
+    """PlainUSR with heavy-tailed conv weights (Laplace plus 5 % outliers), like trained ones (pTTQ's threshold
+    ``k * |mean + std|`` prunes a bounded-uniform default init entirely), and non-zero biases."""
+    fp = stabilize_softpool(PlainUSR())
+    laplace = torch.distributions.Laplace(0.0, 0.05 / 2 ** 0.5)
+    for m in fp.modules():
+        if isinstance(m, nn.Conv2d):
+            outliers = (torch.rand_like(m.weight) < 0.05) * 0.2 * torch.sign(torch.randn_like(m.weight))
+            m.weight.data.copy_(laplace.sample(m.weight.shape) + outliers)
+            m.bias.data.add_(0.02 * torch.randn_like(m.bias))
+    return fp
+
+
+@pytest.mark.parametrize("arm", TERNARY_ARMS)
+def test_ternary_effective_weight_matches_fp_rms(arm):
+    torch.manual_seed(0)
+    fp = _heavy_tailed_fp()
+    model, method, _ = _start_ternary(arm, fp)
+    names = _body_names(fp)
+    assert len(names) == 25
+    for n in names:
+        ratio = _rms(_effective_weight(model, n)) / _rms(fp.get_submodule(n).weight)
+        assert 0.2 <= ratio <= 2.0, (arm, n, ratio)    # the LS scale shrinks a sparse ternary kernel (pTTQ keeps ~2 %)
+
+
+@pytest.mark.parametrize("arm", TERNARY_ARMS)
+def test_ternary_start_reproduces_fp_function(arm):
+    """At init the SR output is close to the fp net's and every block's second conv has the fp activation scale."""
+    torch.manual_seed(0)
+    fp = _heavy_tailed_fp()
+    model, method, ctx = _start_ternary(arm, fp)
+    seen = {"fp": {}, "q": {}}
+    for tag, net in (("fp", fp), ("q", model)):
+        for b in ("block1", "block2", "blockm", "block3", "block4"):
+            net.get_submodule(f"{b}.body.2").register_forward_hook(
+                lambda m, i, o, tag=tag, b=b: seen[tag].__setitem__(b, _rms(o)))
+    x = torch.rand(2, 3, 24, 24)
+    with torch.no_grad():
+        method.on_step_start(ctx)
+        sr_fp, sr_q = fp(x), model(x)
+    mse = float(((sr_fp - sr_q) ** 2).mean())
+    assert 10 * torch.log10(torch.tensor(1.0 / max(mse, 1e-12))) > 10.0, mse        # PSNR(q net, fp net) in dB, data range 1
+    for b, v in seen["fp"].items():                  # unscaled ternary kernels give 10-1000x
+        assert 0.2 <= seen["q"][b] / v <= 10.0, (arm, b, seen["q"][b], v)
+
+
+@pytest.mark.parametrize("arm", TERNARY_ARMS)
+def test_ternary_affine_is_trainable_and_in_the_backbone_group(arm):
+    model, method, _ = _start_ternary(arm, stabilize_softpool(PlainUSR()))
+    cfg = make_config(arm, iters=8, chunk=4, warmup=2)
+    groups = method.param_groups(model, cfg.optim)
+    backbone = {id(p) for p in groups[0]["params"]}
+    for n in _body_names(stabilize_softpool(PlainUSR())):
+        _, affine = model.get_submodule(n)
+        assert affine.weight.requires_grad and affine.bias.requires_grad
+        assert id(affine.weight) in backbone and id(affine.bias) in backbone
 
 
 def test_esbnn_widths():

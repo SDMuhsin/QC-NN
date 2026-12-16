@@ -17,6 +17,8 @@ SR deviations from the CIFAR classification recipes (the method parameters thems
 * ``qc`` / ``qc_a32``: qbench's wiring puts a BatchNorm behind every QC conv that has none
   (``qbench.methods.qc.layer.qc_unit``); :class:`SRQC` folds the fp bias and the least-squares scale into it at
   conversion.  BatchNorm recalibration draws unaugmented DIV2K LR patches instead of classification images;
+* ``ttq`` / ``attq`` / ``pttq`` / ``ema_pttq``: PlainUSR has no BatchNorm, so each body conv is followed by a trainable
+  per-channel affine initialised like QC's (:class:`SRTernary`, the same ``strip_biases`` / ``fold_scale_bias`` helpers);
 * ``esbnn``: its expand-and-shrink rules for PlainUSR (``SRESBNN``): the head output's feature channels are repeated
   ``rep_beta`` times (the 3 image channels that carry the global skip stay), every block slices ``rep_beta`` times as
   many channels, the tail sees the first ``n_feat`` feature channels plus the image channels; body convs are bias-free
@@ -37,6 +39,7 @@ Known deviations, kept as they are:
 """
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -51,6 +54,7 @@ from qbench.methods.binary.esbnn import ESBNN
 from qbench.methods.layers import replace_layers
 from qbench.methods.qc.method import QCMethod
 from qbench.methods.registry import METHODS
+from qbench.methods.ternary.method import TernaryMethod
 from qbench.models.registry import ModelSpec
 
 from .data import sample_batch
@@ -126,6 +130,78 @@ def ls_scale(weight: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
     return (w * q).sum(1) / (q * q).sum(1).clamp(min=1.0)
 
 
+def strip_biases(model: nn.Module, names: list[str]) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
+    """Replace the convs ``names`` of ``model`` by bias-free copies; returns ``{name: (fp weight, fp bias)}`` (zeros if none).
+
+    The first half of the function-preserving start shared by :class:`SRQC` and :class:`SRTernary`."""
+    folded = {}
+    for n in names:
+        conv = model.get_submodule(n)
+        bias = conv.bias.detach().clone() if conv.bias is not None else torch.zeros(conv.weight.shape[0],
+                                                                                    device=conv.weight.device)
+        folded[n] = (conv.weight.detach().clone(), bias)
+    replace_layers(model, names, lambda name, conv: _bare(conv, copy_weight=True))
+    return folded
+
+
+@torch.no_grad()
+def fold_scale_bias(scale: torch.Tensor, shift: torch.Tensor, weight: torch.Tensor, q: torch.Tensor,
+                    bias: torch.Tensor) -> None:
+    """The second half: ``scale`` := least-squares scale of ``q`` against the fp ``weight``, ``shift`` := the fp ``bias``."""
+    scale.copy_(ls_scale(weight, q))
+    shift.copy_(bias)
+
+
+class ChannelAffine(nn.Module):
+    """Trainable per-channel ``x * gamma + beta`` (no normalization) behind a ternary body conv."""
+
+    def __init__(self, channels: int, device: torch.device) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(channels, device=device))
+        self.bias = nn.Parameter(torch.zeros(channels, device=device))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x * self.weight[None, :, None, None] + self.bias[None, :, None, None]
+
+
+class SRTernary:
+    """Mixin for the four ternary arms (``sr_ternary``): the SR counterpart of :class:`SRQC`'s function-preserving start.
+
+    PlainUSR has no BatchNorm, and the ternary quantizers start with scales (1, 1), so the quantized body weights are
+    several times the fp ones and the activations explode.  Every body conv becomes ``Sequential(TernaryLayer,
+    ChannelAffine)`` with a bias-free ternary conv; at stage start (after the method's first quantization and its own
+    pre-forward weight transform, i.e. the weight its training forward uses: for ttq the kernel divided by ``max|q|``)
+    ``gamma = ls_scale(W, q)`` and ``beta`` = the fp bias, so the unit equals ``gamma * conv(x, q) + bias``.  Like
+    SRQC's BatchNorm affine, gamma and beta are ordinary trainable parameters (the optimizer's backbone group, Adam at
+    ``optim.lr``); unlike it, no batch statistics are involved, so the start also holds in train mode.
+    """
+
+    _folded: dict[str, tuple[torch.Tensor, torch.Tensor]]
+
+    def prepare(self, model: nn.Module, stage: int) -> nn.Module:
+        names = self.target_layers(model)
+        self._folded = strip_biases(model, names)
+        model = super().prepare(model, stage)
+        for n in names:
+            layer = model.get_submodule(n)
+            model.set_submodule(n, nn.Sequential(layer, ChannelAffine(layer.weight_fp.shape[0],
+                                                                      layer.weight_fp.device)))
+        return model
+
+    def on_stage_start(self, ctx: Any) -> None:
+        super().on_stage_start(ctx)                    # first quantization of every layer
+        self.on_step_start(ctx)                        # the method's pre-forward weight transform (ttq: / max|q|)
+        for n, (weight, bias) in self._folded.items():
+            layer, affine = ctx.model.get_submodule(n)
+            fold_scale_bias(affine.weight.data, affine.bias.data, weight, layer.inner.weight, bias)
+
+
+@lru_cache(maxsize=None)
+def sr_ternary(cls: type[TernaryMethod]) -> type[TernaryMethod]:
+    """``cls`` (a qbench ternary method) with the :class:`SRTernary` start."""
+    return type(f"SR{cls.__name__}", (SRTernary, cls), {})
+
+
 class SRQC(QCMethod):
     """QC with BatchNorm recalibration on DIV2K LR patches (``hr`` / ``lr`` set by the runner) instead of images.
 
@@ -143,10 +219,7 @@ class SRQC(QCMethod):
         if stage > 0:
             return super().prepare(model, stage)
         names = self.target_layers(model)
-        weights = {n: model.get_submodule(n).weight.detach().clone() for n in names}
-        biases = {n: (model.get_submodule(n).bias.detach().clone() if model.get_submodule(n).bias is not None
-                      else torch.zeros(weights[n].shape[0], device=weights[n].device)) for n in names}
-        replace_layers(model, names, lambda name, conv: _bare(conv, copy_weight=True))
+        folded = strip_biases(model, names)
         model = super().prepare(model, 0)
         for n in names:
             conv_q, bn = model.get_submodule(n)
@@ -154,8 +227,7 @@ class SRQC(QCMethod):
             conv_q.eval()
             q = conv_q.get_weight().detach()
             conv_q.train(was_training)
-            bn.weight.data.copy_(ls_scale(weights[n], q))
-            bn.bias.data.copy_(biases[n])
+            fold_scale_bias(bn.weight.data, bn.bias.data, folded[n][0], q, folded[n][1])
             bn.running_mean.zero_()
             bn.running_var.fill_(1.0 - bn.eps)
         return model
@@ -230,6 +302,8 @@ def make_config(method: str, iters: int, chunk: int = 1000, lr: float = 5e-4, wa
 def build_sr_method(cfg: Config) -> Method:
     """The qbench method of ``cfg`` (esbnn and qc through their SR adapters)."""
     cls = {"esbnn": SRESBNN, "qc": SRQC}.get(cfg.method.name) or METHODS[cfg.method.name]   # qc_a32 is qc, stage 1 only
+    if issubclass(cls, TernaryMethod):
+        cls = sr_ternary(cls)
     return cls(cfg, sr_spec())
 
 
