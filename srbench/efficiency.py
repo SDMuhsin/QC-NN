@@ -99,15 +99,20 @@ def body_names() -> list[str]:
     return [n for n, m in PlainUSR().named_modules() if sr_spec().is_body_layer(n, m)]
 
 
-def build_arm(arm: str, state: dict | None = None, model: nn.Module | None = None) -> nn.Module:
-    """The arm's prepared (last stage) model, with ``state`` loaded if given; ``model`` replaces the default PlainUSR-M."""
-    cfg = make_config(arm, 2000, 1000)
-    method = build_sr_method(cfg)
+def prepare_arm(arm: str, model: nn.Module | None = None) -> nn.Module:
+    """The arm's prepared (last stage) model structure; its weights are whatever the preparation produced (never to be
+    counted): :func:`build_arm` loads trained ones.  ``model`` replaces the default PlainUSR-M."""
+    method = build_sr_method(make_config(arm, 2000, 1000))
     model = stabilize_softpool(model if model is not None else PlainUSR())
     for stage in range(len(method.stages())):
         model = method.prepare(model, stage)
-    if state is not None:
-        model.load_state_dict(state)
+    return model
+
+
+def build_arm(arm: str, state: dict, model: nn.Module | None = None) -> nn.Module:
+    """The arm's prepared model with the trained ``state`` loaded; ``model`` replaces the default PlainUSR-M."""
+    model = prepare_arm(arm, model)
+    model.load_state_dict(state)
     return model.eval()
 
 
@@ -233,7 +238,7 @@ def layer_costs(arm: str, model: nn.Module, hw: tuple[int, int] = LR_HW) -> tupl
     return out, edge
 
 
-def arm_efficiency(arm: str, model: nn.Module, weights: str = "init", hw: tuple[int, int] = LR_HW) -> dict:
+def arm_efficiency(arm: str, model: nn.Module, weights: str, hw: tuple[int, int] = LR_HW) -> dict:
     """The efficiency row of ``arm`` (``model`` from :func:`build_arm`)."""
     layers, edge = layer_costs(arm, model, hw)
     bits = sum(l.weight_bits for l in layers)

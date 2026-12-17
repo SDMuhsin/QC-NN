@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from srbench.data import TEST_SETS
-from srbench.efficiency import arm_efficiency, build_arm, layer_costs
+from srbench.efficiency import arm_efficiency, build_arm, layer_costs, prepare_arm
 from srbench.model import PlainUSR
 from srbench.report import (IncompleteRun, METRICS, aggregate, find_runs, load_run, seed_count_flags, to_latex,
                             to_markdown, write_report)
@@ -91,8 +91,13 @@ def _tiny():
     return PlainUSR(n_feat=8, im_feat=(8, 8, 8), attn_feat=8)
 
 
+def _arm(arm):
+    """The arm's tiny model with its own prepared weights as the 'trained' state."""
+    return build_arm(arm, prepare_arm(arm, _tiny()).state_dict(), _tiny())
+
+
 def test_fp_counts_dense_macs_and_32_bit_weights():
-    model = build_arm("fp", model=_tiny())
+    model = _arm("fp")
     layers, edge = layer_costs("fp", model, HW)
     assert len(layers) == 25
     first = layers[0]
@@ -102,13 +107,13 @@ def test_fp_counts_dense_macs_and_32_bit_weights():
 
 
 def test_ternary_counts_nonzero_additions_and_two_bit_codes():
-    model = build_arm("ttq", model=_tiny())
+    model = _arm("ttq")
     layer = model.get_submodule("block1.body.0")[0]
     kernel = torch.zeros_like(layer.inner.weight)
     kernel[:, 0, 0, 0] = 1.0                                   # one weight per row: no addition needed
     kernel[0, 1, 1, 1] = -0.5                                  # row 0 has two: one addition
     layer.inner.weight.data = kernel
-    row = arm_efficiency("ttq", model, hw=HW)
+    row = arm_efficiency("ttq", model, "t", hw=HW)
     first = layer_costs("ttq", model, HW)[0][0]
     assert first.ops["ternary_addsub"] == 32 * 32 * 1 and first.weight_bits == 2 * kernel.numel()
     assert row["fp_mac"] == 0 and row["act_bits"] == [32] and row["ternary_addsub"] > 0
@@ -116,24 +121,24 @@ def test_ternary_counts_nonzero_additions_and_two_bit_codes():
 
 
 def test_qc_block_index_bits_and_binary_activations():
-    model = build_arm("qc", model=_tiny())
+    model = _arm("qc")
     layers, _ = layer_costs("qc", model, HW)
     assert layers[0].weight_bits == 9 * 8 and layers[0].act_bits == 1       # 8x72 matrix = 9 blocks of ceil(log2 129) = 8 bits
     one = next(l for l in layers if l.k == 1)
     assert one.weight_bits == 8                                             # a 1x1 conv: one block
-    assert arm_efficiency("qc", model, hw=HW)["qc_add_bitact"] > 0
-    assert arm_efficiency("qc_a32", build_arm("qc_a32", model=_tiny()), hw=HW)["act_bits"] == [32]
+    assert arm_efficiency("qc", model, "t", hw=HW)["qc_add_bitact"] > 0
+    assert arm_efficiency("qc_a32", _arm("qc_a32"), "t", hw=HW)["act_bits"] == [32]
 
 
 def test_binary_arms_one_bit_per_weight_and_binary_inputs():
     for arm in ("cyclebnn", "esbnn"):
-        row = arm_efficiency(arm, build_arm(arm, model=_tiny()), hw=HW)
+        row = arm_efficiency(arm, _arm(arm), "t", hw=HW)
         assert row["act_bits"] == [1] and row["xnor_popcount"] > 0 and row["fp_mac"] == 0
         assert row["body_weight_kb"] * 8 * 1024 == row["body_weights"]
 
 
 def test_qc_alternative_size_is_ten_bits_per_block():
-    layers, _ = layer_costs("qc", build_arm("qc", model=_tiny()), HW)
+    layers, _ = layer_costs("qc", _arm("qc"), HW)
     assert layers[0].weight_bits_alt == 9 * 10                 # 2 slots x (valid + 3 shift bits + sign)
     one = next(l for l in layers if l.k == 1)
     assert one.weight_bits_alt == 10
