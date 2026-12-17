@@ -172,12 +172,13 @@ def test_matches_source(name: str, overrides: dict[str, Any], device: str) -> No
         x = torch.randn(16, 3, 8, 8, generator=generator).to(device)
         y = torch.randint(0, 6, (16,), generator=generator).to(device)
         source_normalize()
-        method.on_step_start(ctx)
+        method.on_step_start(ctx)  # no-op for every ternary method: the kernel is stored as the forward uses it
         source_logits, our_logits = source_model(x), our_model(x)
         assert torch.equal(source_logits, our_logits), f"step {step}: logits"
         source_loss, our_loss = F.cross_entropy(source_logits, y), F.cross_entropy(our_logits, y)
         assert torch.equal(source_loss, our_loss)
         exp.optimize_step(source_loss)
+        source_normalize()  # the source normalises before its next forward; ours stores the normalised kernel already
         optimizer.zero_grad(set_to_none=True)
         our_loss.backward()
         method.after_backward(ctx)

@@ -1,8 +1,9 @@
 """TTQ (Zhu et al.) as in the EMA-pTTQ repository's ``experiment_TTQ.py``.
 
 Source recipe (``parameters_files/*/*_TTQ.json``): Adamax at lr 1e-4 for every group, no weight decay, no LR
-schedule, ``t`` = 0.05, quantized weights divided by their largest magnitude before every forward
-(``do_normalization_weights``), fixed threshold ``delta = t * max|W|``, scales initialised to (1, 1).
+schedule, ``t`` = 0.05, quantized weights divided by their largest magnitude (``do_normalization_weights``; the
+layer stores the divided kernel, so training forwards, checkpoints and evaluation use the same weight), fixed
+threshold ``delta = t * max|W|``, scales initialised to (1, 1).
 
 Deviations: see ``qbench/README.md`` (shared first / last-layer policy, batch size, AMP, constant LR).
 """
@@ -14,7 +15,6 @@ from typing import Any
 from ...third_party.ema_pttq.rules import TTQRules
 from ..base import TrainContext
 from ..registry import register
-from .layer import ternary_layers
 from .method import TernaryMethod, TernaryParams
 
 
@@ -38,7 +38,6 @@ class TTQ(TernaryMethod):
         rules.t = self.params.t
         return rules
 
-    def on_step_start(self, ctx: TrainContext) -> None:
-        if self.params.normalize_weights:
-            for _, layer in ternary_layers(ctx.model):
-                layer.normalize()
+    @property
+    def normalizes_weights(self) -> bool:
+        return self.params.normalize_weights

@@ -40,6 +40,11 @@ class TernaryMethod(Method):
     has_thresholds: ClassVar[bool] = False
     adds_w_n: ClassVar[bool] = False  # the source quantizer is ``w_p * a + w_n * b`` (aTTQ)
 
+    @property
+    def normalizes_weights(self) -> bool:
+        """Whether the quantized kernels are stored divided by their largest magnitude (TTQ)."""
+        return False
+
     def make_rules(self) -> Any:
         """A configured vendored ``*Rules`` object (one per layer: the rules hold per-layer attributes)."""
         raise NotImplementedError
@@ -54,7 +59,8 @@ class TernaryMethod(Method):
         ids = iter(range(len(names)))
         return replace_layers(model, names,
                               lambda name, inner: TernaryLayer(inner, self.make_rules(), next(ids), self.has_thresholds,
-                                           self.params.fix_scale_sign, self.adds_w_n))
+                                           self.params.fix_scale_sign, self.adds_w_n,
+                                           self.normalizes_weights))
 
     # ------------------------------------------------------------------------------------------- optimisation
     def param_groups(self, model: nn.Module, optim: OptimConfig) -> list[dict[str, Any]]:

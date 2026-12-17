@@ -323,3 +323,44 @@ def test_esbnn_widths():
     cfg = make_config("esbnn", iters=8, chunk=4, warmup=2)
     model = build_sr_method(cfg).prepare(stabilize_softpool(PlainUSR()), 0)
     assert model.im_feat == (96, 64, 32)
+
+
+def test_ttq_stored_kernel_is_the_training_forward_weight_and_old_checkpoints_load():
+    """The unit's evaluation weight is the one its training forward used; a state dict with the unnormalised kernels
+    (older checkpoints) evaluates the same."""
+    torch.manual_seed(0)
+    model, method, ctx = _start_ternary("ttq", _heavy_tailed_fp())
+    names = _body_names(_heavy_tailed_fp())
+    layers = [model.get_submodule(n)[0] for n in names]
+    for layer in layers:
+        layer.scales.data.copy_(torch.tensor([0.7, 0.4]))
+    seen = []
+    x = torch.rand(1, 3, 24, 24)
+    model.train()
+    for _ in range(2):
+        method.on_step_start(ctx)
+        loss = model(x).abs().mean()
+        ctx.optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        method.after_backward(ctx)
+        ctx.optimizer.step()
+        method.on_step_end(ctx)
+    seen.clear()
+    method.on_step_start(ctx)                     # the next training step's pre-forward hook
+    handles = [layer.register_forward_pre_hook(lambda m, _: seen.append(m.inner.weight.detach().clone()))
+               for layer in layers]
+    model.train()(x)
+    model.eval()(x)
+    for handle in handles:
+        handle.remove()
+    assert len(seen) == 2 * len(layers)
+    for layer, train, evaluated in zip(layers, seen[:len(layers)], seen[len(layers):]):
+        assert torch.equal(train, evaluated) and float(evaluated.abs().max()) == 1.0
+    expected = model.eval()(x)
+    old_state = copy.deepcopy(model.state_dict())
+    for n, layer in zip(names, layers):
+        w_p, w_n = layer._bind()
+        old_state[f"{n}.0.inner.weight"] = layer.quantized(w_p, w_n)
+    fresh, _, _ = _start_ternary("ttq", _heavy_tailed_fp())
+    fresh.load_state_dict(old_state)
+    assert torch.equal(fresh.eval()(x), expected)

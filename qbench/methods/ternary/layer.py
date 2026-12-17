@@ -10,6 +10,11 @@ these tensors:
   moves: its gradient is consumed by :meth:`convert_grads`),
 * ``weight_fp``, ``scales`` (and ``thresholds``): the trainable state.
 
+With ``normalized`` (TTQ's ``do_normalization_weights``) the quantized kernel is stored divided by its largest
+magnitude, i.e. ``{-w_n, 0, +w_p} / max(w_p, w_n)``: the weight the training forward uses is the weight that is stored,
+checkpointed and evaluated.  Loading a state dict normalises the kernel again, which is a no-op for a normalised kernel
+and converts a kernel stored unnormalised.
+
 The formulas (``quantize``, ``get_grads``, initial scales / thresholds) are the vendored source methods in ``rules``.
 """
 from __future__ import annotations
@@ -24,11 +29,13 @@ class TernaryLayer(nn.Module):
     """``inner`` quantized by ``rules`` (a vendored ``*Rules`` object) as layer number ``layer_id``."""
 
     def __init__(self, inner: nn.Conv2d | nn.Linear, rules: Any, layer_id: int, has_thresholds: bool,
-                 fix_scale_sign: bool = False, adds_w_n: bool = False) -> None:
+                 fix_scale_sign: bool = False, adds_w_n: bool = False, normalized: bool = False) -> None:
         """``fix_scale_sign``: make ``w_n`` consistent (its gradient is negated; if the source quantizer ``adds_w_n``,
         negative weights map to ``-w_n``).  Off = the source behaviour."""
         super().__init__()
-        self.fix_scale_sign, self.adds_w_n = fix_scale_sign, adds_w_n
+        self.fix_scale_sign, self.adds_w_n, self.normalized = fix_scale_sign, adds_w_n, normalized
+        if normalized:
+            self.register_load_state_dict_post_hook(lambda module, _: module.normalize())
         self.inner = inner
         self.rules = rules
         self.layer_id = layer_id
@@ -65,15 +72,22 @@ class TernaryLayer(nn.Module):
         self.rules._current_layer_id = 0
         if self.thresholds is not None:
             self.rules.a, self.rules.b = self.rules.initial_thresholds(self.weight_fp.data)
-        self.inner.weight.data = self.quantized(self.scales.data[0], self.scales.data[1])
+        self._store(self.quantized(self.scales.data[0], self.scales.data[1]))
 
     def normalize(self) -> None:
-        """TTQ's ``normalize_weights(per_channel_norm=False)``: divide the quantized kernel by its largest magnitude."""
+        """TTQ's ``normalize_weights(per_channel_norm=False)``: divide the quantized kernel by its largest magnitude
+        (idempotent: the largest magnitude of a normalised kernel is 1)."""
         weight = self.inner.weight
         weight.data = weight.data / weight.data.abs().max()
 
+    def _store(self, quantized: torch.Tensor) -> None:
+        """Set the quantized kernel (normalised if the layer is)."""
+        self.inner.weight.data = quantized
+        if self.normalized:
+            self.normalize()
+
     def convert_grads(self) -> None:
-        """Source ``optimize_step``, gradient part: turn ``d loss / d W_q`` into the gradients of the trainable state."""
+        """Source ``optimize_step``, gradient part: turn ``d loss / d W_q`` into the trainable state's gradients."""
         w_p, w_n = self._bind()
         weight = self.inner.weight
         grad_fp, grad_wp, grad_wn, *grad_thresholds = self.rules.get_grads(weight.grad.data, self.weight_fp.data,
@@ -91,7 +105,7 @@ class TernaryLayer(nn.Module):
         if self.thresholds is not None:
             self.thresholds.data.clamp_(min=1e-8)
         w_p, w_n = self._bind()
-        self.inner.weight.data = self.quantized(w_p, w_n)
+        self._store(self.quantized(w_p, w_n))
 
     # ------------------------------------------------------------------------------------------- statistics
     def sparsity(self) -> float:

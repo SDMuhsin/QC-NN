@@ -179,8 +179,8 @@ class SRTernary:
 
     PlainUSR has no BatchNorm, and the ternary quantizers start with scales (1, 1), so the quantized body weights are
     several times the fp ones and the activations explode.  Every body conv becomes ``Sequential(TernaryLayer,
-    ChannelAffine)`` with a bias-free ternary conv; at stage start (after the method's first quantization and its own
-    pre-forward weight transform, i.e. the weight its training forward uses: for ttq the kernel divided by ``max|q|``)
+    ChannelAffine)`` with a bias-free ternary conv; at stage start (after the method's first
+    quantization; for ttq the stored kernel is already divided by ``max|q|``, the weight its training forward uses)
     ``gamma = ls_scale(W, q)`` and ``beta`` = the fp bias, so the unit equals ``gamma * conv(x, q) + bias``.  Like
     SRQC's BatchNorm affine, gamma and beta are ordinary trainable parameters (the optimizer's backbone group, Adam at
     ``optim.lr``); unlike it, no batch statistics are involved, so the start also holds in train mode.
@@ -197,7 +197,6 @@ class SRTernary:
 
     def on_stage_start(self, ctx: Any) -> None:
         super().on_stage_start(ctx)                    # first quantization of every layer
-        self.on_step_start(ctx)                        # the method's pre-forward weight transform (ttq: / max|q|)
         for n, (weight, bias) in self._folded.items():
             layer, affine = ctx.model.get_submodule(n)
             fold_scale_bias(affine.weight.data, affine.bias.data, weight, layer.inner.weight, bias)

@@ -210,8 +210,9 @@ Deviations from the sources, each forced by the benchmark:
   A test checks the hand-written scale gradients against autograd of the quantizer with the flag on.
 
 Source behaviour kept (faithful reproduction, noted for the paper): EMA-pTTQ's initial quantization uses layer id 0
-for every layer (layer 0's EMA state starts as a blend of all layers' statistics); TTQ with weight normalization trains
-on kernels divided by their max magnitude but evaluates the undivided ones.
+for every layer (layer 0's EMA state starts as a blend of all layers' statistics).  TTQ with weight normalization
+stores the kernels divided by their max magnitude (still 3 values per layer), so training, checkpoints and evaluation
+use the same weight; loading a state dict normalises the kernels again (a no-op for a normalised checkpoint).
 
 ### Binary methods (`cyclebnn`, `esbnn`, `fsg`)
 
