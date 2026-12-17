@@ -255,6 +255,70 @@ def test_ternary_affine_is_trainable_and_in_the_backbone_group(arm):
         assert id(affine.weight) in backbone and id(affine.bias) in backbone
 
 
+BINARY_ARMS = ("esbnn", "cyclebnn")
+BLOCKS = ("block1", "block2", "blockm", "block3", "block4")
+
+
+def _start_binary(arm, final_curriculum):
+    """A binary arm from scratch, prepared as the training loop does (120k-iteration config, ``chunk`` 1000); with
+    ``final_curriculum`` esbnn's temperature is set to its last epoch's value (kernels at +-1).  Returns the model in
+    train mode and the device (cyclebnn's vendored quantizer needs CUDA)."""
+    torch.manual_seed(0)
+    cfg = make_config(arm, iters=120000)
+    method = build_sr_method(cfg)
+    model = method.prepare(stabilize_softpool(PlainUSR()), 0)
+    device = torch.device("cuda:0" if arm == "cyclebnn" else "cpu")
+    if device.type == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CycleBNN's vendored quantizer needs CUDA")
+    model.to(device).train()
+    ctx = TrainContext(cfg, model, device, steps_per_epoch=1000)
+    ctx.stage = method.stages()[0]
+    ctx.epoch = ctx.stage.epochs - 1 if final_curriculum else 0
+    method.on_epoch_start(ctx)
+    ctx.global_step = ctx.epoch * 1000
+    method.on_step_start(ctx)
+    return model, device
+
+
+@pytest.mark.parametrize("arm", BINARY_ARMS)
+def test_binary_body_convs_are_followed_by_batchnorm(arm):
+    model, _ = _start_binary(arm, False)
+    for n in _body_names(stabilize_softpool(PlainUSR())):
+        unit = model.get_submodule(n)
+        assert isinstance(unit, nn.Sequential) and len(unit) == 2 and isinstance(unit[1], nn.BatchNorm2d), n
+        assert getattr(unit[0], "bias", None) is None                              # the BatchNorm replaces the bias
+
+
+@pytest.mark.parametrize("arm", BINARY_ARMS)
+def test_binary_added_batchnorms_have_weight_decay_zero(arm):
+    """The adapter's BatchNorms are one optimizer group at weight decay 0 (esbnn's own 1e-3 on 1-D parameters decayed
+    their gammas to ~0.01 within 4k iterations); every parameter is in exactly one group."""
+    model, _ = _start_binary(arm, False)
+    method = build_sr_method(make_config(arm, iters=120000))
+    optimizer = method.build_optimizer(model, method.stages()[0].optim)
+    bn = [p for m in model.modules() if isinstance(m, nn.BatchNorm2d) for p in m.parameters()]
+    assert len(bn) == 50
+    for p in bn:
+        assert [g["weight_decay"] for g in optimizer.param_groups if any(q is p for q in g["params"])] == [0.0]
+    assert sum(len(g["params"]) for g in optimizer.param_groups) == len(list(model.parameters()))
+
+
+@pytest.mark.parametrize("final_curriculum", (False, True))
+@pytest.mark.parametrize("arm", BINARY_ARMS)
+def test_binary_blocks_stay_alive(arm, final_curriculum):
+    """Per-block conv2 output rms is O(1) and block4's attention gate is neither 0 nor 1 (measured without the
+    BatchNorm: rms 7-135 and gate 0, the dead body)."""
+    model, device = _start_binary(arm, final_curriculum)
+    seen = {}
+    for b in BLOCKS:
+        model.get_submodule(f"{b}.body.2").register_forward_hook(lambda m, i, o, b=b: seen.__setitem__(b, o.detach()))
+    with torch.no_grad():
+        model(torch.rand(8, 3, 24, 24, device=device))
+    for b in BLOCKS:
+        assert _rms(seen[b]) <= 2.0, (arm, b, _rms(seen[b]))
+    assert 0.1 < float(torch.sigmoid(seen["block4"][:, :1]).mean()) < 0.9
+
+
 def test_esbnn_widths():
     cfg = make_config("esbnn", iters=8, chunk=4, warmup=2)
     model = build_sr_method(cfg).prepare(stabilize_softpool(PlainUSR()), 0)

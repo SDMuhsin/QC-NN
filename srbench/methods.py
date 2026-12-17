@@ -22,7 +22,10 @@ SR deviations from the CIFAR classification recipes (the method parameters thems
 * ``esbnn``: its expand-and-shrink rules for PlainUSR (``SRESBNN``): the head output's feature channels are repeated
   ``rep_beta`` times (the 3 image channels that carry the global skip stay), every block slices ``rep_beta`` times as
   many channels, the tail sees the first ``n_feat`` feature channels plus the image channels; body convs are bias-free
-  ES binary convs (the source blocks have no conv bias; the ``LearnableBias`` is the bias).
+  ES binary convs (the source blocks have no conv bias; the ``LearnableBias`` is the bias);
+* ``esbnn`` / ``cyclebnn``: their source networks follow every binary conv with a BatchNorm and PlainUSR has none, so
+  each body conv is followed by one (:class:`SRBatchNorm`, bias-free conv); without it the binary conv outputs grow
+  with the fan-in and the attention gates close (dead body).
 
 The learning rates were ranked by ``srbench.lr_probe`` with the from-fp arms initialised from the earlier fp checkpoint
 ``runs/srbench/fp/final.pt``; the main runs initialise from ``runs/srbench/main/fp/final.pt``.  qc's BatchNorm
@@ -39,6 +42,7 @@ Known deviations, kept as they are:
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
 
@@ -47,9 +51,10 @@ import torch
 from torch import nn
 
 import qbench.methods  # noqa: F401  (registers the methods)
-from qbench.config import Config, from_dict
+from qbench.config import Config, OptimConfig, from_dict
 from qbench.methods.base import Method
 from qbench.methods.binary.es_mapping import ESBinaryConv
+from qbench.methods.binary.cyclebnn import CycleBNN
 from qbench.methods.binary.esbnn import ESBNN
 from qbench.methods.layers import replace_layers
 from qbench.methods.qc.method import QCMethod
@@ -152,6 +157,11 @@ def fold_scale_bias(scale: torch.Tensor, shift: torch.Tensor, weight: torch.Tens
     shift.copy_(bias)
 
 
+def append_unit(model: nn.Module, names: list[str], make: Callable[[str, nn.Module], nn.Module]) -> None:
+    """Replace each layer in ``names`` by ``Sequential(layer, make(name, layer))`` (in place)."""
+    replace_layers(model, names, lambda name, layer: nn.Sequential(layer, make(name, layer)))
+
+
 class ChannelAffine(nn.Module):
     """Trainable per-channel ``x * gamma + beta`` (no normalization) behind a ternary body conv."""
 
@@ -182,10 +192,7 @@ class SRTernary:
         names = self.target_layers(model)
         self._folded = strip_biases(model, names)
         model = super().prepare(model, stage)
-        for n in names:
-            layer = model.get_submodule(n)
-            model.set_submodule(n, nn.Sequential(layer, ChannelAffine(layer.weight_fp.shape[0],
-                                                                      layer.weight_fp.device)))
+        append_unit(model, names, lambda n, layer: ChannelAffine(layer.weight_fp.shape[0], layer.weight_fp.device))
         return model
 
     def on_stage_start(self, ctx: Any) -> None:
@@ -273,11 +280,48 @@ class SRESBNN(ESBNN):
 
     def prepare(self, model: nn.Module, stage: int) -> nn.Module:
         beta = self.params.rep_beta
-        replace_layers(model, self.target_layers(model), lambda name, conv: ESBinaryConv(_bare(conv), beta))
+        replace_layers(model, self.target_layers(model), lambda name, conv: ESBinaryConv(conv, beta))
         model.set_submodule("head", EsHead(model.head, beta, model.n_feat))
         model.set_submodule("tail.0", EsTail(model.tail[0], model.n_feat))
         model.im_feat = tuple(c * beta for c in model.im_feat)   # the blocks slice the widened features
         return model
+
+
+class SRBatchNorm:
+    """Mixin for the binary arms (``sr_binary``: esbnn, cyclebnn): a BatchNorm behind every binary body conv.
+
+    PlainUSR has no BatchNorm, and the raw output of a binary conv grows with its fan-in (measured: rms 77-135 at
+    esbnn's final temperature, 7-11 at cyclebnn's init, against 0.2-0.7 for fp), which drives every block's gate
+    ``sigmoid(x[:, 0])`` to 0 and leaves a dead body.  The source ResNet / BNext architectures follow every binary conv
+    with a BatchNorm, and so does :class:`SRQC`: each body conv becomes ``Sequential(conv, BatchNorm2d)`` with the conv
+    bias-free (a bias before a BatchNorm is redundant; ``strip_biases`` as in SRQC).  The BatchNorm is the default
+    ``nn.BatchNorm2d`` (gamma 1, beta 0, eps 1e-5, momentum 0.1: SRQC's), batch statistics in train mode, running
+    statistics in eval mode.  The BatchNorms are adapter elements, not part of the method's recipe: they train at the
+    backbone Adam lr with weight decay 0, like SRQC's (esbnn's own 1e-3 on 1-D parameters decayed their gammas from 1 to
+    0.01 within 4k iterations and killed the body); the method's own parameters keep its groups.
+    """
+
+    def prepare(self, model: nn.Module, stage: int) -> nn.Module:
+        names = self.target_layers(model)
+        rep = getattr(self.params, "rep_beta", 1)          # esbnn's converted convs output ``rep_beta`` times the channels
+        shapes = {n: (model.get_submodule(n).out_channels * rep, model.get_submodule(n).weight.device) for n in names}
+        strip_biases(model, names)
+        model = super().prepare(model, stage)
+        append_unit(model, names, lambda n, layer: nn.BatchNorm2d(shapes[n][0], device=shapes[n][1]))
+        return model
+
+    def param_groups(self, model: nn.Module, optim: OptimConfig) -> list[dict[str, Any]]:
+        """The method's groups without the added BatchNorms, which form one more group at weight decay 0 (as SRQC's)."""
+        bn = [p for m in model.modules() if isinstance(m, nn.BatchNorm2d) for p in m.parameters()]
+        ids = {id(p) for p in bn}
+        groups = [{**g, "params": [p for p in g["params"] if id(p) not in ids]} for g in super().param_groups(model, optim)]
+        return groups + [{"params": bn, "weight_decay": 0.0}]
+
+
+@lru_cache(maxsize=None)
+def sr_binary(cls: type[Method]) -> type[Method]:
+    """``cls`` (a qbench binary method) with the :class:`SRBatchNorm` body units."""
+    return type(f"SR{cls.__name__}BN", (SRBatchNorm, cls), {})
 
 
 def make_config(method: str, iters: int, chunk: int = 1000, lr: float = 5e-4, warmup: int = 200) -> Config:
@@ -304,6 +348,8 @@ def build_sr_method(cfg: Config) -> Method:
     cls = {"esbnn": SRESBNN, "qc": SRQC}.get(cfg.method.name) or METHODS[cfg.method.name]   # qc_a32 is qc, stage 1 only
     if issubclass(cls, TernaryMethod):
         cls = sr_ternary(cls)
+    elif issubclass(cls, (ESBNN, CycleBNN)):
+        cls = sr_binary(cls)
     return cls(cfg, sr_spec())
 
 
