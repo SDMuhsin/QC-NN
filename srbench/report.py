@@ -127,7 +127,7 @@ def seed_count_flags(rows: list[Row]) -> list[str]:
             for a, n in ns.items() if n != top]
 
 
-def _cell(mean: float, sd: float, decimals: int, n: int | None, tex: bool = False) -> str:
+def cell(mean: float, sd: float, decimals: int, n: int | None, tex: bool = False) -> str:
     if math.isnan(mean):
         return "--" if tex else "-"
     pm = r" $\pm$ " if tex else " ± "
@@ -139,7 +139,7 @@ def to_markdown(rows: list[Row], metric: str) -> str:
     out = f"| arm | n | " + " | ".join(TEST_SETS) + " |\n|---|---|" + "---|" * len(TEST_SETS) + "\n"
     for r in rows:
         out += f"| {r.name} | {'-' if r.n is None else r.n} | " + " | ".join(
-            _cell(r.mean[s], r.sd[s], d, r.n) for s in TEST_SETS) + " |\n"
+            cell(r.mean[s], r.sd[s], d, r.n) for s in TEST_SETS) + " |\n"
     return f"**{title}**, mean ± sd over seeds\n\n" + out
 
 
@@ -153,12 +153,12 @@ def to_csv_rows(rows: list[Row], metric: str) -> list[list]:
 def to_latex(rows: list[Row], metric: str) -> str:
     title, d = METRICS[metric]
     body = "".join(f"{r.name.replace('_', chr(92) + '_')} & {'--' if r.n is None else r.n} & " + " & ".join(
-        _cell(r.mean[s], r.sd[s], d, r.n, tex=True) for s in TEST_SETS) + " \\\\\n" for r in rows)
+        cell(r.mean[s], r.sd[s], d, r.n, tex=True) for s in TEST_SETS) + " \\\\\n" for r in rows)
     return ("\\begin{tabular}{lr" + "c" * len(TEST_SETS) + "}\n\\toprule\n"
             + f"arm & n & " + " & ".join(TEST_SETS) + " \\\\\n\\midrule\n" + body + "\\bottomrule\n\\end{tabular}\n")
 
 
-def _write_csv(path: Path, table: list[list]) -> None:
+def write_csv(path: Path, table: list[list]) -> None:
     with open(path, "w", newline="") as f:
         csv.writer(f).writerows(table)
 
@@ -173,9 +173,9 @@ def write_report(runs: list[Run], out: Path, bicubic: dict | None, notes: list[s
         flagged = seed_count_flags(rows)
         (out / f"{metric}.md").write_text(to_markdown(rows, metric))
         (out / f"{metric}.tex").write_text(to_latex(rows, metric))
-        _write_csv(out / f"{metric}.csv", to_csv_rows(rows, metric))
+        write_csv(out / f"{metric}.csv", to_csv_rows(rows, metric))
         parts.append(to_markdown(rows, metric))
-    _write_csv(out / "runs.csv", [["arm", "seed", "iters", "dir"] + [f"{s}_{m}" for s in TEST_SETS for m in METRICS]] + [
+    write_csv(out / "runs.csv", [["arm", "seed", "iters", "dir"] + [f"{s}_{m}" for s in TEST_SETS for m in METRICS]] + [
         [r.arm, r.seed, r.iters, str(r.dir)] + [r.results[s][m] for s in TEST_SETS for m in METRICS] for r in runs])
     iters = {a: sorted({r.iters for r in runs if r.arm == a}) for a in ARMS}
     notes = notes + [f"{a}: seeds differ in iterations {v}" for a, v in iters.items() if len(v) > 1]
