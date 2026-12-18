@@ -34,16 +34,18 @@ def evaluate_images(upscale, sets: Sets) -> dict[str, tuple[float, float]]:
 
 
 @torch.no_grad()
+def upscale(model: nn.Module, lr: np.ndarray, device: torch.device) -> np.ndarray:
+    """The x4 uint8 output of ``model`` (in the mode the caller set) for ``lr`` (uint8 RGB)."""
+    x = torch.from_numpy(lr).to(device).permute(2, 0, 1)[None].float() / 255.0
+    y = model(x).clamp(0, 1)[0].permute(1, 2, 0) * 255.0
+    return y.round().byte().cpu().numpy()
+
+
+@torch.no_grad()
 def evaluate(model: nn.Module, sets: Sets, device: torch.device) -> dict[str, tuple[float, float]]:
     was_training = model.training
     model.eval()
-
-    def upscale(lr: np.ndarray) -> np.ndarray:
-        x = torch.from_numpy(lr).to(device).permute(2, 0, 1)[None].float() / 255.0
-        y = model(x).clamp(0, 1)[0].permute(1, 2, 0) * 255.0
-        return y.round().byte().cpu().numpy()
-
-    out = evaluate_images(upscale, sets)
+    out = evaluate_images(lambda lr: upscale(model, lr, device), sets)
     model.train(was_training)
     return out
 

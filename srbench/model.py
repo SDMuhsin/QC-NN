@@ -22,6 +22,7 @@ N_FEAT = 48
 IM_FEAT = (48, 32, 16)
 ATTN_FEAT = 8
 SCALE = 4
+BLOCKS = ("block1", "block2", "blockm", "block3", "block4")     # PlainUSR's blocks in forward order
 
 
 class SoftPooling2D(nn.Module):

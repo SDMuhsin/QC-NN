@@ -98,6 +98,12 @@ def bicubic_results() -> dict[str, dict[str, float]]:
     return {n: {"psnr_y": p, "ssim_y": s} for n, (p, s) in res.items()}
 
 
+def mean_sd(values) -> tuple[float, float]:
+    """(mean, sample sd with ddof=1) of ``values``; nan when empty (sd: fewer than two values)."""
+    v = np.asarray(values, dtype=float)
+    return (float(v.mean()) if v.size else math.nan, float(v.std(ddof=1)) if v.size > 1 else math.nan)
+
+
 @dataclass
 class Row:
     name: str
@@ -112,10 +118,10 @@ def aggregate(runs: list[Run], metric: str, bicubic: dict | None = None, arms: t
     if bicubic is not None:
         rows.append(Row(BICUBIC, None, {s: bicubic[s][metric] for s in TEST_SETS}, {s: math.nan for s in TEST_SETS}))
     for arm in arms:
-        vals = {s: np.array([r.results[s][metric] for r in runs if r.arm == arm]) for s in TEST_SETS}
-        n = len(vals[TEST_SETS[0]])
-        rows.append(Row(arm, n, {s: float(v.mean()) if n else math.nan for s, v in vals.items()},
-                        {s: float(v.std(ddof=1)) if n > 1 else math.nan for s, v in vals.items()}))
+        vals = {s: [r.results[s][metric] for r in runs if r.arm == arm] for s in TEST_SETS}
+        stats = {s: mean_sd(v) for s, v in vals.items()}
+        rows.append(Row(arm, len(vals[TEST_SETS[0]]), {s: m for s, (m, _) in stats.items()},
+                        {s: sd for s, (_, sd) in stats.items()}))
     return rows
 
 

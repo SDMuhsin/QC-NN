@@ -10,7 +10,7 @@ The mean attention-gate value (``sigmoid`` of the block's first input channel) o
 unchanged pass.  The unchanged Set5 Y-PSNR must equal the one in the run's ``results.csv`` within ``TOLERANCE`` dB,
 otherwise the tool stops with an error (the model was not rebuilt faithfully).
 
-Writes ``ablation.csv`` (one row per run) and ``ablation.md`` (per arm: mean ± sd, ddof=1, and n, of the body-zeroed
+Writes ``ablation.csv`` (one row per run), ``ablation_summary.csv`` and ``ablation.md`` (per arm: mean ± sd, ddof=1, and n, of the body-zeroed
 PSNR and of its change against the unchanged model, in ``report.ARMS`` order).
 """
 from __future__ import annotations
@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
-import math
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,10 +29,10 @@ from torch import nn
 from .efficiency import build_arm
 from .evaluate import evaluate, load_sets
 from .methods import ARMS
-from .report import Run, cell, find_runs, write_csv
+from .model import BLOCKS
+from .report import Run, cell, find_runs, mean_sd, write_csv
 
 SET = "Set5"
-BLOCKS = ("block1", "block2", "blockm", "block3", "block4")     # PlainUSR's blocks in forward order
 LAST_BLOCK = BLOCKS[-1]
 TOLERANCE = 0.001                                               # dB, unchanged model vs results.csv
 
@@ -124,17 +123,12 @@ class ArmSummary:
     delta: tuple[float, float]
 
 
-def _mean_sd(values: list[float]) -> tuple[float, float]:
-    v = np.array(values)
-    return (float(v.mean()) if len(v) else math.nan, float(v.std(ddof=1)) if len(v) > 1 else math.nan)
-
-
 def aggregate(rows: list[AblationRow], arms: tuple[str, ...] = ARMS) -> list[ArmSummary]:
     """One summary per arm, in ``arms`` order (n = 0 and nan if the arm has no row)."""
     out = []
     for arm in arms:
         mine = [r for r in rows if r.arm == arm]
-        out.append(ArmSummary(arm, len(mine), _mean_sd([r.zeroed for r in mine]), _mean_sd([r.delta for r in mine])))
+        out.append(ArmSummary(arm, len(mine), mean_sd([r.zeroed for r in mine]), mean_sd([r.delta for r in mine])))
     return out
 
 
@@ -151,6 +145,11 @@ def to_csv_rows(rows: list[AblationRow]) -> list[list]:
         [r.arm, r.seed, r.full, r.zeroed, r.delta] + [r.gates[b] for b in BLOCKS] for r in rows]
 
 
+def summary_csv_rows(rows: list[AblationRow]) -> list[list]:
+    return [["arm", "n", "zeroed_mean", "zeroed_sd", "delta_mean", "delta_sd"]] + [
+        [s.arm, s.n, *s.zeroed, *s.delta] for s in aggregate(rows)]
+
+
 def run_ablation(roots: list[Path], out: Path, device: str = "cuda:0", allow_unfinished: bool = False) -> str:
     """Ablate every run under ``roots``, write ``ablation.{csv,md}`` under ``out`` and return the markdown."""
     pending: list[Path] = []
@@ -162,6 +161,7 @@ def run_ablation(roots: list[Path], out: Path, device: str = "cuda:0", allow_unf
         print(f"{run.arm} seed {run.seed}: full {rows[-1].full:.4f} zeroed {rows[-1].zeroed:.4f}", flush=True)
     out.mkdir(parents=True, exist_ok=True)
     write_csv(out / "ablation.csv", to_csv_rows(rows))
+    write_csv(out / "ablation_summary.csv", summary_csv_rows(rows))
     text = to_markdown(rows, pending)
     (out / "ablation.md").write_text(text)
     return text

@@ -22,7 +22,7 @@ import torch
 
 from .data import SCALE
 from .efficiency import build_arm
-from .evaluate import bicubic_upscale, evaluate, load_sets
+from .evaluate import bicubic_upscale, load_sets, upscale
 from .methods import ARMS
 from .metrics import psnr, rgb_to_y, y_metrics
 from .report import find_runs
@@ -59,20 +59,8 @@ def arm_models(roots: list[Path], device: torch.device, seed: int = SEED) -> dic
         if run is None or not (run.dir / "final.pt").exists():
             print(f"WARNING skipping {arm}: no finished seed-{seed} run with final.pt under {[str(r) for r in roots]}")
             continue
-        models[arm] = build_arm(arm, torch.load(run.dir / "final.pt", map_location="cpu")).to(device)
+        models[arm] = build_arm(arm, torch.load(run.dir / "final.pt", map_location="cpu")).to(device).eval()
     return models
-
-
-@torch.no_grad()
-def upscale(model: torch.nn.Module, lr: np.ndarray, device: torch.device) -> np.ndarray:
-    """The x4 uint8 output of ``model`` for ``lr``, as ``srbench.evaluate.evaluate`` produces it."""
-    x = torch.from_numpy(lr).to(device).permute(2, 0, 1)[None].float() / 255.0
-    return (model.eval()(x).clamp(0, 1)[0].permute(1, 2, 0) * 255.0).round().byte().cpu().numpy()
-
-
-def image_metrics(model: torch.nn.Module, item: tuple, device: torch.device) -> tuple[float, float]:
-    """(Y-PSNR, Y-SSIM) of one image through ``srbench.evaluate.evaluate`` (a set of one image)."""
-    return evaluate(model, {"img": [item]}, device)["img"]
 
 
 def patch_psnrs(sr: np.ndarray, hr: np.ndarray, patch: int, stride: int) -> np.ndarray:
@@ -142,7 +130,7 @@ def make_figure(set_name: str, stem: str, item: tuple, models: dict[str, torch.n
     sr = {}
     for arm, model in models.items():
         sr[arm] = upscale(model, lr, device)
-        outputs[arm] = (sr[arm], image_metrics(model, item, device))
+        outputs[arm] = (sr[arm], y_metrics(sr[arm], hr, SCALE))
     if crop is None:
         if not all(a in sr for a in COMPARE):
             raise RuntimeError(f"--auto-crop needs the arms {COMPARE}; missing {[a for a in COMPARE if a not in sr]}")

@@ -9,7 +9,7 @@ import torch
 from srbench import figure
 from srbench.data import TEST_SETS
 from srbench.efficiency import prepare_arm
-from srbench.evaluate import evaluate
+from srbench.evaluate import evaluate, upscale
 from srbench.metrics import y_metrics
 
 DEV = torch.device("cpu")
@@ -73,7 +73,7 @@ def test_grid_has_one_panel_per_output_with_labels(runs):
 def test_upscale_is_the_evaluation_output(runs):
     model = figure.arm_models([runs], DEV)["fp"]
     item = _item(1)
-    sr = figure.upscale(model, item[1], DEV)
+    sr = upscale(model, item[1], DEV)
     assert sr.shape == item[2].shape and sr.dtype == np.uint8
     assert y_metrics(sr, item[2], 4) == pytest.approx(evaluate(model, {"img": [item]}, DEV)["img"])
 

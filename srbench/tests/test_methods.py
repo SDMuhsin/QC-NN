@@ -8,7 +8,7 @@ from torch import nn
 from qbench.methods.base import StepOutput, TrainContext
 from srbench.methods import (ARMS, SRESBNN, SRQC, body_layer_count, build_sr_method, ls_scale, make_config,
                              sr_spec, stabilize_softpool)
-from srbench.model import PlainUSR, SoftPooling2D
+from srbench.model import BLOCKS, PlainUSR, SoftPooling2D
 
 # arm -> number of body-conv inputs binarized by the method (0: full-precision activations)
 BINARIZED_INPUTS = {"fp": 0, "qc_a32": 0, "qc": 25, "ttq": 0, "attq": 0, "pttq": 0, "ema_pttq": 0, "esbnn": 25,
@@ -256,7 +256,6 @@ def test_ternary_affine_is_trainable_and_in_the_backbone_group(arm):
 
 
 BINARY_ARMS = ("esbnn", "cyclebnn")
-BLOCKS = ("block1", "block2", "blockm", "block3", "block4")
 
 
 def _start_binary(arm, final_curriculum):
