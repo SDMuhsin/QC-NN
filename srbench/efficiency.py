@@ -110,9 +110,13 @@ def prepare_arm(arm: str, model: nn.Module | None = None) -> nn.Module:
 
 
 def build_arm(arm: str, state: dict, model: nn.Module | None = None) -> nn.Module:
-    """The arm's prepared model with the trained ``state`` loaded; ``model`` replaces the default PlainUSR-M."""
+    """The arm's prepared model with the trained ``state`` loaded; ``model`` replaces the default PlainUSR-M.  A model with
+    CycleBNN layers is built on ``cuda:0``: the vendored quantizer (``third_party/cyclebnn/bin_recu.py:80``) creates its
+    minimum scale with ``.cuda()`` and runs whenever the state's ``num_bits`` is non-zero (a trained run)."""
     model = prepare_arm(arm, model)
     model.load_state_dict(state)
+    if any(isinstance(m, CycleConv) for m in model.modules()):
+        model.to("cuda:0")
     return model.eval()
 
 

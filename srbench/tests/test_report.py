@@ -188,3 +188,15 @@ def test_efficiency_refuses_untrained_arms_and_pending_rows_have_no_numbers(tmp_
     assert rows == [{"arm": "fp", "weights": "pending"}]
     assert weights_header(rows) == "weights (final.pt of): fp pending"
     assert "pending" in eff_markdown(rows)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CycleBNN's vendored quantizer calls .cuda()")
+def test_cyclebnn_efficiency_with_trained_precision():
+    """A trained CycleBNN state carries non-zero ``num_bits`` buffers; the vendored quantizer (``.cuda()`` on its
+    minimum scale) then runs in the eval forward and in ``binarized_weight``, so the model must be built on CUDA."""
+    state = prepare_arm("cyclebnn", _tiny()).state_dict()
+    for k in state:
+        if k.endswith("num_bits"):
+            state[k] = torch.tensor(4.0)
+    row = arm_efficiency("cyclebnn", build_arm("cyclebnn", state, _tiny()), "t", hw=HW)
+    assert row["act_bits"] == [1] and row["xnor_popcount"] > 0
