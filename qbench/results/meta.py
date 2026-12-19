@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import platform
+import re
 import subprocess
 import sys
 from importlib import metadata
@@ -29,6 +30,25 @@ def dirty_files(repo: Path, subdir: str) -> list[str]:
     out = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--", subdir], capture_output=True, text=True,
                          check=True).stdout
     return out.splitlines()
+
+
+def code_provenance(repo: Path, subdir: str) -> dict[str, Any]:
+    """Which code runs: ``{"commit", "source", "dirty"}`` for the code under ``repo/subdir``.
+
+    In a git work tree (``repo/.git`` exists) the commit is HEAD, ``dirty`` says whether ``subdir`` has uncommitted
+    changes, and ``source`` is ``"git"``.  A deployment snapshot (``git archive`` of a commit: no ``.git``, a top-level
+    ``VERSION`` file holding exactly that 40-hex commit) is immutable by deployment rule, so its commit is the file's,
+    ``dirty`` is False and ``source`` is ``"snapshot"``.  Anything else has no provenance: ``RuntimeError``."""
+    if (repo / ".git").exists():
+        info = git_info(repo)
+        if info["commit"] is None:
+            raise RuntimeError(f"{repo} is a git checkout whose HEAD cannot be read")
+        return {"commit": info["commit"], "source": "git", "dirty": bool(dirty_files(repo, subdir))}
+    version = repo / "VERSION"
+    text = version.read_text().strip() if version.is_file() else ""
+    if not re.fullmatch(r"[0-9a-f]{40}", text):
+        raise RuntimeError(f"{repo} is not a git checkout and {version} is missing or not a 40-hex commit: no provenance")
+    return {"commit": text, "source": "snapshot", "dirty": False}
 
 
 def _cudnn_version() -> int | str:

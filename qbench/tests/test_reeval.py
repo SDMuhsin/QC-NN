@@ -18,6 +18,7 @@ from qbench.engine.trainer import Trainer
 from qbench.methods import build_method
 from qbench.methods.ternary import ternary_layers
 from qbench.models import build_model, get_model_spec
+from qbench.results import meta
 
 CPU = torch.device("cpu")
 
@@ -61,7 +62,8 @@ def test_old_format_ttq_checkpoint_reevaluates_to_the_training_forward(synth_cfg
 
     assert result["val"]["acc1"] == pytest.approx(trained_val["acc1"]) and result["val"]["loss"] == pytest.approx(trained_val["loss"])
     assert isinstance(result["qbench_dirty"], bool)  # qbench/-scoped, as collect requires it to be False
-    assert result["checkpoint"] == "last" and result["epoch"] == trained["epoch"] and "commit" in result["git"]
+    assert result["checkpoint"] == "last" and result["epoch"] == trained["epoch"] and result["source"] == "git"
+    assert len(result["commit"]) == 40
     # the number the old code reported: the unnormalised kernel used as the forward weight
     buggy_model = _model(cfg, trained["model"])
     for name, layer in ternary_layers(buggy_model):
@@ -78,7 +80,29 @@ def test_old_format_ttq_checkpoint_reevaluates_to_the_training_forward(synth_cfg
 
 
 def test_reeval_refuses_a_dirty_qbench_tree(synth_cfg: Config, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(reeval, "dirty_files", lambda repo, subdir: [" M qbench/x.py"])
+    monkeypatch.setattr(meta, "dirty_files", lambda repo, subdir: [" M qbench/x.py"])
     with pytest.raises(RuntimeError, match="uncommitted"):
         reeval.reeval_run(synth_cfg.run_dir, CPU)
     assert not (synth_cfg.run_dir / reeval.FILE).exists()
+
+
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
+def test_reeval_in_a_deployment_snapshot_takes_the_commit_from_version(synth_cfg: Config, tmp_path: Path) -> None:
+    """``git archive`` snapshot: a VERSION file and no ``.git``."""
+    cfg = _ttq_run(synth_cfg)
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "VERSION").write_text(COMMIT + "\n")
+    result = reeval.reeval_run(cfg.run_dir, CPU, repo=snapshot)
+    assert (result["commit"], result["source"], result["qbench_dirty"]) == (COMMIT, "snapshot", False)
+    assert json.loads((cfg.run_dir / reeval.FILE).read_text()) == result
+
+
+@pytest.mark.parametrize("version", [None, "", "abc123", COMMIT[:-1], COMMIT.upper(), COMMIT + "\n" + COMMIT, "not a hash at all"])
+def test_no_git_and_no_valid_version_is_refused(tmp_path: Path, version: str | None) -> None:
+    if version is not None:
+        (tmp_path / "VERSION").write_text(version)
+    with pytest.raises(RuntimeError, match="no provenance"):
+        reeval.reeval_run(tmp_path / "run", CPU, repo=tmp_path)
