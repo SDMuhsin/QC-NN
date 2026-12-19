@@ -16,10 +16,9 @@ from .evaluate import evaluate
 from .trainer import memory_format
 
 
-def evaluate_run(run_dir: Path, split: str, ckpt_name: str, device: torch.device) -> dict[str, Any]:
-    """Rebuild the run's model (replaying the method's stages up to the checkpoint's), load ``checkpoints/<ckpt>.pt``,
-    evaluate on ``split`` (``val`` | ``test``) and write ``eval_<split>_<ckpt>.json``."""
-    run = RunDir(run_dir)
+def evaluate_checkpoint(run: RunDir, split: str, ckpt_name: str, device: torch.device) -> dict[str, Any]:
+    """Rebuild the run's model (replaying the method's stages up to the checkpoint's), load ``checkpoints/<ckpt>.pt``
+    with the current code and evaluate it on ``split`` (``val`` | ``test``); nothing is written."""
     cfg = config_mod.load(run.config)
     ckpt = load_checkpoint(run.checkpoints / f"{ckpt_name}.pt")
     if split == "val":
@@ -40,5 +39,12 @@ def evaluate_run(run_dir: Path, split: str, ckpt_name: str, device: torch.device
                        cfg.train.amp)
     result = {"split": split, "checkpoint": ckpt_name, "epoch": ckpt["epoch"], "stage": ckpt["stage"], **metrics,
               "method": method.stats(model)}
+    return result
+
+
+def evaluate_run(run_dir: Path, split: str, ckpt_name: str, device: torch.device) -> dict[str, Any]:
+    """:func:`evaluate_checkpoint`, written to ``eval_<split>_<ckpt>.json``."""
+    run = RunDir(run_dir)
+    result = evaluate_checkpoint(run, split, ckpt_name, device)
     run.write_json(f"eval_{split}_{ckpt_name}.json", result)
     return result

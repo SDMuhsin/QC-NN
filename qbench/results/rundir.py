@@ -8,6 +8,7 @@
         summary.json         best / last validation result, updated every epoch
         checkpoints/{best,last}.pt
         eval_<split>_<ckpt>.json   written by ``qbench eval``
+        reeval.json          written by ``qbench reeval``: last checkpoint, val + test, with the code of that commit
 """
 from __future__ import annotations
 

@@ -24,6 +24,13 @@ def git_info(repo: Path) -> dict[str, Any]:
         return {"commit": None, "dirty": None}
 
 
+def dirty_files(repo: Path, subdir: str) -> list[str]:
+    """Modified, staged and untracked (not ignored) files under ``repo/subdir``, as ``git status --porcelain`` lines."""
+    out = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--", subdir], capture_output=True, text=True,
+                         check=True).stdout
+    return out.splitlines()
+
+
 def _cudnn_version() -> int | str:
     """cuDNN runtime version, or the reason it cannot be read (e.g. a mixed cuDNN install)."""
     try:

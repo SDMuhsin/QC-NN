@@ -1,4 +1,5 @@
-"""Pre-registered paired analysis of the final runs, on ``test_acc1_best`` paired by seed (``python -m qbench final stats``).
+"""Pre-registered paired analysis of the final runs, on ``test_acc1_final`` (last-checkpoint test top-1) paired by
+seed (``python -m qbench final stats``).
 
 Comparisons (qc side minus the other): track A-FP ``qc_a32`` vs ``ttq``, ``attq``, ``pttq``, ``ema_pttq``, ``fsg``; track A1
 ``qc`` vs ``cyclebnn``, ``esbnn``.  Per comparison: mean paired difference, its 95 % t interval, the paired t-test and the
@@ -14,7 +15,7 @@ from typing import Any, Sequence
 import numpy as np
 from scipy import stats
 
-METRIC = "test_acc1_best"
+METRIC = "test_acc1_final"
 ALPHA = 0.05
 COMPARISONS = [("qc_a32", o) for o in ("ttq", "attq", "pttq", "ema_pttq", "fsg")] + [("qc", o) for o in ("cyclebnn", "esbnn")]
 
@@ -83,7 +84,8 @@ def compare(rows: list[dict[str, Any]]) -> list[Comparison]:
 
 
 def method_table(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Per method: n, mean and std (ddof 1) of ``test_acc1_best``, mean of ``test_acc1_last``, and of the validation best
+    """Per method: n, mean and std (ddof 1) of ``test_acc1_final``, mean of ``test_acc1_best`` (the validation-selected
+    checkpoint), and of the validation best
     and the final sparsity / zero-coefficient fraction (NaN where the method has none)."""
     out = []
     for m in dict.fromkeys(r["method"] for r in rows):
@@ -92,7 +94,7 @@ def method_table(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         best = col(METRIC)
         out.append({"method": m, "n": len(mine), "mean": float(best.mean()),
                     "std": float(best.std(ddof=1)) if len(mine) > 1 else math.nan,
-                    "last_mean": float(col("test_acc1_last").mean()), "val_mean": float(col("best_val_acc1").mean()),
+                    "best_mean": float(col("test_acc1_best").mean()), "val_mean": float(col("best_val_acc1").mean()),
                     "sparsity": float(np.nanmean(col("sparsity"))) if not np.isnan(col("sparsity")).all() else math.nan,
                     "coef_zero": float(np.nanmean(col("coef_zero"))) if not np.isnan(col("coef_zero")).all() else math.nan})
     return out
@@ -108,9 +110,9 @@ def render(rows: list[dict[str, Any]]) -> str:
     lines = [f"# Paired analysis of `{METRIC}` (paired by seed)", "",
              "Per-image predictions are not stored in the eval JSONs (split, checkpoint, epoch, stage, loss, acc1, acc5, "
              "method statistics only), so no bootstrap over test images is computed.", "",
-             "| method | n | test best mean | std | test last mean | val best mean | sparsity | coef_zero |",
+             "| method | n | test final mean | std | test best-ckpt mean | val best mean | sparsity | coef_zero |",
              "|---|---|---|---|---|---|---|---|"]
-    lines += [f"| {t['method']} | {t['n']} | {_f(t['mean'])} | {_f(t['std'], 3)} | {_f(t['last_mean'])} | {_f(t['val_mean'])} "
+    lines += [f"| {t['method']} | {t['n']} | {_f(t['mean'])} | {_f(t['std'], 3)} | {_f(t['best_mean'])} | {_f(t['val_mean'])} "
               f"| {_f(t['sparsity'], 3)} | {_f(t['coef_zero'], 3)} |" for t in method_table(rows)]
     missing = [f"{a} vs {b}" for a, b in COMPARISONS if (a, b) not in {(c.a, c.b) for c in comps}]
     lines += ["", f"Holm over the {len(comps)} available comparisons of the family of {len(COMPARISONS)}"
