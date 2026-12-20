@@ -21,6 +21,8 @@ OUTDIR/img<i>/: core/, act/, img.txt, s_final.txt as R3a; sched.txt from the sta
 Imports export_top / export_core / export_act / static_seq (nothing copied).
 R9c: --prm-col writes p_rows.txt in the column-local layout of compile/prm_col.py (RTL QB_PRM_COL=1); export_top3.py
   passes --prm-col through.  All other files unchanged.
+P1: --order FILE|search forces the static commit order (compile/order_opt.py: validated against every hazard, per-pass
+  order and the program capacities, else it refuses); default unchanged.  order.txt is the order file format.
 """
 import argparse
 import os
@@ -30,7 +32,9 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from qc18bacc.compile import cycles as Cy  # noqa: E402
+from qc18bacc.compile import order_opt as OO  # noqa: E402
 from qc18bacc.compile import static_seq as SS  # noqa: E402
+from qc18bacc.compile import tables as TB  # noqa: E402
 from qc18bacc.compile import supply as SU  # noqa: E402
 from qc18bacc.compile import prm_col as PC  # noqa: E402
 import export_act as EA  # noqa: E402
@@ -38,14 +42,7 @@ import export_core as EC  # noqa: E402
 import export_top as ET  # noqa: E402
 
 RW, NROW = 1296, 240                       # params bank row (9 x 144 b), depth
-NR = dict(f=4, w=4, t=1)
 UCODE = dict(pecmp=0, fused=1, wide=2)
-
-
-def consumer(p):
-    if p.kind == "bc1":
-        return "t"
-    return "w" if p.kind in ("wc1", "wsc", "wc2") else "f"
 
 
 def bank(prog, sets, sbase, col=False):
@@ -54,7 +51,7 @@ def bank(prog, sets, sbase, col=False):
     for pi, p in enumerate(prog.passes):
         if not (p.k or p.kind == "hm"):
             continue
-        c = consumer(p)
+        c = TB.consumer(p)
         nset = 1 if p.kind == "hm" else p.cout // 64
         rbase[pi] = len(rows)
         for ct in range(nset):
@@ -77,57 +74,6 @@ def dword(e, nxa):
                     (nxa if nxa is not None else 0, 10), (int(nxa is not None), 1)])
 
 
-def load_perm(prog, desc, sup, n):
-    """per pass entries in commit order; binary positions checked image independent on val[:n]."""
-    kof = {e["t"]: e["k"] for e in desc}
-    pos = {}
-    for img in range(n):
-        for le in sup.final[img].log:
-            p = prog.passes[le["pi"]]
-            if p.inb == 8 and p.kind != "stem":
-                continue
-            assert pos.setdefault(le["t"], le["pos"]) == le["pos"], "binary load position differs between images"
-    lt, lbase, lcnt = [], {}, {}
-    for pi, p in enumerate(prog.passes):
-        ent = [e for e in desc if e["arr"] and e["pi"] == pi]
-        if not ent:
-            continue
-        i8 = p.inb == 8 and p.kind != "stem"
-        dd = []
-        for e in ent:
-            ps = 0 if i8 else pos[e["t"]]
-            if i8 or not dd or ps != dd[-1][0]:
-                dd.append((ps, e))
-        if not i8:
-            assert all(a[0] < b[0] for a, b in zip(dd, dd[1:]))
-        lbase[pi], lcnt[pi] = len(lt), len(dd)
-        for ps, e in dd:
-            r = e["ras"]
-            lt.append(ET.pack([(ps, 10), (int(r is not None), 1), (r[0] if r else 0, 10), (r[1] if r else 0, 5),
-                               (kof[e["t"]], 16)]))
-    return lt, lbase, lcnt
-
-
-def fetch_lists(prog, desc, rbase):
-    fl = dict(f=[], w=[], t=[])
-    for e in desc:
-        p = prog.passes[e["pi"]]
-        c = consumer(p)
-        ct = 0 if p.kind == "hm" else e["ct"]
-        tag = (ct << 5) | e["pi"]
-        base = rbase[e["pi"]] + ct * NR[c]
-        L = fl[c]
-        if L and L[-1][2] == tag:
-            L[-1][0] += 1
-        else:
-            L.append([1, base, tag])
-    out = {}
-    for c, L in fl.items():
-        assert all(x[0] <= 255 for x in L) and len(L) <= 255, (c, len(L), max(x[0] for x in L))
-        out[c] = [ET.pack([(tag, 9), (base, 8), (nu, 8)]) for nu, base, tag in L]
-    return out
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("ckpt")
@@ -137,10 +83,17 @@ def main():
     ap.add_argument("--cache", required=True)
     ap.add_argument("--lat-d", type=int, required=True, help="qb_top D (RTL item issue -> core ctl latency)")
     ap.add_argument("--prm-col", action="store_true", help="R9c column-local params bank layout (RTL QB_PRM_COL=1)")
+    OO.add_order_args(ap)
     a = ap.parse_args()
     dev = "cuda"
     prog, net, val, st, correct, mk = SU.load(a.ckpt, a.n, a.cache)
-    order, per, per2, tim, sup, nord = SS.static_order(prog, st, mk, a.lat_d)
+    forced = None
+    if a.order:                                      # P1: program order (validated + capacity-gated, else OrderError)
+        forced = OO.resolve(a.order, prog, st, mk, a.lat_d, a.n, a.order_seconds, a.order_seed, print)
+        OO.validate(prog, forced)
+    order, per, per2, tim, sup, nord = SS.static_order(prog, st, mk, a.lat_d, forced)
+    if forced is not None:
+        OO.gate(prog, st, order, sup, a.n, a.lat_d)
     desc, pl = SS.program(prog, st, order, sup, a.lat_d)
     nmis, nbad = SS.check(prog, st, order, desc, tim, a.n)
     assert nmis == 0 and nbad == 0
@@ -174,7 +127,7 @@ def main():
               flush=True)
     # ---- network program
     rows, rbase, cmn = bank(prog, sets, sbase, a.prm_col)
-    lt, lbase, lcnt = load_perm(prog, desc, sup, a.n)
+    lt, lbase, lcnt = TB.load_perm(prog, desc, sup, a.n)
     wr, wbase, wrow = ET.weight_rows(prog)
     pt = ET.pass_table(prog, wbase, wrow, {pi: rbase.get(pi, 0) for pi in range(len(prog.passes))}, lbase, lcnt)
     pt = [w | (cmn.get(pi, 0) << 89) for pi, w in enumerate(pt)]
@@ -182,7 +135,7 @@ def main():
     nxt = {k: (arr_k[j + 1] if j + 1 < len(arr_k) else None) for j, k in enumerate(arr_k)}
     assert desc[0]["arr"]
     ds = [dword(e, nxt.get(e["k"])) for e in desc]
-    fl = fetch_lists(prog, desc, rbase)
+    fl = TB.fetch_lists(prog, desc, rbase)
     ET.wq(os.path.join(pd, "d_pt.txt"), pt)
     ET.wq(os.path.join(pd, "d_p0.txt"), pl[0])
     ET.wq(os.path.join(pd, "d_p1.txt"), pl[1])

@@ -57,11 +57,13 @@ def run(prog, st, mk, d, order=None, rec=None):
     return per, tim, sup
 
 
-def static_order(prog, st, mk, d):
+def static_order(prog, st, mk, d, order=None):
+    """order None: the most frequent free commit order; else the given (validated by the caller) order is forced."""
     rec = {}
     per, tim, sup = run(prog, st, mk, d, rec=rec)
     c = collections.Counter(tuple(v) for v in rec.values())
-    order = list(c.most_common(1)[0][0])
+    if order is None:
+        order = list(c.most_common(1)[0][0])
     per2, tim2, sup2 = run(prog, st, mk, d, order=order)
     return order, per, per2, tim2, sup2, len(c)
 

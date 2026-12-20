@@ -18,6 +18,8 @@ logits; --golden intbin: qc18b.int_bin.IntBin (the v1 / v1.1 results).  "IntBin"
    without the WAR hazards (hazard check and replay must fail), without the drain-read RAW hazards (same).
 5. p2 only: idm shift mutants must be detected: one identity block's j flipped (0 <-> -1), and the round-half-up of
    the j = -1 shift replaced by a floor shift.
+6. --order-cache DIR: order_opt (P1) on the first checkpoint, val[:100]: baseline order reproduced; hazard / pass-order /
+   permutation / capacity violations refused; a short climb stays within capacity and never worsens the mean.
 """
 import argparse
 import copy
@@ -29,7 +31,11 @@ import torch
 
 from . import cycles as Cy
 from . import dataflow as D
+from . import order_opt as OO
 from . import program as P
+from . import static_seq as SS
+from . import tables as TB
+from . import supply as SU
 
 CKPTS = ["/tmp/root/qc18b/exc200/E6_s0/best.pt", "/tmp/root/qc18b/exc200/E6_s1/best.pt"]
 
@@ -160,8 +166,54 @@ def test_v11_schedule(prog, net, val, st, nrep=4):
             f"({per.mean():.1f} cycles / image)")
 
 
+def test_order_opt(ck, cache, d=6, n=100):
+    """P1 order_opt: the baseline static order is reproduced and accepted; a hazard-violating, pass-order-violating,
+    non-permutation order and an over-capacity program are refused; a short climb never worsens the mean."""
+    prog, _, _, st, _, mk = SU.load(ck, n, cache)
+    base, per, per2, tim, sup, _ = SS.static_order(prog, st, mk, d)
+    OO.validate(prog, base)
+    pb, _, _ = OO.evaluate(prog, st, mk, d, base)
+    assert np.array_equal(pb, per2), "baseline order not reproduced"
+    assert TB.capacities(prog, st, base, sup, n, d)["ok"]
+    T = OO.tiles(prog)
+    pos = {t: k for k, t in enumerate(base)}
+    t = next(t for t in base if any(T[a]["pi"] != T[t]["pi"] for a, _, _ in T[t]["deps"]))
+    a = next(a for a, _, _ in T[t]["deps"] if T[a]["pi"] != T[t]["pi"])
+    bad = [x for x in base if x != t]
+    bad.insert(pos[a], t)                                   # consumer committed before its hazard predecessor
+    swap = list(base)
+    p0 = next(k for k in range(len(base) - 1) if T[base[k]]["pi"] == T[base[k + 1]]["pi"])
+    swap[p0], swap[p0 + 1] = swap[p0 + 1], swap[p0]       # two tiles of one pass out of order
+    for name, o in (("hazard", bad), ("pass order", swap), ("permutation", base[:-1])):
+        try:
+            OO.validate(prog, o)
+        except OO.OrderError:
+            continue
+        raise AssertionError(f"{name}-violating order accepted")
+    try:
+        OO.evaluate(prog, st, mk, d, bad)
+    except (AssertionError, OO.OrderError):                 # the scheduler's own dependency assert / context check
+        pass
+    else:
+        raise AssertionError("model accepted a hazard-violating order")
+    lim = dict(TB.LIMIT)
+    try:
+        TB.LIMIT["tiles"] = len(base) - 1
+        OO.gate(prog, st, base, sup, n, d)
+        raise AssertionError("over-capacity program accepted")
+    except OO.OrderError:
+        pass
+    finally:
+        TB.LIMIT.update(lim)
+    o2, m2 = OO.climb(prog, st, mk, d, base, n, 20, seed=1)
+    assert m2 <= per2.mean() and OO.gate(prog, st, o2, OO.evaluate(prog, st, mk, d, o2)[2], n, d)["ok"]
+    return (f"order_opt: baseline order reproduced ({per2.mean():.2f}); hazard / pass-order / permutation / capacity "
+            f"violations refused; 20 s climb {per2.mean():.2f} -> {m2:.2f} within capacity: PASS")
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--order-cache", help="supply cache dir: also run the P1 order_opt test (first checkpoint)")
     ap.add_argument("ckpts", nargs="*", default=CKPTS)
     ap.add_argument("--n", type=int, default=500)
     ap.add_argument("--golden", default="p2", choices=P.GOLDENS)
@@ -208,6 +260,8 @@ def main():
             traceback.print_exc()
     if first11:
         run("v11 sensitivity", test_v11_sensitivity, *first11)
+    if a.order_cache:
+        run("order_opt", test_order_opt, a.ckpts[0], a.order_cache)
     print("ALL PASS" if not fails else f"{fails} FAILED")
     return 1 if fails else 0
 
