@@ -61,3 +61,23 @@ reproduced (3,844.44) and accepted; hazard (consumer before predecessor), pass-o
 
 Not converged (see above); the RTL benches cover 21 images (3 + 18), not the 125 of the signed-off GLS list; a new
 GLS / synthesis run is not part of P1 (program memory contents only, no RTL change).
+
+## Routed-netlist GLS (PASS, 11 images)
+
+Method: VCS on the Vivado functional (zero-delay, no SDF) netlist of the routed checkpoint, the same method as the sign-off GLS list. Checkpoint md5 2402a5ed... = i7/route.dcp and sim7/route.dcp of the sign-off evidence MANIFEST. Program d_ds md5 85c01fbe... (new order) vs 0c6ae958... (default order). Test images: each interval is exactly 169 below the sign-off GLS interval of the same index, and block-6 plane skipping makes intervals image-dependent, so the same images were run.
+
+Programs built from a clean `git archive 3a02e91` with the p1 order, flags `--fc 128 --prm-col --lat-d 6 --order results/p1_order.txt`:
+d6 (val 60, 0, 61; model 3678 / 3646 / 3646) and CIFAR-100 test 0..7 (model 3710 3622 3718 3662 3542 3686 3670 3646,
+mean 3657.0, free-schedule values -169 each; test export = the same exporter with the test split in place of val). `prog/*.txt`
+of the test batch equal those of d6 except model.txt. Staged on tau09: `~/qb_xfer/p1_gls/{d6_v,test_v}.tgz`, `job.sh`.
+GLS of the UNCHANGED signed-off 7 ns route.dcp (41da222, `g23/r7`, md5-checked; tree = g23.tgz at the original path
+`/tmp/ckp908/qc18bacc/fpga/g23/tree`, which provenance item (e) of run.sh requires) on tau09, `run.sh sim`:
+
+| batch | PASS line | per-image rtl_end (= model + 3 on all) | interval (last = rtl_end + 1) | signed-off interval, same images |
+|---|---|---|---|---|
+| d6 val 60 0 61 | `QB_CHIP_TB GLS images 3 done 3 err 0 timeout 0 extra_logits 0 distinct 3 PASS` | 3681 3649 3649 | 3682 3650 3650, mean 3660.67 | 3851 3819 3819, mean 3829.67 |
+| test 0..7 | `... images 8 done 8 err 0 ... distinct 8 PASS` | 3713 3625 3721 3665 3545 3689 3673 3649 | 3714 3626 3722 3666 3546 3690 3674 3650, mean 3661.0 | 3883 3795 3891 3835 3715 3859 3843 3819, mean 3830.0 |
+
+Logits 100/100, err 0, idx_err 0, cycle_mismatch 0 on every image. Every interval is exactly 169 cycles below the signed-off one
+(signed-off logs: `~/qb_evidence/fpga_7ns_41da222/gls_extra/tau09/done7_job.log`, `.../tau10/glst_job.log`).
+Evidence on tau09: `/tmp/ckp908/qc18bacc/p1_gls/{job2.log, gwp1d6/vcs/sim.log, gwp1t/vcs/sim.log}`, vectors `~/qb_xfer/p1_gls/`.
