@@ -1,60 +1,39 @@
-# L1: qb_act2 line buffers as block RAM (rev-3 design, scenario S-b), RTL + model + tests; no synthesis yet
-Base: sign-off RTL 41da222 + P1 order (3a02e91 / 94953c3). Verilator 5.050; no Vivado / tau run in this step.
-Delta files (vs main): hw/rtl/{qb_act2,qb_rep,qb_top}.sv, qb_act2_net.sv (regenerated), hw/tb/{gen_act2,gen_act2_s2m}.py,
-tb_qb_act2.sv, new tb_qba2_lb.sv, run_tb_lb.sh, run_chip_bench.sh, compile/{supply,test_compile}.py, new compile/rtl_lat.py,
-asic/flow/synth/run.sh (act target and the unused QB_ACT_S1M / S2M defines removed), this file.
-## Design as built (hw/rtl/qb_act2.sv, qb_rep.sv)
-- `qba2_lbb` (one, both contexts): NCP = 5 read copies (relative window slot k = 0..4) x NQ = 4 quarter RAMs `qb_sdp` (512 b x 512 rows,
-  16 used) = 20 RAMs = **160 RAMB36 expected** (Vivado mapping unverified). Address {context, row mod 8}; window shift = read-address
-  base (vb binary / rcnt int8, `qba2_ctx.rbase`), context select = address bit (`qba2_pm` and its select tree are gone).
-- `qb_sdp` (qb_rep.sv): simple dual-port RAM, `ram_style block`, read-first, read data registered twice (DOB_REG = 1); no primitive.
-- Write: `qba2_ctx` exports its ev2 event (`qba2_wev_t`) when rdq / sdq are valid (grant + 3); `qba2_lbb` muxes the active context, builds
-  the 2048-b write word, registers it (2 replicas), per RAM address + quarter enable (pad line: zero data). Read: per-RAM address
-  register `{rctx, rbase + k}`, RAM, one fan-out register per output bit (10,240 FF).
-- Arbitration (`qba2_arb`): per port older tile first; map of one context + S of the other: only the older tile's request, one write / cycle.
-- Sign-off R10W had QB_ACT_S1M=1 + QB_ACT_S2M (no RPL / S1P / S1T). **S2M: kept, now unconditional**: `qba2_s1r` (128 row-homed S1 regs) and
-  `qba2_s2r` are textually unchanged (net file differs by 2 comment lines); only their line-buffer input changed. **S1M=1: replaced**: its
-  context pre-mux `qba2_pm` (+ s1c tree) and the flat qba2_s1m path are gone, the context is a RAM address bit; the FF line buffer's window
-  shift (`qba2_lb`, 16384 FF, load / shift / write muxes) is now the read-address base; S1 sees the same 5 relative slots (slots 5..7 unused).
-  Also removed: LBD = 2 control tree, rdq/sdq delay lines, sel1a/b, RPL / S1P / S1T / S1M = 2 / plain qba2_s1 variants (never in the build).
-  `grep -n QB_ACT_S1M|QB_ACT_S2M`: 41da222 qb_act2.sv lines 193-198, 244-245, qb_act2_net.sv 204, 215, 418, 671 (ifdef gates); this tree: none in hw/, fpga/, asic/flow/synth/run.sh.
-- Pipeline: issue i -> address regs i+1 -> RAM edges i+1, i+2 -> fan-out reg -> S1 at i+4 (`QBA2_LBD` = 3) -> **D = 2 + AP + LBD + DIST = 7**.
-  Write: grant g -> ev2 g+3 -> write-word reg -> RAM write end of g+4. Bench-only taps: qb_top `ae_pic*` delayed LBD - 2, tb_qb_act2 act-side
-  pass switch LBD - 1 (with D 7 a new pass can start before the old pass's last act event leaves).
-
-## Latencies (single producer = RTL, compile/rtl_lat.py)
-- D = 2 + AP + `QBA2_LBD` + DIST (qb_act2.sv, qb_chip.sv); exporters keep `--lat-d`, the bench $fatals on a mismatch with qb_top D.
-- `supply.LAT = rtl_lat.row_lat()` (new `define QBA2_LAT 3` beside QBA2_LBD), `supply.TAIL = 3 + AP` (4). `test_compile.test_latency` pins D, TAIL.
-- **LAT = 3, not rev 3's 4**: row-done counters (vdone / wdone, g+4) release an item exactly when the RAM write is readable (read captures
-  one edge later). Proof that the value is the RTL's: mutant `QBA2_LAT 4` (model only; RTL unchanged) FAILS the chip bench: img60 `rtl_end 3879
-  model 3895 delta -16 ... cycle_mismatch 600 FAIL`, img0 same; reverted. So S-b of rev 3 (4 / 4 / 7) is 3 / 4 / 7.
-
-## Model, E6_s0, val[:100], P1 order (results/p1_order.txt) re-validated at D 7 (accepted, no re-search)
+# L1: qb_act2 line buffers off flip-flops: block RAM (3f658be, 7 ns route FAILED) -> distributed (LUT) RAM (this step)
+Base: sign-off RTL 41da222 + P1 order. Verilator 5.050; Vivado only for the step-0 gate (synthesis of one array, tau17).
+Delta files (vs 41da222): hw/rtl/{qb_act2,qb_rep,qb_top}.sv, qb_act2_net.sv (regenerated), hw/tb/{gen_act2,gen_act2_s2m}.py,
+tb_qb_act2.sv, new tb_qba2_lb.sv, run_tb_lb.sh, run_chip_bench.sh, compile/{supply,test_compile}.py, new compile/rtl_lat.py, this file.
+## Why the block-RAM version was replaced (measured, whole-chip 7 ns route of 3f658be)
+WNS -0.771, router warning 35-447 (congestion). RAMB36 sit in fixed columns: the 20 logical RAMs spread over 2-6 clock regions each, so
+the line-buffer nets became long (LONG nodes of the lbb families ~8 k as flip-flops -> ~64 k), while a flip-flop line buffer is placed
+at the centroid of its readers. Block RAM saved 45 k LUT but its wire demand is the problem, so the storage must stay where the readers are.
+## Design as built (hw/rtl/qb_act2.sv `qba2_lbb`, qb_rep.sv `qb_lram`)
+- `qb_lram` (replaces `qb_sdp`, removed): W-lane distributed RAM, 16 words (address {context, row mod 8}), 1 write port, NR = 5 asynchronous
+  read ports (= the 5 relative window slots), an output register per read port, read-first. Same slice group for all 5 copies of a bit.
+- `qba2_lbb`: NG = 64 groups x NL = 32 lanes (2,048 bit positions), each group one `qb_lram`; write word registered once (one sink per bit);
+  write address / enable and the read address `{rctx, rbase + k}` as one qb_rep copy per group (keep); then the fan-out register per output bit.
+- Unchanged: ports, arbiter `qba2_arb`, S1 / S2 (`qba2_s1r`, `qba2_s2r`), the 5-slot window, the write timing (RAM write at the end of g+4).
+- Pipeline: issue i -> address regs i+1 -> asynchronous read + RAM output register (same sample edge as the block RAM's first register)
+  -> fan-out reg -> S1 at i+3 (`QBA2_LBD` = 2) -> **D = 2 + AP + LBD + DIST = 6**. LAT = 3 (`QBA2_LAT`), TAIL = 4, all read from the RTL (compile/rtl_lat.py).
+  Bench-only taps: qb_top `ae_pic*` delayed LBD - 2 (0), tb_qb_act2 act-side pass switch LBD - 1.
+- Removed earlier (kept removed): qba2_pm context pre-mux, FF window shift `qba2_lb`, RPL / S1P / S1T / S1M variants.
+## Step 0 (gate, one array alone: 1,024 lanes x 2 b = 64 x 32 b, 1 W + 5 R, 7 ns OOC, xcvu23p-vsva1365-2-e, `synth_design -keep_equivalent_registers`)
+`LUT as Memory 6400` (6.25 / lane; gate <= 8,192), CLB LUTs 6400 (gate <= 12 k; LUT as Logic 0), CLB Registers 13,888, Block RAM 0,
+primitives RAMD32 10,880 + RAMS32 1,920 (5.7 : 1, i.e. multi-port memories, not 1 : 1 X1D pairs). RAM32M16 packing happens at placement (not seen at synth).
+## Latencies and model (E6_s0, val[:100], P1 order results/p1_order.txt accepted at D 6, no re-search)
 | | free list | static (P1 order) |
 |---|---|---|
-| D 6 (sign-off RTL) | 3,844.44 | 3,675.44 |
-| D 7, LAT 3 (this step) | 3,872.44 (+28.00) | **3,689.44 (+14.00, +0.38 %)** |
-Engine emulation 0 mismatches; rev-3 estimate for S-b was +48 (LAT 4).
-## Reproducible chip bench: `hw/tb/run_chip_bench.sh <ckpt> <out> <img>...` (D = compile/rtl_lat.py of the tree unless LAT_D is set;
-export_top3 `--fc 128 --prm-col --lat-d D`, then `fpga/run.sh rtlsim` = Verilator on qb_chip.f with the FPGA defines, batches of 6).
-Exit 0 only if every batch prints `QB_CHIP_TB ... PASS` (seeded: LAT_D=6 on this tree -> exit 1; missing checkpoint -> exit 1). E6_s0 = $CK =
-/workspace/archive/tmp_root/qc18b/exc200/E6_s0/best.pt; cwd = repo root; CACHE = activation cache dir.
-- New tree (D 7): `CACHE=<dir> ORDER=qc18bacc/results/p1_order.txt qc18bacc/hw/tb/run_chip_bench.sh $CK $O/new6 60 0 61`: 3 x `logits 100/100 err 0
-  ... cycle_mismatch 0 PASS` (rtl_end 3696 / 3664 / 3664 = model + 4), `QB_CHIP_TB images 3 done 3 err 0 ... distinct 3 PASS`.
-- d6w: same with `$O/neww 3 7 11 19 23 29 31 37 41 47 53 59 67 71 79 83 89 97`: 3 x `QB_CHIP_TB images 6 done 6 err 0 ... distinct 6 PASS`.
-- Control = `git archive 41da222 qc18bacc qc18 qc18b qc nn` (the exporter imports those), no ORDER, no rtl_lat there so LAT_D=6:
-  `QB_TREE=<archive> LAT_D=6 CACHE=<dir> run_chip_bench.sh $CK $O/ctl6 60 0 61`: 3 x `... err 0 ... cycle_mismatch 0 PASS`
-  (rtl_end 3850 / 3818 / 3818 = model + 3), `QB_CHIP_TB images 3 done 3 err 0 ... distinct 3 PASS`.
-
-## Other tests (local)
-- `hw/tb/run_tb_lb.sh` (`tb_qba2_lb.sv`): `QB_LB_TB phases 4 requests 400 per context and phase, cycles with both contexts requesting 1031
-  (map + S: 1031) err 0 PASS`; mutants QBA2_MUT_ARB (younger first), QBA2_MUT_ARB1 (both granted) FAIL.
-- `hw/tb/run_tb_act2.sh` block bench (val 0): `cycle_mismatch 0 errors 0 PASS`. `fpga/test_run.sh` (after the run.sh edit): `failed cases: 0`.
-- `CUDA_VISIBLE_DEVICES=0 python3 -m qc18bacc.compile.test_compile /workspace/archive/tmp_root/qc18b/exc200/E6_s0/best.pt
-  /workspace/archive/tmp_root/qc18b/exc200/E6_s1/best.pt --n 500 --order-cache <dir>`: `ALL PASS` (latency D 7 / LAT 3 / TAIL 4; order_opt baseline 3,872.44).
-- Lint `verilator --lint-only -Wall`: no warning in qba2_lbb / qba2_arb / qb_sdp (old ones remain).
+| D 6 (41da222, block 3f658be D 7: 3,872.44 / 3,689.44) | 3,844.44 | 3,675.44 |
+| D 6, LAT 3 (this step, `order_opt --lat-d 6 --start p1_order.txt --seconds 0`) | 3,844.44 | **3,675.44 (= P1)** |
+## Tests (this tree, all PASS)
+- Chip bench, E6_s0, `CACHE=<dir> ORDER=qc18bacc/results/p1_order.txt qc18bacc/hw/tb/run_chip_bench.sh $CK $O/d6 60 0 61`: 3 x `logits 100/100 err 0
+  ... cycle_mismatch 0 PASS` (rtl_end 3681 / 3649 / 3649 = model + 3), `QB_CHIP_TB images 3 done 3 err 0 ... distinct 3 PASS`.
+  d6w: same with `$O/d6w 3 7 11 19 23 29 31 37 41 47 53 59 67 71 79 83 89 97`: 3 x `QB_CHIP_TB images 6 done 6 err 0 ... PASS`.
+  CK = /workspace/archive/tmp_root/qc18b/exc200/E6_s0/best.pt (the D 7 mutant `QBA2_LAT 4` of 3f658be failed the bench: LAT is the RTL's).
+- `hw/tb/run_tb_lb.sh`: `QB_LB_TB phases 4 ... err 0 PASS` (incl. read-during-write: old word read first, then new); mutants (`QBL_TAG=_m QBL_DEFS=-DQBA2_MUT_ARB` / `-DQBA2_MUT_ARB1` / `-DQBA2_MUT_WF`) print ERR / FAIL.
+- `hw/tb/run_tb_act2.sh` build / run on `export_act2.py` img 0: `cycle_mismatch 0 errors 0 PASS`. `fpga/test_run.sh`: `failed cases: 0`.
+- `CUDA_VISIBLE_DEVICES=0 python3 -m qc18bacc.compile.test_compile $CK_s0 $CK_s1 --n 500 --order-cache <dir>`: `ALL PASS`
+  (latency D 6 / LAT 3 / TAIL 4; order_opt baseline 3,844.44).
+- Lint `verilator --lint-only -Wall --top-module qba2_lbb qb_rep.sv qb_act2.sv`: only the old warnings (DECLFILENAME, qb_rep rst_n unused).
 ## Open / for the PI
-- Vivado: expect 20 x 8 RAMB36 (DOB_REG = 1, read-first, address zero-extended 4 -> 9 b), 10,240 fan-out FF kept (qb_rep keep).
-- Dead, to `git rm` at commit (nothing live references them): hw/tb/gen_act2_s1p.py, gen_act2_s1t.py, qb_act2_s1p_pj.txt,
-  qb_act2_s1t_grp.txt, asic/flow/synth/{act_blk.f, act_dc_hook.tcl, act_pt_classes.tcl}. Also orphaned by the removed `act` target: asic/flow/
-  blocks/act/*, signoff/pt/act_blk.tcl, common/act_chain.tcl; stale comments in deploy.sh, icc2/init.tcl, col/io_budget.tcl, flow/README.md.
+- Whole-chip route not run. Falsifiable prediction (design study l1_retry): lbb families LONG <= 15 k, no 35-447, WNS >= 0 at 7 ns, LUT about +5-8 k vs 3f658be.
+  If lbb LONG stays > 25 k or WNS < 0, revert to 41da222 (FF line buffers).

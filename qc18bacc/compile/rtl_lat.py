@@ -1,6 +1,6 @@
 """The write-back latency D of the RTL (qb_top.sv: item issue -> core ctl), read from its sources: the RTL is the only
 producer.  D = 2 + AP + QBA2_LBD + DIST with QBA2_LBD the `define of hw/rtl/qb_act2.sv (line-buffer read pipeline: address
-register, two RAM clock edges, fan-out register, selects delayed alike) and DIST, AP the defaults of qb_chip.sv.  The
+register, RAM output register, fan-out register, selects delayed alike) and DIST, AP the defaults of qb_chip.sv.  The
 other latencies of the model (supply.LAT = QBA2_LAT: a row is usable that many cycles after its last line left the port;
 supply.TAIL from AP) do not depend on QBA2_LBD: the line-buffer write lands one cycle after the row-done counters release
 the item, and an item reads the RAM one cycle later (qb_act2.sv header).  The benches ($fatal on a mismatch with the

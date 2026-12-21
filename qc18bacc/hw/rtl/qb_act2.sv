@@ -13,7 +13,7 @@
 //  * tiles: one tile token (tgo) per scheduler tile ((pixel tile, channel tile); int8: channel tile): its first item
 //    issues at max(token, data ready); later items of the tile issue as soon as their data is in the line buffer.
 // Shared: loader arbiter (qba2_arb: one grant per cycle; the request of the older tile wins: smaller l_seq), map / S
-// input registers (rdq 512 b, sdq 2048 b), line buffers (qba2_lbb, block RAM), S1 / S2 (qb_act2_net.sv: row-homed
+// input registers (rdq 512 b, sdq 2048 b), line buffers (qba2_lbb, distributed RAM), S1 / S2 (qb_act2_net.sv: row-homed
 // qba2_s1r / qba2_s2r), act pipe, descriptors (+ ctx).  Both contexts never issue in the same cycle (R3's tokens
 // serialize tiles): err.
 //
@@ -31,19 +31,19 @@
 // condition written as relA | relB & tgo.  Mutant QBA_MUT_CNT: nav releases 1 instead of 2 words per cfg-9 item.
 // R8a (opt-in QB_ACT_SRA, with the above): int8 S address as a one-hot select of base + 4k (no adder behind lw);
 // rcnt selected by relgo, nin by lgnt last.  Mutant QBA_MUT_SRA: carry select of the address inverted.
-// FPGA line buffers (results/l1_lb_bram.md): the line buffers of both contexts are block RAM (qba2_lbb), 5 relative-slot
-// read copies (slots 0..4 are the only slots S1 reads) x 4 quarters of 512 b, address {context, row mod 8}: a window
+// FPGA line buffers (results/l1_lb_bram.md): the line buffers of both contexts are distributed (LUT) RAM (qba2_lbb), 5 relative-slot
+// read copies (slots 0..4 are the only slots S1 reads) x 2,048 b, address {context, row mod 8}: a window
 // shift is the read address base (vb, or the released-word count rcnt for int8), the context select is an address bit.
 // One line-buffer write per cycle (the port arbiter below grants the map port or the S port, not both).  Read: item
-// issued in i -> address registers at i + 1 -> two RAM clock edges (output register DOB_REG) -> one fan-out register
-// -> S1 at i + 4, so QBA2_LBD = 3: S1 and its selects run LBD cycles behind the sequencer, act / a_* leave at
+// issued in i -> address registers at i + 1 -> LUT-RAM asynchronous read port into an output flip-flop -> one fan-out register
+// -> S1 at i + 3, so QBA2_LBD = 2: S1 and its selects run LBD cycles behind the sequencer, act / a_* leave at
 // issue + 3 + ACT_PIPE + LBD; d_*, done and the ports are unchanged.  qb_top adds LBD to its act-to-core latency D.
 // Write: grant in g -> rdq / sdq at g + 3 (= ev2) -> write-word register -> RAM write at the end of g + 4, readable by
 // an item issued in g + 4: the same time at which the row-done counters (vdone / wdone) release the item.  QBA2_LAT: a row
 // is usable that many cycles after its last line left the port (the scheduler model's supply.LAT reads it; the bench's
 // per-tile cycle compare fails when it does not match the event pipeline ev0..ev2 + the done counters).
 `define QBA2_LAT 3
-`define QBA2_LBD 3
+`define QBA2_LBD 2
 
 // line-buffer write event of one context, valid in the cycle its write data rdq / sdq are at the line-buffer input:
 // v = a write (a skipped row writes nothing); s = S word (2048 b, all quarters, data sdq) else quarter q of a map
@@ -810,17 +810,19 @@ module qba2_ctx import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1) (
                       is_g, ct[2:0], tile[5:0]};
 endmodule
 
-// Line buffers of both contexts (results/l1_lb_bram.md): NCP copies of the whole buffer, copy k read as relative
-// window slot k (m slot k; S1 reads slots 0..4 only, slots 5..7 of m are 0).  A copy is NQ quarter RAMs (qb_sdp,
-// 512 b wide, 16 of 512 rows used: address {context, row mod 8}), so a map line (quarter q) or an S word (all quarters)
-// is one write; every copy is written alike.  Window slot s of the context in use (rctx, base rbase = the row in slot
-// 0) is physical row (rbase + s) mod 8: the read address of copy k is {rctx, rbase + k}.
-//   write: wev (valid with rdq / sdq, of context wctx) -> write-word register (data: 2 replicas; address, context and
-//          enable: one per copy and quarter) -> RAM write
-//   read:  address register per (copy, quarter) -> RAM (two clock edges) -> one fan-out register -> m
+// Line buffers of both contexts (results/l1_lb_bram.md): NG groups of NL bit lanes, each group one distributed RAM
+// (qb_lram: LUT RAM, 16 of 32 words used: address {context, row mod 8}) with one write port and NCP read
+// ports; read port k is relative window slot k (m slot k; S1 reads slots 0..4 only, slots 5..7 of m are 0).  All NCP
+// copies of a bit are in the same slice group, so the write is local.  A map line (quarter q) or an S word (all
+// quarters) is one write.  Window slot s of the context in use (rctx, base rbase = the row in slot 0) is physical row
+// (rbase + s) mod 8: the read address of port k is {rctx, rbase + k}.
+//   write: wev (valid with rdq / sdq, of context wctx) -> write-word register (data: one register; address, context and
+//          enable: one per group) -> RAM write
+//   read:  address register per group -> LUT-RAM asynchronous read port -> output flip-flop (in qb_lram) -> one fan-out
+//          register -> m
 // The data of a map line is replicated over the quarters of the write word (only quarter q is enabled); a pad line is
 // zero data.  Loads of both contexts never write in one cycle (the port arbiter of qb_act2 grants one).
-module qba2_lbb import qba2_lb_pkg::*; #(parameter int NCP = 5, parameter int NQ = 4) (
+module qba2_lbb import qba2_lb_pkg::*; #(parameter int NCP = 5, parameter int NQ = 4, parameter int NL = 32) (
     input  logic            clk, rst_n,
     input  qba2_wev_t       wev,
     input  logic            wctx,
@@ -829,29 +831,33 @@ module qba2_lbb import qba2_lb_pkg::*; #(parameter int NCP = 5, parameter int NQ
     input  logic            rctx,
     input  logic [2:0]      rbase,
     output logic [16383:0]  m);
-    // write: write-word registers, one address / enable register per RAM
-    logic [2047:0]      wd;
-    logic [1:0][2047:0] wdq;
+    localparam int NG = 2048 / NL;                  // groups (bit lanes of one slice group)
+    localparam int GQ = NG / NQ;                    // groups per quarter of the write word
+    // write: write-word register (one sink per bit), one address / enable register per group
+    logic [2047:0]      wd, wdq;
     logic [NQ-1:0]      wqm;
-    logic [NCP-1:0][NQ-1:0] we;
-    logic [NCP*NQ-1:0][3:0] wa;
+    logic [NG-1:0]      we;
+    logic [NG-1:0][3:0] wa;
+    logic [NQ-1:0][GQ-1:0] we_q;                    // enable of quarter q, one copy per group
     assign wd = wev.zero ? 2048'd0 : wev.s ? sdq : {NQ{rdq}};
     always_comb for (int q = 0; q < NQ; q++) wqm[q] = wev.v && (wev.s || wev.q == 2'(q));
-    qb_rep #(.W(2048), .N(2)) u_wd (.clk, .rst_n(1'b1), .en(1'b1), .d(wd), .q(wdq));
-    qb_rep #(.W(4), .N(NCP * NQ)) u_wa (.clk, .rst_n(1'b1), .en(1'b1), .d({wctx, wev.row}), .q(wa));
-    qb_rep #(.W(NQ), .N(NCP), .RST(1)) u_we (.clk, .rst_n, .en(1'b1), .d(wqm), .q(we));
-    // read: one address register per RAM
-    logic [NCP*NQ-1:0][3:0] ra;
-    for (genvar k = 0; k < NCP; k++) begin : g_ra
-        qb_rep #(.W(4), .N(NQ)) u_ra (.clk, .rst_n(1'b1), .en(1'b1), .d({rctx, 3'(rbase + 3'(k))}), .q(ra[k * NQ +: NQ]));
+    always_ff @(posedge clk) wdq <= wd;
+    qb_rep #(.W(4), .N(NG)) u_wa (.clk, .rst_n(1'b1), .en(1'b1), .d({wctx, wev.row}), .q(wa));
+    for (genvar q = 0; q < NQ; q++) begin : g_we
+        qb_rep #(.W(1), .N(GQ), .RST(1)) u_we (.clk, .rst_n, .en(1'b1), .d(wqm[q]), .q(we_q[q]));
     end
-    for (genvar k = 0; k < NCP; k++) begin : g_cp
-        logic [NQ*512-1:0] q_k;
-        for (genvar q = 0; q < NQ; q++) begin : g_q
-            qb_sdp #(.W(512), .AW(9)) u_ram (.clk, .we(we[k][q]), .wa(9'(wa[k * NQ + q])), .wd(wdq[k / 3][512 * q +: 512]),
-                                              .ra(9'(ra[k * NQ + q])), .rq(q_k[512 * q +: 512]));
+    assign we = we_q;
+    // read: one address register per group and port
+    logic [NG-1:0][NCP-1:0][3:0] ra;
+    logic [NCP-1:0][3:0]         ra_d;
+    always_comb for (int k = 0; k < NCP; k++) ra_d[k] = {rctx, 3'(rbase + 3'(k))};
+    qb_rep #(.W(NCP * 4), .N(NG)) u_ra (.clk, .rst_n(1'b1), .en(1'b1), .d(ra_d), .q(ra));
+    for (genvar g = 0; g < NG; g++) begin : g_g
+        logic [NCP-1:0][NL-1:0] q_g;
+        qb_lram #(.W(NL), .NR(NCP)) u_ram (.clk, .we(we[g]), .wa(wa[g]), .wd(wdq[NL * g +: NL]), .ra(ra[g]), .q(q_g));
+        for (genvar k = 0; k < NCP; k++) begin : g_k
+            always_ff @(posedge clk) m[2048 * k + NL * g +: NL] <= q_g[k];
         end
-        always_ff @(posedge clk) m[2048 * k +: 2048] <= q_k;
     end
     assign m[16383:2048 * NCP] = '0;
 endmodule

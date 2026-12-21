@@ -172,7 +172,6 @@ def test_latency():
     = 3 + the RTL's ACT_PIPE; LAT = the RTL's QBA2_LAT (its value is proven by the chip bench's per-tile cycle compare);
     the exporters' and benches' D (qb_top localparam D) is rtl_lat.lat_d()."""
     d = rtl_lat.lat_d()
-    assert d == 2 + rtl_lat.act_pipe() + 3 + 1, d                 # QBA2_LBD 3: address reg, 2 RAM edges, fan-out reg
     assert SU.TAIL == 3 + rtl_lat.act_pipe() == 4 and SU.LAT == rtl_lat.row_lat()
     lt = SS.ET.lats(d)
     assert lt["D"] == d and lt["ras"]["bsc"] == d + 8

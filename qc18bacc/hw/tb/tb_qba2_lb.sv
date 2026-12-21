@@ -7,8 +7,9 @@
 //   * every request is granted exactly once (none lost, none repeated);
 //   * after each phase every written row reads back as the golden line through the 5 relative-slot read copies, for
 //     both contexts and all 8 window bases (slot k of base b = physical row (b + k) mod 8), 4 clock edges after the address.
+//   * a read of a word in the cycle it is written returns the old word, the next read the new one (read first).
 // Mutants: QBA2_MUT_ARB (younger tile first) fails the age check, QBA2_MUT_ARB1 (both ports granted, one write lost)
-// fails the grant and read-back checks.  Prints QB_LB_TB ... PASS / FAIL.
+// fails the grant and read-back checks, QBA2_MUT_WF (write-first RAM) fails the read-during-write check.  Prints QB_LB_TB ... PASS / FAIL.
 module tb_qba2_lb;
     import qba2_lb_pkg::*;
     localparam int NREQ = 400;                                    // requests per context and phase
@@ -101,8 +102,23 @@ module tb_qba2_lb;
         end
     endtask
 
+    // Read-during-write of the same word (the ordering the chip relies on: read first).  An S word is written to row 2 of
+    // context 0 while slot 0 reads that row: the read in the cycle of the RAM write returns the old word, the next read the
+    // new one.  With the write-first mutant QBA2_MUT_WF the old word never appears.
+    task automatic rdw();
+        logic [2047:0] old, nw;
+        for (int q = 0; q < 4; q++) old[512 * q +: 512] = gold[0][2][q];
+        nw = data(32'hbeef0001);
+        rctx = 1'b0;  rbase = 3'd2;
+        evp[0][2] = '{v: 1'b1, zero: 1'b0, row: 3'd2, q: 2'd0, id: 32'hbeef0001};
+        tick();  tick();  tick();
+        if (m[2047:0] !== old) begin errs++; $display("QB_LB_TB ERR read-during-write: not the old word (read first)"); end
+        tick();
+        if (m[2047:0] !== nw) begin errs++; $display("QB_LB_TB ERR read after write: not the new word"); end
+    endtask
+
     initial begin
-        lfsr = 32'hace1ace1;  gap = 2'b11;  errs = 0;  cycles_both = 0;  cycles_conf = 0;
+        lfsr =32'hace1ace1;  gap = 2'b11;  errs = 0;  cycles_both = 0;  cycles_conf = 0;
         n_req[0] = 0;  n_req[1] = 0;  n_gnt[0] = 0;  n_gnt[1] = 0;  rctx = 0;  rbase = 0;
         for (int c = 0; c < 2; c++) for (int r = 0; r < 8; r++) for (int q = 0; q < 4; q++) gold[c][r][q] = 'x;
         for (int c = 0; c < 2; c++) for (int s = 0; s < 3; s++) evp[c][s] = '0;
@@ -119,6 +135,7 @@ module tb_qba2_lb;
             if (n_gnt[0] != NREQ || n_gnt[1] != NREQ) begin errs++; $display("QB_LB_TB ERR grants %0d %0d", n_gnt[0], n_gnt[1]); end
             readback();
         end
+        rdw();
         $display("QB_LB_TB phases 4 requests %0d per context and phase, cycles with both contexts requesting %0d (map + S: %0d) err %0d %s",
                  NREQ, cycles_both, cycles_conf, errs, errs == 0 && cycles_conf > 0 ? "PASS" : "FAIL");
         $finish;
