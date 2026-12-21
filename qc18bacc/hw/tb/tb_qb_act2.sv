@@ -61,7 +61,11 @@ module tb_qb_act2;
     int fl_bank [256], fl_idx [256], fl_nz [256], nfl, fl_ptr, fl_cyc;
     string dir, tag, nm;
     int fp, rc, a, b, c, d, e, f, g, h, i2, j2, cyc, pc, tc, ok;
-    int cur_pi [2], lptr [2], fe [2], ncmp [64], nerr [64], nev [64], tot_err, tot_cmp, cyc_err, nbit;
+    int cur_pi [2], lptr [2], ncmp [64], nerr [64], nev [64], tot_err, tot_cmp, cyc_err, nbit;
+    // act side: the act events of a pass leave LBD cycles behind the sequencer, a new pass may start 2 cycles before the last
+    // one of the old pass has left (done = issue + 3 + AP + 1): the expected stream / pass of the act side switch LBD - 2
+    // cycles after the pass start
+    int act_pi [2], act_fe [2], pend_pi [2], pend_fe [2], pend_t [2];
     int first_iss [64], last_iss [64], done_cyc [64], nsr [64], s_first [64], s_last [64], nconf_m, nconf_s, nboth;
     int xf, xpl, xng, xst, xg3, xch, xct, xtl;
     logic [4607:0] xact;
@@ -82,8 +86,9 @@ module tb_qb_act2;
             $readmemh(fname("mem", pi), tmpm, 0, 127);
             for (int k = 0; k < 256; k++) mline[cx][k] = tmpm[k];
         end
-        if (fe[cx] != 0) $fclose(fe[cx]);
-        fe[cx] = $fopen(fname("exp", pi), "r");
+        pend_fe[cx] = $fopen(fname("exp", pi), "r");
+        pend_pi[cx] = pi;
+        pend_t[cx] = cyc + dut.LBD - 1;
         cur_pi[cx] = pi;
         lptr[cx] = 0;
         c_cfg[cx] = 4'(p_cfg[r]); c_nchunk[cx] = 5'(p_nch[r]); c_nct[cx] = 4'(p_nct[r]); c_ntile[cx] = 7'(p_ntl[r]);
@@ -95,13 +100,13 @@ module tb_qb_act2;
 
     task automatic check_item(int cx);
         int pi;
-        pi = cur_pi[cx];
-        rc = $fscanf(fe[cx], "%s", tag);
+        pi = act_pi[cx];
+        rc = $fscanf(act_fe[cx], "%s", tag);
         if (rc != 1 || tag != "I") begin
             nerr[pi]++; if (nerr[pi] <= 3) $display("MISMATCH pass %0d cycle %0d: unexpected item (exp %s)", pi, cyc, tag);
             return;
         end
-        rc = $fscanf(fe[cx], "%d %d %d %d %d %d %d %d %h\n", xf, xpl, xng, xst, xg3, xch, xct, xtl, xact);
+        rc = $fscanf(act_fe[cx], "%d %d %d %d %d %d %d %d %h\n", xf, xpl, xng, xst, xg3, xch, xct, xtl, xact);
         ncmp[pi]++;
         if ({a_first, a_plane, a_neg, a_stem, a_g3n, a_chunk, a_ct, a_tile} !==
             {xf[0], 3'(xpl), xng[0], xst[0], xg3[0], 4'(xch), 3'(xct), 6'(xtl)} || act !== xact) begin
@@ -116,13 +121,13 @@ module tb_qb_act2;
 
     task automatic check_eot(int cx);
         int pi;
-        pi = cur_pi[cx];
-        rc = $fscanf(fe[cx], "%s", tag);
+        pi = act_pi[cx];
+        rc = $fscanf(act_fe[cx], "%s", tag);
         if (rc != 1 || tag != "E") begin
             nerr[pi]++; if (nerr[pi] <= 3) $display("MISMATCH pass %0d cycle %0d: unexpected end of tile (exp %s)", pi, cyc, tag);
             return;
         end
-        rc = $fscanf(fe[cx], "%d %d\n", xct, xtl);
+        rc = $fscanf(act_fe[cx], "%d %d\n", xct, xtl);
         nev[pi]++;
         if (a_ct !== 3'(xct) || a_tile !== 6'(xtl)) begin
             nerr[pi]++; if (nerr[pi] <= 3) $display("MISMATCH pass %0d eot ct %0d tile %0d exp %0d %0d", pi, a_ct, a_tile, xct, xtl);
@@ -162,7 +167,7 @@ module tb_qb_act2;
             endcase
         end
         $fclose(fp);
-        cur_pi = '{-1, -1}; fe = '{0, 0}; lptr = '{0, 0};
+        cur_pi = '{-1, -1}; act_pi = '{-1, -1}; act_fe = '{0, 0}; pend_t = '{-1, -1}; lptr = '{0, 0};
         tot_err = 0; tot_cmp = 0; cyc_err = 0; nbit = 0; nconf_m = 0; nconf_s = 0; nboth = 0; nfl = 0; fl_ptr = 0; fl_cyc = -1;
         tick(); tick(); rst_n = 1; tick();
         pc = 0; tc = 0;
@@ -201,14 +206,18 @@ module tb_qb_act2;
             end
             #1;
             // ---- outputs of this cycle
+            for (int cx = 0; cx < 2; cx++) if (pend_t[cx] == cyc) begin
+                if (act_fe[cx] != 0) $fclose(act_fe[cx]);
+                act_fe[cx] = pend_fe[cx];  act_pi[cx] = pend_pi[cx];  pend_t[cx] = -1;
+            end
             if (a_vld === 1'b1) begin
-                if (first_iss[cur_pi[a_ctx]] < 0) first_iss[cur_pi[a_ctx]] = cyc - 3 - AP - dut.LBD;
-                last_iss[cur_pi[a_ctx]] = cyc - 3 - AP - dut.LBD;
+                if (first_iss[act_pi[a_ctx]] < 0) first_iss[act_pi[a_ctx]] = cyc - 3 - AP - dut.LBD;
+                last_iss[act_pi[a_ctx]] = cyc - 3 - AP - dut.LBD;
                 check_item(a_ctx);
             end
             if (a_eot === 1'b1) check_eot(a_ctx);
-            if (dut.rq_m == 2'b11) nconf_m++;
-            if (dut.rq_s == 2'b11) nconf_s++;
+            if (dut.u_arb.rq_m == 2'b11) nconf_m++;
+            if (dut.u_arb.rq_s == 2'b11) nconf_s++;
             if (dut.gm && dut.gs) nboth++;
             if (s_ren === 1'b1) begin
                 nsr[cur_pi[s_ctx]]++;
@@ -217,7 +226,8 @@ module tb_qb_act2;
             end
             for (int cx = 0; cx < 2; cx++) if (done[cx] === 1'b1) done_cyc[cur_pi[cx]] = cyc;
             #4 clk = 1; #5 clk = 0;
-            if (pc >= nP && done_cyc[cur_pi[0]] >= 0 && done_cyc[cur_pi[1]] >= 0 && !busy[0] && !busy[1]) break;
+            if (pc >= nP && done_cyc[cur_pi[0]] >= 0 && done_cyc[cur_pi[1]] >= 0 && !busy[0] && !busy[1] &&
+                cyc > done_cyc[cur_pi[0]] + dut.LBD && cyc > done_cyc[cur_pi[1]] + dut.LBD) break;   // the last act events have left
         end
         // ---- per-tile cycle check
         for (int k = 0; k < nX; k++)

@@ -6,7 +6,7 @@
 logits; --golden intbin: qc18b.int_bin.IntBin (the v1 / v1.1 results).  "IntBin" below = the selected golden.
 
 1. block-code table: 129 legal states, distinct 10-b PE codes, encode / decode round trip of every state, illegal codes
-   rejected.
+   rejected; latencies of the model (D, LAT, TAIL) against the RTL's (compile/rtl_lat.py).
 2. per checkpoint (default E6_s0, E6_s1): program.build_program (its asserts: codes -> qc18b M and -> IntBin W8, ACC_W 20
    bound, r <= 17 b (block 6: 19 b), qb_lane_s8 exact on every domain value, lane / threshold widths, buffer sizes);
    dataflow logits == IntBin logits (torch.equal) on val[:n].
@@ -33,6 +33,7 @@ from . import cycles as Cy
 from . import dataflow as D
 from . import order_opt as OO
 from . import program as P
+from . import rtl_lat
 from . import static_seq as SS
 from . import tables as TB
 from . import supply as SU
@@ -166,9 +167,22 @@ def test_v11_schedule(prog, net, val, st, nrep=4):
             f"({per.mean():.1f} cycles / image)")
 
 
-def test_order_opt(ck, cache, d=6, n=100):
+def test_latency():
+    """Latencies of the model against the RTL (the only producer): D from qb_act2.sv / qb_chip.sv (read by rtl_lat), TAIL
+    = 3 + the RTL's ACT_PIPE; LAT = the RTL's QBA2_LAT (its value is proven by the chip bench's per-tile cycle compare);
+    the exporters' and benches' D (qb_top localparam D) is rtl_lat.lat_d()."""
+    d = rtl_lat.lat_d()
+    assert d == 2 + rtl_lat.act_pipe() + 3 + 1, d                 # QBA2_LBD 3: address reg, 2 RAM edges, fan-out reg
+    assert SU.TAIL == 3 + rtl_lat.act_pipe() == 4 and SU.LAT == rtl_lat.row_lat()
+    lt = SS.ET.lats(d)
+    assert lt["D"] == d and lt["ras"]["bsc"] == d + 8
+    return f"latency: D {d} (RTL), LAT {SU.LAT}, TAIL {SU.TAIL}: PASS"
+
+
+def test_order_opt(ck, cache, d=None, n=100):
     """P1 order_opt: the baseline static order is reproduced and accepted; a hazard-violating, pass-order-violating,
-    non-permutation order and an over-capacity program are refused; a short climb never worsens the mean."""
+    non-permutation order and an over-capacity program are refused; a short climb never worsens the mean (D: the RTL's)."""
+    d = d or rtl_lat.lat_d()
     prog, _, _, st, _, mk = SU.load(ck, n, cache)
     base, per, per2, tim, sup, _ = SS.static_order(prog, st, mk, d)
     OO.validate(prog, base)
@@ -231,6 +245,7 @@ def main():
             traceback.print_exc()
 
     run("codes", test_codes)
+    run("latency", test_latency)
     first = None
     for ck in a.ckpts:
         try:

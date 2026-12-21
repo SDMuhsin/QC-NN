@@ -1,3 +1,4 @@
+// qb_rep.sv: register helpers of the FPGA build: qb_rep (copies of a register), qb_sdp (block RAM), qb_rtree (register tree).
 // qb_rep: N parallel copies of one register (FPGA Fmax: high-fanout distribution registers).  Every copy has the
 // same d, the same load enable en and the same reset as the register it copies, so every copy equals that register in
 // every cycle (no added latency).  The caller wires copy i only to one consumer group (a PE column, a lane group, an S
@@ -19,6 +20,26 @@ module qb_rep #(parameter int W = 1, parameter int N = 1, parameter bit RST = 0,
         end
         assign q[i] = r;
     end
+endmodule
+
+// qb_sdp: simple dual-port RAM, one clock, write port (we / wa / wd) and read port (ra, no enable) with the output
+// registered twice (rq = mem[ra] two clock edges later): block RAM with the output register DOB_REG = 1 (the read data
+// register of the RAM and its output register).  A same-cycle read of the address being written returns the old word
+// (read first).  Nothing may rely on reset values: the array and the registers have none.
+module qb_sdp #(parameter int W = 64, parameter int AW = 9) (
+    input  logic          clk, we,
+    input  logic [AW-1:0] wa, ra,
+    input  logic [W-1:0]  wd,
+    output logic [W-1:0]  rq
+);
+    (* ram_style = "block" *) logic [W-1:0] mem [2**AW];
+    logic [W-1:0] r1, r2;
+    always_ff @(posedge clk) begin
+        if (we) mem[wa] <= wd;
+        r1 <= mem[ra];
+        r2 <= r1;
+    end
+    assign rq = r2;
 endmodule
 
 // qb_rtree: an L-stage registered distribution tree of one value (FPGA Fmax: a broadcast to N local sink groups with no

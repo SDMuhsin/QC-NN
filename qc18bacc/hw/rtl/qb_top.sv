@@ -2161,7 +2161,15 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     assign dbg_bv = b2_vld;   assign dbg_bpi = bo.pi;  assign dbg_b2 = b2;
     assign {dbg_av, ae_ctx, ae_eot, dbg_af, dbg_aneg, dbg_astem, dbg_ag3n} = {a_vld, a_ctx, a_eot, a_first, a_neg, a_stem, a_g3n};
     assign dbg_apl = a_plane;  assign dbg_act_ct = a_ct;  assign dbg_ach = a_chunk;  assign dbg_atile = a_tile;
-    assign dbg_act = a_act;  assign ae_pic0 = cpi[0];  assign ae_pic1 = cpi[1];
+    // pass of the act event: the context's pass register delayed by LBD - 2 (a new pass may start 1 cycle after done,
+    // done = issue + 3 + AP + 1, and the act event leaves at issue + 3 + AP + LBD)
+    localparam int PICD = `QBA2_LBD - 2;
+    logic [4:0] cpi_t [PICD + 1][2];
+    assign cpi_t[0] = '{cpi[0], cpi[1]};
+    for (genvar k = 0; k < PICD; k++) begin : g_pic
+        always_ff @(posedge clk) cpi_t[k + 1] <= cpi_t[k];
+    end
+    assign dbg_act = a_act;  assign ae_pic0 = cpi_t[PICD][0];  assign ae_pic1 = cpi_t[PICD][1];
 endmodule
 
 // ================================================================================================ helpers
