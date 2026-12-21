@@ -201,7 +201,7 @@ def main():
     ap.add_argument("ckpts", nargs="+")
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--cache", required=True)
-    ap.add_argument("--lat-d", type=int, required=True, help="qb_top D (RTL write-back latency, compile/rtl_lat.py)")
+    ap.add_argument("--lat-d", type=int, required=True, help="qb_top D (RTL item issue -> core ctl latency)")
     a = ap.parse_args()
     for ck in a.ckpts:
         prog, net, val, st, correct, mk = SU.load(ck, a.n, a.cache)

@@ -32,49 +32,11 @@
 //          (shadow[0] <- PE (q + 4, c).sh_out, shadow[i] <- shadow[i - 1]) and rotates the column's 8 bank records:
 //          32 drain cycles per tile, step k: channel 8 c + 7 - k % 8, row q + 4 (k / 8);  r (19 b) at e + 1;
 //          outputs w_vld_o / w_y (19 b) / w_b valid in cycle e + 4.
-// ---------------------------------------------------------------- WAVE 1 (results/s1_systolic.md): grouped wavefront
-//   Operands are forwarded instead of broadcast: per column the broadcast register BR is a chain of QBC_RG registers (the
-//   PE rows with (r mod 4) in the group's half: a PE and its drain source r + 4 share a group), the 8-column activation
-//   registers a_q a chain of QBC_CG-column stages along the row; the activation rows, the raw codes / controls / T2 of the
-//   column groups enter that many cycles late.  PE (r, c) runs the item stream s = row group + column group late, with all
-//   its own controls (cap, cmp, drain shifts: delayed alike), so each PE (and its drain chain) is the broadcast PE shifted
-//   by s.  Only the observed signals are de-skewed, by registers: b2 (+ b2_vld) and the lane inputs (shadow / chain output
-//   of rows 0..3) to item time + SK, SK = QBC_SKEW(COLS) = QBC_RG - 1 + (COLS - 1) / QBC_CG (4 for 8 columns); all array
-//   timings above become + SK for outputs and PPU-side controls (the chip's D = issue -> core ctl + SK, rtl_lat.py).
-//   The PPU ports are SK cycles later than above, except f_sh / w_sh (the PE drain shifts, which run in the PEs' own
-//   skewed frames, s cycles after the broadcast array's): these two ports keep the broadcast array's timing t.
 // rst_n: synchronous, clears valid / capture / compare / shift pipelines only.
 
 // ================================================================================================ helpers
 module qbc_reg #(parameter int W = 1) (input logic clk, input logic [W-1:0] d, output logic [W-1:0] q);
     always_ff @(posedge clk) q <= d;
-endmodule
-
-// Wavefront array (WAVE 1, see qb_core): the item stream reaches PE (r, c) at item time + s(r, c), s = row group + column
-// group.  Row groups: QBC_RG chained broadcast registers per column, the PE rows of a drain chain (r mod 4) in one group,
-// so a PE and the PE r + 4 it drains from always share one skew; column groups: QBC_CG columns per activation / code
-// stage.  The core's outputs are de-skewed to item time + QBC_SKEW(COLS), the one latency the chip adds (rtl_lat.py).
-`define QBC_RG 2
-`define QBC_CG 2
-`define QBC_SKEW(cols) (`QBC_RG - 1 + ((cols) - 1) / `QBC_CG)
-
-// qbc_dly: N-stage delay (N = 0: wire); CLR bits are cleared in every stage while rst_n is low (item / drain controls)
-module qbc_dly #(parameter int W = 1, parameter int N = 0, parameter logic [W-1:0] CLR = '0) (
-    input  logic         clk, rst_n,
-    input  logic [W-1:0] d,
-    output logic [W-1:0] q
-);
-    if (N == 0) begin : g_w
-        assign q = d;
-        wire unused_ok = &{1'b0, clk, rst_n};
-    end else begin : g_d
-        (* shreg_extract = "no" *) logic [N-1:0][W-1:0] r;
-        always_ff @(posedge clk) begin
-            r[0] <= rst_n ? d : d & ~CLR;
-            for (int k = 1; k < N; k++) r[k] <= rst_n ? r[k-1] : r[k-1] & ~CLR;
-        end
-        assign q = r[N-1];
-    end
 endmodule
 
 // ================================================================================================ column decode
@@ -139,8 +101,7 @@ module qbc_pe #(parameter int KB = 36, parameter int ACC_W = 20, parameter int C
     input  logic [ACC_W-1:0]    sh_in,      // PE (r + 4) sh_out (wide chain)
     output logic [8*ACC_W-1:0]  shd,
     output logic [ACC_W-1:0]    sh_out,
-    output logic [7:0]          b2,
-    output logic [KB*8-1:0]     a_o         // the S0 activation register (the next PE of the row, WAVE)
+    output logic [7:0]          b2
 );
     // ---- S0: input registers
     logic [KB*8-1:0]   a_q;
@@ -175,7 +136,6 @@ module qbc_pe #(parameter int KB = 36, parameter int ACC_W = 20, parameter int C
     qbc_pe_cmp #(ACC_W) u_cmp (.clk, .acc, .cmp(ctl_p[7]), .t2, .b2);
     qbc_pe_shd #(ACC_W) u_shd (.clk, .acc, .cap(ctl_p[6]), .fsh, .wsh, .up, .sh_in, .shd);
     assign sh_out = shd[7*ACC_W +: ACC_W];
-    assign a_o = a_q;
 endmodule
 
 module qbc_pe_in #(parameter int KB = 36) (
@@ -540,13 +500,7 @@ module qb_core #(
     parameter int BRG  = 8,                  // PE rows per broadcast register (8, 4 or 2; ROWS a multiple of BRG):
                                              // duplicated BRs, logic / latency unchanged
     // results/r5d.md option (0 = as built):
-    parameter int WSHP = 0,                  // 1: wide lane shift amount sh - 1 precomputed into S1 (latency unchanged)
-    // results/s1_systolic.md option (0 = broadcast array as built; needs CREG 0 / 1, ROWS a multiple of 4):
-    parameter int WAVE = 0                   // 1: wavefront array, QBC_RG row groups (BRG ignored) x QBC_CG columns per stage;
-                                             //   every PE runs the item stream s(r, c) = row group + column group cycles late;
-                                             //   b2 / b2_vld, the lane inputs and so every lane output are de-skewed: they
-                                             //   come QBC_SKEW(COLS) cycles after the broadcast array's (the PPU-side
-                                             //   controls too: qb_top delays them, its D includes the skew)
+    parameter int WSHP = 0                   // 1: wide lane shift amount sh - 1 precomputed into S1 (latency unchanged)
 ) (
     input  logic                         clk, rst_n,
     // array side
@@ -557,7 +511,7 @@ module qb_core #(
     output logic [ROWS*COLS*8-1:0]       b2,
     output logic                         b2_vld,
     // fused lanes (NLF = 4 * COLS * 8)
-    input  logic                         f_vld, f_src, f_sh, p_ld,   // WAVE: f_sh / w_sh SK cycles earlier than the rest
+    input  logic                         f_vld, f_src, f_sh, p_ld,
     input  logic [COLS*8*(37+MWF+16)+4:0] pf,
     input  logic [4*COLS*8*17-1:0]       s_rd,       // late (sv) or early (hm x)
     output logic                         f_vld_o,
@@ -572,18 +526,10 @@ module qb_core #(
     output logic [4*COLS-1:0]            w_b
 );
     localparam int AW = 20;
-    localparam int NG = WAVE != 0 ? `QBC_RG : ROWS / BRG;     // broadcast registers per column (WAVE: chained)
-    localparam int NCG = WAVE != 0 ? (COLS + `QBC_CG - 1) / `QBC_CG : 1;   // column groups
-    localparam int SK = WAVE != 0 ? `QBC_SKEW(COLS) : 0;      // de-skew latency of the outputs
+    localparam int NG = ROWS / BRG;
     localparam int NLF = 4 * COLS * 8;
     localparam int NLW = 4 * COLS;
     localparam int EW = 1 + 16 + MWF;
-    initial if (WAVE != 0 && (CREG == 2 || ROWS % 4 != 0 || `QBC_RG < 1 || 4 % `QBC_RG != 0))
-        $fatal(1, "qb_core: WAVE needs CREG 0 / 1, ROWS a multiple of 4, QBC_RG dividing 4");
-    // row group of PE row r (WAVE: PE r and PE r + 4, its drain source, share a group) and column group of column c
-    function automatic int rgrp(int r); return WAVE != 0 ? (r % 4) / (4 / `QBC_RG) : r / BRG; endfunction
-    function automatic int cgrp(int c); return WAVE != 0 ? c / `QBC_CG : 0; endfunction
-    function automatic int skw(int r, int c); return WAVE != 0 ? rgrp(r) + cgrp(c) : 0; endfunction
 
     // ---------------------------------------------------------------- decode + broadcast registers
     logic [KB*10-1:0]  cbr  [NG][COLS];
@@ -609,79 +555,41 @@ module qb_core #(
     for (genvar c = 0; c < COLS; c++) begin : g_col
         logic [KB*10-1:0]  dc;
         logic signed [9:0] nw;
-        // WAVE: column group k takes the raw codes, the item controls and T2 of its column k cycles late
-        logic [KB*8-1:0]   cdc;
-        logic [9:0]        ctc;
-        logic [8*17-1:0]   t2c;
-        qbc_dly #(KB*8, cgrp(c)) u_dcd (.clk, .rst_n, .d(cdr[KB*8*c +: KB*8]), .q(cdc));
-        qbc_dly #(10, cgrp(c), 10'h301) u_dkd (.clk, .rst_n, .d(ctlr[c]), .q(ctc));
-        qbc_dly #(8*17, cgrp(c)) u_dtd (.clk, .rst_n, .d(t2[8*17*c +: 8*17]), .q(t2c));
         if (CREG == 2) begin : g_dreg       // decode the port codes (cycle n-1, with the port ctl), register the result
             logic [KB*10-1:0]  dcp;
             logic signed [9:0] nwp;
             qbc_coldec #(KB) u_dec (.cd(cd[KB*8*c +: KB*8]), .stem(ctl[6]), .g3n(ctl[7]), .c(dcp), .nnw(nwp));
             always_ff @(posedge clk) begin dc <= dcp; nw <= nwp; end
         end else begin : g_dcomb
-            qbc_coldec #(KB) u_dec (.cd(cdc), .stem(ctc[6]), .g3n(ctc[7]), .c(dc), .nnw(nw));
+            qbc_coldec #(KB) u_dec (.cd(cdr[KB*8*c +: KB*8]), .stem(ctlr[c][6]), .g3n(ctlr[c][7]), .c(dc), .nnw(nw));
         end
-        // WAVE: the broadcast registers of a column are a chain (group g takes group g - 1's registers, one cycle later);
-        // otherwise NG parallel copies of the same registers (duplicated for placement, logic / latency unchanged)
         for (genvar g = 0; g < NG; g++) begin : g_grp
-            logic [KB*10-1:0]  bc;
-            logic signed [9:0] bn;
-            logic [9:0]        bk;
-            logic [8*17-1:0]   bt;
-            if (WAVE != 0 && g > 0) begin : g_chain
-                assign bc = cbr[g-1][c];  assign bn = nbr[g-1][c];  assign bk = kbr[g-1][c];  assign bt = tbr[g-1][c];
-            end else begin : g_head
-                assign bc = dc;  assign bn = nw;  assign bk = ctc;  assign bt = t2c;
-            end
-            qbc_br #(KB) u_br (.clk, .rst_n, .c(bc), .nnw(bn), .ctl(bk), .t2(bt),
+            qbc_br #(KB) u_br (.clk, .rst_n, .c(dc), .nnw(nw), .ctl(ctlr[c]), .t2(t2[8*17*c +: 8*17]),
                                .c_q(cbr[g][c]), .nnw_q(nbr[g][c]), .ctl_q(kbr[g][c]), .t2_q(tbr[g][c]));
         end
     end
 
     // ---------------------------------------------------------------- PPU control registers (boundary)
-    logic fv_q, wv_q, wsh_q;
-    // drain shifts per PE group (row group, column group): the boundary register (one kept copy per group), then the
-    // group's skew (WAVE) in registers
-    logic [NG*NCG-1:0][1:0] shb;
-    logic [NG-1:0][NCG-1:0] fsh_g, wsh_g;
-    qb_rep #(.W(2), .N(NG*NCG)) u_shb (.clk, .rst_n(1'b1), .en(1'b1), .d({rst_n & w_sh, rst_n & f_sh}), .q(shb));
-    for (genvar g = 0; g < NG; g++) begin : g_shg
-        for (genvar k = 0; k < NCG; k++) begin : g_shk
-            logic [1:0] sq;
-            qbc_dly #(2, WAVE != 0 ? g + k : 0, 2'b11) u_sd (.clk, .rst_n, .d(shb[NCG*g + k]), .q(sq));
-            assign {wsh_g[g][k], fsh_g[g][k]} = sq;
-        end
-    end
+    logic fv_q, fsh_q, wv_q, wsh_q;
+    logic [NG-1:0] fsh_g, wsh_g;            // per-group copies of the drain shifts
     // FPGA Fmax: fs_q (fused lane input select) as one register copy per lane group (q, c) (qb_rep, same load)
     logic [4*COLS-1:0] fs_q;
     qb_rep #(.W(1), .N(4*COLS)) u_fs (.clk, .rst_n(1'b1), .en(1'b1), .d(f_src), .q(fs_q));
     always_ff @(posedge clk) begin
         fv_q  <= rst_n & f_vld;
-        wv_q  <= rst_n & w_vld;
+        fsh_q <= rst_n & f_sh;   wv_q <= rst_n & w_vld;  wsh_q <= rst_n & w_sh;
+        fsh_g <= {NG{rst_n & f_sh}};
+        wsh_g <= {NG{rst_n & w_sh}};
     end
-    qbc_dly #(1, 1 + SK, 1'b1) u_wsq (.clk, .rst_n, .d(w_sh), .q(wsh_q));   // lane side: the wide chain rotation, w_sh + SK
 
     // ---------------------------------------------------------------- PE array
     logic [8*AW-1:0] shd  [ROWS][COLS];
     logic [AW-1:0]   sho  [ROWS][COLS];
     logic [ROWS*COLS*8-1:0] b2c;            // PE comparator outputs (R8d: b2 = b2c or registered)
-    // lane inputs of the PE rows 0..3 (de-skewed shadow / chain output) and the PEs' S0 activation registers
-    logic [8*AW-1:0] shl  [4][COLS];
-    logic [AW-1:0]   sol  [4][COLS];
-    logic [KB*8-1:0] ao   [ROWS][COLS];
     for (genvar r = 0; r < ROWS; r++) begin : g_r
-        // WAVE: row group g takes the activations g cycles late
-        logic [KB*8-1:0] ar;
-        qbc_dly #(KB*8, WAVE != 0 ? rgrp(r) : 0) u_ad (.clk, .rst_n, .d(act[KB*8*r +: KB*8]), .q(ar));
         for (genvar c = 0; c < COLS; c++) begin : g_c
-            localparam int G = rgrp(r), K = cgrp(c), S = skw(r, c);
             logic [8*AW-1:0] up;
             logic [AW-1:0]   shi;
-            logic [KB*8-1:0] ai;
-            logic [7:0]      b2p;
             if (r + 4 < ROWS) begin : g_up
                 assign up = shd[r+4][c];
                 assign shi = sho[r+4][c];
@@ -689,21 +597,9 @@ module qb_core #(
                 assign up = '0;
                 assign shi = '0;
             end
-            if (K == 0) begin : g_a0
-                assign ai = ar;
-                wire unused_ok = &{1'b0, ao[r][c]};         // forwarded only by WAVE
-            end else begin : g_af         // WAVE: column group K takes the S0 register of the last column of group K - 1
-                assign ai = ao[r][`QBC_CG * K - 1];
-            end
-            qbc_pe #(KB, AW, (CREG != 0) ? 1 : 0, PPOP) u_pe (.clk, .rst_n, .a(ai), .c(cbr[G][c]), .nnw(nbr[G][c]),
-                                   .ctl(kbr[G][c]), .t2(tbr[G][c]), .fsh(fsh_g[G][K]), .wsh(wsh_g[G][K]), .up,
-                                   .sh_in(shi), .shd(shd[r][c]), .sh_out(sho[r][c]), .b2(b2p), .a_o(ao[r][c]));
-            // de-skew to item time + SK
-            qbc_dly #(8, SK - S) u_b2d (.clk, .rst_n, .d(b2p), .q(b2c[COLS*8*r + 8*c +: 8]));
-            if (r < 4) begin : g_lin
-                qbc_dly #(8*AW, SK - S) u_shd (.clk, .rst_n, .d(shd[r][c]), .q(shl[r][c]));
-                qbc_dly #(AW, SK - S) u_sod (.clk, .rst_n, .d(sho[r][c]), .q(sol[r][c]));
-            end
+            qbc_pe #(KB, AW, (CREG != 0) ? 1 : 0, PPOP) u_pe (.clk, .rst_n, .a(act[KB*8*r +: KB*8]), .c(cbr[r/BRG][c]), .nnw(nbr[r/BRG][c]),
+                                   .ctl(kbr[r/BRG][c]), .t2(tbr[r/BRG][c]), .fsh(fsh_g[r/BRG]), .wsh(wsh_g[r/BRG]), .up,
+                                   .sh_in(shi), .shd(shd[r][c]), .sh_out(sho[r][c]), .b2(b2c[COLS*8*r + 8*c +: 8]));
         end
     end
     // R8d QB_COL_B2R = 1 (default 0; qb_top needs QB_TOP_WBQ, results/r8d.md): b2 leaves the core through one more
@@ -715,7 +611,7 @@ module qb_core #(
         assign b2 = b2c;
     end
     // b2 valid: cmp at S2 (ctl n-1 -> BR n -> S0 n+1 -> S1 n+2 -> b2 at n+3; CREG: port reg n -> BR n+1 -> S1 n+2)
-    localparam int ND = ((CREG != 0) ? 2 : 3) + SK;
+    localparam int ND = (CREG != 0) ? 2 : 3;
     logic [ND-1:0] cmpd;
     if (ND > 1) begin : g_cmpd
         always_ff @(posedge clk) cmpd <= rst_n ? {cmpd[ND-2:0], kbr[0][0][9]} : '0;
@@ -737,7 +633,7 @@ module qb_core #(
                 logic signed [AW-1:0] x;
                 logic signed [16:0]   sv;
                 assign sv = s_rd[17*L +: 17];
-                assign x  = fs_q[COLS*q + c] ? AW'(sv) : shl[q][c][AW*i +: AW];
+                assign x  = fs_q[COLS*q + c] ? AW'(sv) : shd[q][c][AW*i +: AW];
                 qbf_lane #(.AW(AW), .BW(16), .XW(16), .MW(MWF), .TW(16), .SHW(4), .SB(17), .PC(0), .FP(FTP)) u_lf (
                     .clk, .rst_n, .vld(fv_q), .relu(frelu), .acc(x), .sgn(fe[EW*CH]),
                     .bias(fe[EW*CH+1 +: 16]), .lo(16'sd0), .hi(16'sd0), .m(fe[EW*CH+17 +: MWF]),
@@ -758,7 +654,7 @@ module qb_core #(
             localparam int L = COLS * q + c;
             logic [78:0] pr;
             assign pr = wc[79*c +: 79];
-            qbcw_lane #(.TP(WTP), .SHP(WSHP)) u_lw (.clk, .rst_n, .vld(wv_q), .relu(wcm[0]), .sgn(pr[0]), .acc(sol[q][c]),
+            qbcw_lane #(.TP(WTP), .SHP(WSHP)) u_lw (.clk, .rst_n, .vld(wv_q), .relu(wcm[0]), .sgn(pr[0]), .acc(sho[q][c]),
                             .bias(pr[1 +: 20]), .m(pr[21 +: 31]), .sh(pr[52 +: 6]), .omode(wcm[2:1]),
                             .t(pr[58 +: 21]), .r(w_r[19*L +: 19]), .vld_o(wvo[L]), .y_o(w_y[19*L +: 19]),
                             .b_o(w_b[L]));

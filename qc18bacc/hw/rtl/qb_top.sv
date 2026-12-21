@@ -1,15 +1,14 @@
 // qb_top: QC18B-ACC top level, R3a (ARCH.md v1.2 RTL plan R3, without the head): qb_core (CREG 1, WTP 1, FTP 1,
-// PPOP 1, WAVE 1) + qb_act2 (supply config C) + behavioural macros of the chosen geometries + descriptor sequencer +
+// PPOP 1, BRG 2) + qb_act2 (supply config C) + behavioural macros of the chosen geometries + descriptor sequencer +
 // PPU write-back.  Image in the macros -> block 7's output stream in S (pool / FC = R3b).
 //
 // Time base: `now` = the compiler's model time (compile/supply.py config C with the write-back latency hook, exported
 // by hw/tb/export_top.py); qb_act2 sees pass commands / tile tokens / load permissions on the model's cycles, so every
-// item issues on the model's cycle (R2b contract).  DI = 2 + AP + LBD + DIST: item issued at i -> core ctl / codes at
-// i + DI, act at i + DI + 1 (qb_act2 act at i + 3 + AP + LBD, LBD = QBA2_LBD of qb_act2.sv, then DIST distribution
-// registers).  The core is the wavefront array (WAVE 1): its outputs are SK = QBC_SKEW(8) cycles later than the broadcast
-// array's, so every write-back time below is relative to D = DI + SK (the model's write-back latency, rtl_lat.py).
-// Model capture time cap -> core ctl cycle cap + DI; model drain start ds -> lane cycle e = ds + D + 4 (PPU port t = e - 1);
-// outputs: b2 at cap + D + 4, fused f_y at e + 4 + k, wide w_y at e + 5 + k (FTP / WTP).  hw/tb/export_top.py lats() = these + write register,
+// item issues on the model's cycle (R2b contract).  D = 2 + AP + LBD + DIST: item issued at i -> core ctl / codes at
+// i + D, act at i + D + 1 (qb_act2 act at i + 3 + AP + LBD, LBD = QBA2_LBD of qb_act2.sv, then DIST distribution
+// registers).  Model capture time cap -> core ctl
+// cycle cap + D; model drain start ds -> lane cycle e = ds + D + 4 (PPU port t = e - 1); outputs: b2 at cap + D + 4,
+// fused f_y at e + 4 + k, wide w_y at e + 5 + k (FTP / WTP).  hw/tb/export_top.py lats() = these + write register,
 // built for the D given as --lat-d (the vectors carry it; tb_qb_chip / tb_qb_top $fatal unless it equals this D).
 //
 // Macros (behavioural, registered boundaries: address / data registers in front, output register behind; qb_act2's
@@ -187,9 +186,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     input  logic [7:0]    dbg_sa,                  // bench read-back of S (all lanes of one address)
     output logic [4095:0] dbg_sq
 );
-    localparam int DI = 2 + AP + `QBA2_LBD + DIST;           // item issue -> core ctl (input side)
-    localparam int SK = `QBC_SKEW(8);                        // wavefront skew of the core (WAVE 1): its outputs are SK later
-    localparam int D = DI + SK;                           // item issue -> write-back timing of the model (output side)
+    localparam int D = 2 + AP + `QBA2_LBD + DIST;
     localparam bit WBQ = `QB_TOP_WBQ != 0;                // R8a (see g_wbq)
     localparam bit WBQF = `QB_TOP_WBQ == 2;               // R8a: slice-flag hits from the registered outputs too
     localparam bit RSHA = `QB_TOP_RSH != 0 && !WBQ;       // R8a: shared HQ / S-read rotator (R7e (a)) only without WBQ
@@ -200,7 +197,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     localparam bit WBC = `QB_WB_COL != 0;                 // R10a: column-local int8 write-back (g_wbc)
     initial if (WBC && !(WBQ && `QB_TOP_SROT != 0)) $fatal(1, "qb_top: QB_WB_COL needs QB_TOP_WBQ and QB_TOP_SROT");
     localparam int NLF = 256, NLW = 32;
-    initial if (DI < 4) $fatal(1, "qb_top: AP + DIST must be >= 2");
+    initial if (D < 4) $fatal(1, "qb_top: AP + DIST must be >= 2");
     // reset regions (RT hook): rst_g glue of this module, rr[1] u_act, rr[2] u_core, rr[3] sequencer (+ its lockstep
     // model), rr[4] u_prm (rr[0] = rst_g).  RT = 1: one register copy of rst_n per region (qb_rep, reset by rst_n, d = 1:
     // asserts with rst_n, de-asserts one clock edge after it), a level of qb_chip's reset tree; RT = 0: every region
@@ -491,20 +488,20 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         always_ff @(posedge clk) w_d_m[l] <= w_c[l][9:8];
         assign cd_m[144*l +: 144] = wqm[l][w_d_m[l]];   // codes at issue + 4
     end
-    // align codes / item controls to the ctl cycle (issue + DI)
-    logic [2303:0] cdp [DI - 3];
+    // align codes / item controls to the ctl cycle (issue + D)
+    logic [2303:0] cdp [D - 3];
     assign cdp[0] = cd_m;
-    for (genvar k = 0; k < DI - 4; k++) begin : g_cdp
+    for (genvar k = 0; k < D - 4; k++) begin : g_cdp
         qbt_dreg #(2304) u_d (.clk, .d(cdp[k]), .q(cdp[k + 1]));
     end
-    logic [7:0] ictl [DI + 1];                           // {g3n, stem, neg, plane[2:0], first, valid}, issue + k
+    logic [7:0] ictl [D + 1];                            // {g3n, stem, neg, plane[2:0], first, valid}, issue + k
     assign ictl[0] = '0;
     assign ictl[1] = {d_g3n, d_stem, d_neg, d_plane, d_first, d_vld};
-    for (genvar k = 1; k < DI; k++) begin : g_ictl
+    for (genvar k = 1; k < D; k++) begin : g_ictl
         always_ff @(posedge clk or negedge rst_g) if (!rst_g) ictl[k + 1] <= '0; else ictl[k + 1] <= ictl[k];
     end
 
-    // ================================================================ capture events (cap at model cap -> ctl cap + DI)
+    // ================================================================ capture events (cap at model cap -> ctl cap + D)
     typedef struct packed { logic v; logic cmp; logic [4:0] pi; logic [6:0] tp; logic [3:0] ct; } cev_t;
     cev_t cdl [D + 5];
     assign cdl[0] = c_fire ? '{v: 1'b1, cmp: chd[0], pi: chd[5:1], tp: chd[12:6], ct: chd[16:13]} : '0;
@@ -513,16 +510,16 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     end
     cev_t cct;
 `ifdef QBT_MUT_CAP
-    assign cct = cdl[DI - 1];                            // mutant: capture one cycle early
+    assign cct = cdl[D - 1];                             // mutant: capture one cycle early
 `else
-    assign cct = cdl[DI];                              // ctl cycle
+    assign cct = cdl[D];                                 // ctl cycle
 `endif
     logic [9:0] ctl;
-    assign ctl = {cct.v && cct.cmp, cct.v && !cct.cmp, ictl[DI]};
+    assign ctl = {cct.v && cct.cmp, cct.v && !cct.cmp, ictl[D]};
     logic [1087:0] t2_q;
     always_ff @(posedge clk) begin : b_c1                // T2 at ctl + 2
         cev_t c1_;
-        c1_ = cdl[DI + 1];
+        c1_ = cdl[D + 1];
 `ifndef QB_TECH
         t2_q <= prm[pt_pb(pt[c1_.pi]) + 10'(c1_.ct)][1087:0];
 `else
@@ -574,18 +571,16 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
         always_ff @(posedge clk or negedge rst_g) if (!rst_g) wdl[k + 1] <= '0; else wdl[k + 1] <= wdl[k];
     end
     // PPU ports at step + D + 2
-    stp_t fp, wp, fpa, wpa;                              // fpa / wpa: the drain shift controls, SK cycles earlier (qb_core WAVE)
+    stp_t fp, wp;
     assign fp = fdl[D + 2];
     assign wp = wdl[D + 2];
-    assign fpa = fdl[DI + 2];
-    assign wpa = wdl[DI + 2];
     logic f_vld, f_src, f_sh, p_ld, w_vld, w_sh, w_ld;
     assign f_vld = fp.v;
     assign f_src = fp.v && fp.hm;
-    assign f_sh  = fpa.v && !fpa.hm && fpa.k != 5'd3;
+    assign f_sh  = fp.v && !fp.hm && fp.k != 5'd3;
     assign p_ld  = fp.v && (fp.hm || fp.k == 5'd0);
     assign w_vld = wp.v;
-    assign w_sh  = wpa.v && wpa.k != 5'd31;
+    assign w_sh  = wp.v && wp.k != 5'd31;
     assign w_ld  = wp.v && wp.k == 5'd0;
     logic [5188:0] pf_q;
     logic [5058:0] pw_q;
@@ -921,8 +916,8 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     logic [NLW-1:0]       w_b;
     assign act_c = actd[DIST];
     logic [1087:0] t2_c;  logic [5188:0] pf_c;  logic [5058:0] pw_c;
-    qb_core #(.CREG(1), .WTP(1), .FTP(1), .PPOP(1), .WAVE(1)) u_core (
-        .clk, .rst_n(rr[2]), .cd(cdp[DI - 4]), .ctl, .act(act_c), .t2(t2_c), .b2, .b2_vld, .f_vld, .f_src, .f_sh, .p_ld,
+    qb_core #(.CREG(1), .WTP(1), .FTP(1), .PPOP(1), .BRG(2)) u_core (
+        .clk, .rst_n(rr[2]), .cd(cdp[D - 4]), .ctl, .act(act_c), .t2(t2_c), .b2, .b2_vld, .f_vld, .f_src, .f_sh, .p_ld,
         .pf(pf_c), .s_rd, .f_vld_o, .f_y, .f_b, .w_vld, .w_sh, .w_ld, .pw(pw_c), .w_r, .w_vld_o, .w_y, .w_b);
 
     // ================================================================ write-back
@@ -2047,7 +2042,7 @@ module qb_top #(parameter int DIST = 1, parameter int AP = 1, parameter bit R3B 
     if (R3B) begin : g_r3b
         logic [5183:0] pf_s;  logic [5055:0] pw_s;  logic [1087:0] t2_s;
         stp_t fe_, we_;  cev_t ce_, cu_;
-        assign fe_ = fdl[D];  assign we_ = wdl[D];  assign ce_ = cdl[DI];  assign cu_ = cdl[DI + 2];
+        assign fe_ = fdl[D];  assign we_ = wdl[D];  assign ce_ = cdl[D];  assign cu_ = cdl[D + 2];
         if (`QB_SEQ_RT == 0) begin : g_s0
         qb_seq #(.NT(`QB_SEQ_NT), .NLT(`QB_SEQ_NLT), .DSCM(`QB_SEQ_DSCM)) u_seq (
             .clk, .rst_n(rr[3]), .go, .run, .now, .h_we, .h_sel, .h_addr, .h_d(h_data[95:0]), .pt, .done, .p_fire(s_pfire),

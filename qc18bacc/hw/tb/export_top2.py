@@ -81,7 +81,7 @@ def main():
     ap.add_argument("--images", type=int, nargs="+", default=[0, 1])
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--cache", required=True)
-    ap.add_argument("--lat-d", type=int, required=True, help="qb_top D (RTL write-back latency, compile/rtl_lat.py)")
+    ap.add_argument("--lat-d", type=int, required=True, help="qb_top D (RTL item issue -> core ctl latency)")
     ap.add_argument("--prm-col", action="store_true", help="R9c column-local params bank layout (RTL QB_PRM_COL=1)")
     OO.add_order_args(ap)
     a = ap.parse_args()
