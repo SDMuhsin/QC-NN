@@ -1,4 +1,3 @@
-// qb_rep.sv: register helpers of the FPGA build: qb_rep (copies of a register), qb_lram (distributed RAM), qb_rtree (register tree).
 // qb_rep: N parallel copies of one register (FPGA Fmax: high-fanout distribution registers).  Every copy has the
 // same d, the same load enable en and the same reset as the register it copies, so every copy equals that register in
 // every cycle (no added latency).  The caller wires copy i only to one consumer group (a PE column, a lane group, an S
@@ -19,28 +18,6 @@ module qb_rep #(parameter int W = 1, parameter int N = 1, parameter bit RST = 0,
             always_ff @(posedge clk) if (en) r <= d;
         end
         assign q[i] = r;
-    end
-endmodule
-
-// qb_lram: distributed (LUT) RAM of W bit lanes, one write port (we / wa / wd) and NR read ports (ra[k]),
-// 16 words (the address is 4 b); every read port is a LUT-RAM asynchronous read (mem[ra[k]]) sampled by an output flip-flop (q[k], one clock edge later).  A
-// same-cycle read of the address being written returns the old word (read first).  The W lanes sit in the same slice
-// group, so the write nets are local (one RAM32M16-class memory per 2 lanes).  Nothing may rely on reset values.
-module qb_lram #(parameter int W = 32, parameter int NR = 5) (
-    input  logic                  clk, we,
-    input  logic [3:0]            wa,
-    input  logic [W-1:0]          wd,
-    input  logic [NR-1:0][3:0]    ra,
-    output logic [NR-1:0][W-1:0]  q
-);
-    (* ram_style = "distributed" *) logic [W-1:0] mem [16];
-    always_ff @(posedge clk) if (we) mem[wa] <= wd;
-    for (genvar k = 0; k < NR; k++) begin : g_r
-`ifdef QBA2_MUT_WF
-        always_ff @(posedge clk) q[k] <= we && wa == ra[k] ? wd : mem[ra[k]];    // mutant: write first
-`else
-        always_ff @(posedge clk) q[k] <= mem[ra[k]];
-`endif
     end
 endmodule
 

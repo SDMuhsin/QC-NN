@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""R8c (results/r8c.md): row-homed S1 / S2 of qb_act2.
-Called by gen_act2.py (writes qba2_s1r / qba2_s2r to qb_act2_net.sv); standalone: prints the statistics.
+"""R8c (opt-in QB_ACT_S2M on top of QB_ACT_S1M = 1, results/r8c.md): row-homed S1 / S2 of qb_act2.
+Called by gen_act2.py (appends qba2_s1r / qba2_s2r to qb_act2_net.sv); standalone: prints the statistics.
 
 Problem (R8b): the R2 S1 register (slot, x) is shared by all configurations, but its act consumers are at different
 rows per configuration: stride 1 (cfg 0 / 1 / 4 / 7 / 10) row ~ x (mod 16 / 8 / 4, several output rows for W <= 8),
@@ -13,7 +13,7 @@ configurations; the S1 select becomes configuration-qualified (term condition = 
 registered cfg one-hot of the same item, reduced to sel[l] when every configuration that can raise line l agrees).
 S2 then only connects a register to act units within +- 1 row of its home.  Bit- and cycle-exact: same registers
 in the pipeline (S1 -> act), act(u) as a function of (m, sel, cfg) is checked here against the R2 composition
-qba_s2(R2 S1 of gen_act2.build) for every reachable (cfg, line) pair (RL below; the RTL flags any other pair in simulation).
+qba_s2(qba2_s1m) for every reachable (cfg, line) pair (RL below; the RTL flags any other pair in simulation).
 Mutant QBA2_MUT_S2M: cfg 4, act row 5 unit 4 reads the register of unit 3.
     python3 qc18bacc/hw/tb/gen_act2_s2m.py
 """
@@ -138,9 +138,9 @@ def emit(mut=True):
     idx = {r: i for i, r in enumerate(regs)}
     NR = len(regs)
     rlmask = [sum(1 << l for l in RL[c]) for c in range(NCFG)]
-    L = ["// R8c (see gen_act2_s2m.py): row-homed S1 (register h * 8 + j homed at act row h, cfg-qualified",
+    L = ["// R8c (QB_ACT_S2M, see gen_act2_s2m.py): row-homed S1 (register h * 8 + j homed at act row h, cfg-qualified",
          "// select) and S2 (register -> act units of rows h - 1 .. h + 1 only).  The selects come as one copy per home",
-         "// row (FPGA Fmax: sel[h] = the S1 select of the item, sel2[h] = the registered cfg one-hot, equal copies, qb_act2 qb_rep):",
+         "// row (FPGA Fmax: sel[h] = sel1a | sel1b, sel2[h] = the registered cfg one-hot, equal copies, qb_act2 qb_rep):",
          "// the terms of the registers homed at row h read copy h only.",
          "module qba2_s1r (",
          "    input  logic                    clk,",

@@ -40,11 +40,8 @@ import torch
 from . import cycles as Cy
 from . import dataflow as D
 from . import program as P
-from . import rtl_lat
 
-# row usable LAT cycles after its last line left the port (m_ra reg -> macro -> rdq -> line-buffer write); done = last
-# issue + 3 + ACT_PIPE.  LAT (QBA2_LAT) and ACT_PIPE are the RTL's (compile/rtl_lat.py)
-LAT, TAIL = rtl_lat.row_lat(), 3 + rtl_lat.act_pipe()
+LAT, TAIL = 3, 4           # row usable LAT cycles after its last line left the port; done = last issue + 3 + ACT_PIPE
 ROWL = 4                   # 512-b lines per map row (2048 b)
 
 

@@ -3,7 +3,7 @@
 // (slice-major, 2048 b / cycle, only executed (plane, chunk) slices, decided by writer-side zero flags).
 // R2's qb_act (hw/rtl/qb_act.sv, one context, block 6 from the map port) is unchanged and still built / tested.
 //
-// Per context (qba2_ctx): latched pass command, loader, line-buffer window (8 x 2048-b slots, in qba2_lbb), sequencer.
+// Per context (qba2_ctx): latched pass command, loader, 8 x 2048-b line buffer (qba2_lb), sequencer.
 //  * binary passes: as R2 (virtual rows, 4 quarter lines / row, window = 8 slots, shift on window advance), but every
 //    loader step (quarter line, pad line, skipped odd row) needs a grant of the shared map port;
 //  * int8 passes (cfg 8 b6.c1 / 9 b6.sc / 10 b6.c2, c_int8): the line buffer is a FIFO of S words (head = slot 0):
@@ -12,14 +12,13 @@
 //    (plane, chunk) items back to back; consumed words are released (shift by 1 / 2 slots) one cycle after the item.
 //  * tiles: one tile token (tgo) per scheduler tile ((pixel tile, channel tile); int8: channel tile): its first item
 //    issues at max(token, data ready); later items of the tile issue as soon as their data is in the line buffer.
-// Shared: loader arbiter (qba2_arb: one grant per cycle; the request of the older tile wins: smaller l_seq), map / S
-// input registers (rdq 512 b, sdq 2048 b), line buffers (qba2_lbb, distributed RAM), S1 / S2 (qb_act2_net.sv: row-homed
-// qba2_s1r / qba2_s2r), act pipe, descriptors (+ ctx).  Both contexts never issue in the same cycle (R3's tokens
-// serialize tiles): err.
+// Shared: map / S port arbiters (per cycle; the request of the older tile wins: smaller l_seq), map / S input
+// registers (rdq 512 b, sdq 2048 b), S1 (qb_act2_net.sv: AND-OR over both line buffers), S2 (qba_s2 of qb_act_net.sv),
+// act pipe, descriptors (+ ctx).  Both contexts never issue in the same cycle (R3's tokens serialize tiles): err.
 //
-// Timing (as R2): grant in cycle g -> m_ra / s_ra registered -> macro -> m_q / s_q registered (rdq / sdq) -> write
-// event at g + 3 -> usable by an item issued in g + 4 (row-done counters).  Item issued in i: d_* at i + 1, act at
-// i + 3 + ACT_PIPE + LBD; done = 1-cycle pulse at last issue + 3 + ACT_PIPE + 1; a new pass may start the cycle after.
+// Timing (as R2): grant in cycle i -> m_ra / s_ra registered -> macro -> m_q / s_q registered (rdq / sdq) -> line
+// buffer write at the end of i + 3 -> usable by an item issued in i + 4.  Item issued in i: d_* at i + 1, act at
+// i + 2 + ACT_PIPE; done = 1-cycle pulse at last issue + 3 + ACT_PIPE + 1; a new pass may start the cycle after.
 // R8a (opt-in QB_ACT_CTXR, bit- and cycle-exact): int8 issue sequencer without the 128-b priority chain (ival -> icur
 // -> find-first -> inx -> irel -> nav): registered per-Z-word summaries (nonzero / exactly-one, 2 x 32 b for ibm and
 // for irem, + izero), lowest word one-hot by a 32-b prefix OR, irel / is_eot from the summaries; is_sel1 decoded
@@ -30,29 +29,17 @@
 // is_eot a 4-way select on registers; nin / nav = mux of register-only candidates (+ {0, 1} - {0, irel}) by the release
 // condition written as relA | relB & tgo.  Mutant QBA_MUT_CNT: nav releases 1 instead of 2 words per cfg-9 item.
 // R8a (opt-in QB_ACT_SRA, with the above): int8 S address as a one-hot select of base + 4k (no adder behind lw);
-// rcnt selected by relgo, nin by lgnt last.  Mutant QBA_MUT_SRA: carry select of the address inverted.
-// FPGA line buffers (results/l1_lb_bram.md): the line buffers of both contexts are distributed (LUT) RAM (qba2_lbb), 5 relative-slot
-// read copies (slots 0..4 are the only slots S1 reads) x 2,048 b, address {context, row mod 8}: a window
-// shift is the read address base (vb, or the released-word count rcnt for int8), the context select is an address bit.
-// One line-buffer write per cycle (the port arbiter below grants the map port or the S port, not both).  Read: item
-// issued in i -> address registers at i + 1 -> LUT-RAM asynchronous read port into an output flip-flop -> one fan-out register
-// -> S1 at i + 3, so QBA2_LBD = 2: S1 and its selects run LBD cycles behind the sequencer, act / a_* leave at
-// issue + 3 + ACT_PIPE + LBD; d_*, done and the ports are unchanged.  qb_top adds LBD to its act-to-core latency D.
-// Write: grant in g -> rdq / sdq at g + 3 (= ev2) -> write-word register -> RAM write at the end of g + 4, readable by
-// an item issued in g + 4: the same time at which the row-done counters (vdone / wdone) release the item.  QBA2_LAT: a row
-// is usable that many cycles after its last line left the port (the scheduler model's supply.LAT reads it; the bench's
-// per-tile cycle compare fails when it does not match the event pipeline ev0..ev2 + the done counters).
-`define QBA2_LAT 3
+// rcnt / shq selected by relgo, nin by lgnt last.  Mutant QBA_MUT_SRA: carry select of the address inverted.
+// FPGA Fmax (7 ns): QBA2_LBD = the line-buffer / S1 delay LBD (cycles; qba2_ctx's control tree depth, 0 with R13
+// QB_ACT_RPL): the line buffer and S1 run LBD cycles behind the sequencer (write data rdq / sdq, the S1 selects and the
+// context pre-mux select delayed by LBD), so act / a_* leave at issue + 3 + ACT_PIPE + LBD; d_*, done and the ports are
+// unchanged.  qb_top adds LBD to its act-to-core latency D.
+`ifdef QB_ACT_RPL
+`define QBA2_LBD 0
+`else
 `define QBA2_LBD 2
-
-// line-buffer write event of one context, valid in the cycle its write data rdq / sdq are at the line-buffer input:
-// v = a write (a skipped row writes nothing); s = S word (2048 b, all quarters, data sdq) else quarter q of a map
-// line (data rdq); zero = a pad line (zero data); row = physical row (the virtual row / S word index, mod 8)
-package qba2_lb_pkg;
-    typedef struct packed { logic v; logic s; logic zero; logic [1:0] q; logic [2:0] row; } qba2_wev_t;
-endpackage
-
-module qb_act2 import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1, parameter int NSR = 1) (
+`endif
+module qb_act2 #(parameter int ACT_PIPE = 1, parameter int NSR = 1) (
     input  logic          clk,
     input  logic          rst_n,
     // pass command per context (latched on start[c]; the context must be idle; both may start in one cycle)
@@ -121,20 +108,26 @@ module qb_act2 import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1, parameter in
     // ---------------------------------------------------------------- contexts
     logic [1:0]  lreq, lmap, lren, lgnt, is_v, cdone, cbusy;
     logic [8:0]  laddr [2];
+    logic [16383:0] lbf [2];
     logic [38:0] is_sel1 [2];
     logic [3:0]  is_cfg2 [2];
     logic [DW-1:0] is_dsc [2];
     logic [9:0]  lpos [2];
     logic [511:0]  rdq;
     logic [2047:0] sdq;
-    qba2_wev_t   wev [2];                                         // line-buffer write event of each context (at rdq / sdq)
-    logic [2:0]  rbase [2];                                       // read window base (slot 0 = row rbase mod 8)
+    logic [511:0]  rdq_l [LBD + 1];                               // rdq / sdq delayed by LBD: the line-buffer write data
+    logic [2047:0] sdq_l [LBD + 1];
+    assign rdq_l[0] = rdq;
+    assign sdq_l[0] = sdq;
+    for (genvar k = 0; k < LBD; k++) begin : g_lbd
+        always_ff @(posedge clk) begin rdq_l[k + 1] <= rdq_l[k];  sdq_l[k + 1] <= sdq_l[k]; end
+    end
     for (genvar c = 0; c < 2; c++) begin : g_ctx
         qba2_ctx #(.ACT_PIPE(ACT_PIPE)) u_ctx (
             .clk, .rst_n, .start(start[c]), .c_cfg(c_cfg[c]), .c_nchunk(c_nchunk[c]), .c_nct(c_nct[c]),
             .c_ntile(c_ntile[c]), .c_int8(c_int8[c]), .c_stem(c_stem[c]), .c_base(c_base[c]), .tgo(tgo[c]), .l_ok(l_ok[c]), .f_hq, .f_hqd, .f_z,
-            .lreq(lreq[c]), .lmap(lmap[c]), .lren(lren[c]), .laddr(laddr[c]), .lgnt(lgnt[c]), .wev(wev[c]), .rbase(rbase[c]),
-            .is_v(is_v[c]), .is_sel1(is_sel1[c]), .is_cfg2(is_cfg2[c]), .is_dsc(is_dsc[c]),
+            .lreq(lreq[c]), .lmap(lmap[c]), .lren(lren[c]), .laddr(laddr[c]), .lgnt(lgnt[c]), .rdq(rdq_l[LBD]), .sdq(sdq_l[LBD]),
+            .lbf(lbf[c]), .is_v(is_v[c]), .is_sel1(is_sel1[c]), .is_cfg2(is_cfg2[c]), .is_dsc(is_dsc[c]),
             .busy(cbusy[c]), .done(cdone[c]), .l_pos(lpos[c]));
     end
     assign busy = cbusy;
@@ -142,8 +135,18 @@ module qb_act2 import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1, parameter in
     assign l_pos0 = lpos[0];
     assign l_pos1 = lpos[1];
 
-    // ---------------------------------------------------------------- loader arbiter: one grant per cycle, older tile first
-    qba2_arb u_arb (.lreq, .lmap, .l_seq0, .l_seq1, .lgnt);
+    // ---------------------------------------------------------------- port arbiters: per cycle, older tile first
+`ifdef QBA2_MUT_ARB
+    wire old1 = l_seq0 < l_seq1;                                    // mutant: younger tile first
+`else
+    wire old1 = l_seq1 < l_seq0;                                    // context 1 holds the older tile
+`endif
+    wire [1:0] rq_m = lreq & lmap, rq_s = lreq & ~lmap;
+    always_comb begin
+        lgnt = '0;
+        if (rq_m == 2'b11) lgnt[old1] = 1'b1; else lgnt |= rq_m;
+        if (rq_s == 2'b11) lgnt[old1] = 1'b1; else lgnt |= rq_s;
+    end
     wire gm = |(lgnt & lmap), gs = |(lgnt & ~lmap);
     wire cm = lgnt[1] & lmap[1], cs = lgnt[1] & ~lmap[1];         // granted context of each port
     always_ff @(posedge clk or negedge rst_n)
@@ -171,7 +174,10 @@ module qb_act2 import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1, parameter in
     always_ff @(posedge clk) begin rdq <= m_q; sdq <= s_qt; end
 
     // ---------------------------------------------------------------- shared patch network + descriptors
+    localparam int NS1 = 192;
+    logic [38:0]       sel1a, sel1b;
     logic [10:0]       sel2, sel2_1;
+    logic [32*NS1-1:0] s1;
     logic [4607:0]     act_q;
     // LBD: S2's select and the act descriptors follow the delayed S1 (sel2l / dscl: sel2 / dsc delayed by k)
     logic [10:0]       sel2l [LBD + 1];
@@ -184,46 +190,160 @@ module qb_act2 import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1, parameter in
             if (!rst_n) begin sel2l[k + 1] <= 11'd1;  dscl[k + 1] <= '0; end
             else begin sel2l[k + 1] <= sel2l[k];  dscl[k + 1] <= dscl[k]; end
     end
-    // Line buffers (qba2_lbb: m = the 8 slots of the window, only slots 0..4 are read) feed the row-homed S1 / S2
-    // (gen_act2_s2m.py): 128 S1 registers, 8 per act row, re-used across configurations with a cfg-qualified select
-    // (sel2 = the registered cfg of the item in sel1a / sel1b); S2 connects a register only to the act units of its
-    // home row +- 1.  The read address of the item issued in this cycle is registered in qba2_lbb: the issuing context
-    // (is_v[1]: the contexts never issue in one cycle) and its window base.
+`ifdef QB_ACT_S1M
+    // R8b (opt-in, results/r8b.md): one S1 over the context pre-muxed line buffers (qba2_pm, per bit, select s1c =
+    // context of the item in sel1a / sel1b; both never issue in one cycle, and a non-issuing context's select lines
+    // are 0, so s1c only matters when sel1a | sel1b != 0).  QB_ACT_S1M = 1: flat AND-OR (qba2_s1m), 2: 3x3 chunk
+    // select as a 4-stage shifter (qba2_s1s).  Bit- and cycle-exact (same registers, same S1 values).
+    localparam int S1M = `QB_ACT_S1M;
     logic [16383:0] lbm;
-    logic [4095:0]  s1r;
-    qba2_lbb u_lbb (.clk, .rst_n, .wev(wev[1].v ? wev[1] : wev[0]), .wctx(wev[1].v), .rdq, .sdq, .rctx(is_v[1]),
-                    .rbase(is_v[1] ? rbase[1] : rbase[0]), .m(lbm));
-    // FPGA Fmax: the S1 selects as LBD + 1-stage register trees (qb_rtree, 1 -> 16 in LBD + 1 stages), one copy per act
-    // row (the home rows of the S1 registers): selr[h] = is_sel1[0] | is_sel1[1] (the S1 select of the item issued),
-    // sel2r[h] = sel2's next value (reset 1, as sel2): both at S1 at issue + 1 + LBD, with the line-buffer data
+`ifdef QB_ACT_RPL
+    // R13 (opt-in, results/r13.md): s1c replicated, one copy per 1024-b region of the pre-mux (s1c_r[k] selects
+    // lbm[1024 k +: 1024]); all copies are loaded from is_v[1] (bit- and cycle-exact).  The copies must not be merged
+    // by synthesis (impl/r13 hook: set_register_merging false on *s1c_r_reg*).  Mutant QBA_MUT_RPLC: copy 5 is loaded
+    // from is_v[0].
+    logic [15:0] s1c_r;
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) s1c_r <= '0;
+        else begin
+            s1c_r <= {16{is_v[1]}};
+`ifdef QBA_MUT_RPLC
+            s1c_r[5] <= is_v[0];
+`endif
+        end
+`ifdef QB_ACT_S1T
+    // R20 (opt-in QB_ACT_S1T, with QB_ACT_S1P; results/r20.md): 4 pre-mux select copies per act-row band (s1t_c[4 b + q]
+    // selects pre-mux bits 256 q +: 256 of band b) and band-local copies of the S1 selects (selt[b] = sel1a | sel1b,
+    // sel2t[b] = sel2; loaded below with the same next-state values).  Bit- and cycle-exact; kept apart in synthesis
+    // (impl/r20/topo.tcl: no register merging of *s1t_c_reg* / *selt_reg* / *sel2t_reg*).
+    logic [63:0]       s1t_c;
+    logic [15:0][38:0] selt;
+    logic [15:0][10:0] sel2t;
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) s1t_c <= '0;
+        else s1t_c <= {64{is_v[1]}};
+`endif
+`ifdef QB_ACT_S1P
+    assign lbm = '0;                                               // R19 QB_ACT_S1P: the pre-mux is inside qba2_s1p (per band)
+`else
+    for (genvar k = 0; k < 16; k++) begin : g_pmr
+        qba2_pm_r u_pm (.lb0(lbf[0][1024 * k +: 1024]), .lb1(lbf[1][1024 * k +: 1024]), .ctx(s1c_r[k]),
+                        .m(lbm[1024 * k +: 1024]));
+    end
+`endif
+`else
+`ifdef QB_ACT_S1P
+    $error("QB_ACT_S1P needs QB_ACT_RPL");
+`endif
+    // FPGA Fmax: the pre-mux select (is_v[1] registered, + LBD) by a 3-stage tree, one copy per (128-b unit u, slot s)
+    // (s1c[8 u + s] selects lbm bits 2048 s + 128 u +: 128; fanout 128)
+    logic [127:0] s1c;
+    qb_rtree #(.W(1), .N(128), .F(8), .L(LBD + 1), .RST(1)) u_s1c (.clk, .rst_n, .d(is_v[1]), .q(s1c));
+    qba2_pm u_pm (.lb0(lbf[0]), .lb1(lbf[1]), .ctx(s1c), .m(lbm));
+`endif
+`ifdef QB_ACT_S2M
+    // R8c (opt-in, with QB_ACT_S1M = 1; results/r8c.md): row-homed S1 / S2 (gen_act2_s2m.py): 128 S1 registers, 8 per
+    // act row, re-used across configurations with a cfg-qualified select (sel2 = the registered cfg of the item in
+    // sel1a / sel1b); S2 connects a register only to the act units of its home row +- 1.  Bit- and cycle-exact.
+    logic [4095:0] s1r;
+`ifdef QB_ACT_S1P
+    // R19 (opt-in, results/r19.md): the same S1 band-partitioned (gen_act2_s1p.py): lb word j (8 slots x 2 ctx + its
+    // pre-mux, select s1c_r[b]) in act-row band pj[j]; per band the partial ORs of its terms, OR-ed band by band toward
+    // the register's home row (cascade), s1 register in its home band.  Bit- and cycle-exact (same terms / registers).
+`ifdef QB_ACT_S1T
+    // R20 QB_ACT_S1T: band-local selects / pre-mux select copies, paired OR stops on the long register sides (gen_act2_s1t.py)
+    qba2_s1t u_s1 (.clk, .lb0(lbf[0]), .lb1(lbf[1]), .ctx(s1t_c), .sel(selt), .sel2(sel2t), .s1(s1r));
+`else
+    qba2_s1p u_s1 (.clk, .lb0(lbf[0]), .lb1(lbf[1]), .ctx(s1c_r), .sel1a, .sel1b, .sel2, .s1(s1r));
+`endif
+`else
+    // FPGA Fmax: the S1 selects as LBD + 1-stage register trees (qb_rtree, 1 -> 4 -> 16 for LBD = 2), one copy per act
+    // row (the home rows of the S1 registers): selr[h] = is_sel1[0] | is_sel1[1] (= sel1a | sel1b), sel2r[h] = sel2's
+    // next value (reset 1, as sel2), so every copy equals sel1a | sel1b / sel2 of LBD cycles earlier
     logic [15:0][38:0] selr;  logic [15:0][10:0] sel2r;
     qb_rtree #(.W(39), .N(16), .F(4), .L(LBD + 1), .RST(1)) u_selr (.clk, .rst_n, .d(is_sel1[0] | is_sel1[1]), .q(selr));
     qb_rtree #(.W(11), .N(16), .F(4), .L(LBD + 1), .RST(1), .RV(11'd1)) u_sel2r (.clk, .rst_n, .q(sel2r),
                                                                                   .d(|is_v ? 11'd1 << is_cfg2[is_v[1]] : sel2));
 `ifndef SYNTHESIS
-    logic [38:0] sel1l [LBD + 2];                                  // sim-only: the S1 select of the item issued, delayed by k
-    assign sel1l[0] = is_sel1[0] | is_sel1[1];
-    for (genvar k = 0; k <= LBD; k++) begin : g_s1l
+    logic [38:0] sel1l [LBD + 1];                                  // sim-only: sel1a | sel1b delayed by k
+    assign sel1l[0] = sel1a | sel1b;
+    for (genvar k = 0; k < LBD; k++) begin : g_s1l
         always_ff @(posedge clk or negedge rst_n) if (!rst_n) sel1l[k + 1] <= '0; else sel1l[k + 1] <= sel1l[k];
     end
     always_ff @(posedge clk)
         if (rst_n) for (int h = 0; h < 16; h++)
-            if (selr[h] != sel1l[LBD + 1] || sel2r[h] != sel2l[LBD]) $error("qb_act2: S1 select copy %0d differs", h);
+            if (selr[h] != sel1l[LBD] || sel2r[h] != sel2l[LBD]) $error("qb_act2: S1 select copy %0d differs", h);
 `endif
     qba2_s1r u_s1 (.clk, .m(lbm), .sel(selr), .sel2(sel2r), .s1(s1r));
+`endif
     qba2_s2r u_s2 (.clk, .s1(s1r), .sel2(sel2_1), .act(act_q));
+    assign s1 = '0;                                                // R2 S1 unused
+`else
+    if (S1M == 2) begin : g_s1s
+        qba2_s1s u_s1 (.clk, .m(lbm), .sel1a, .sel1b, .s1);
+    end else begin : g_s1m
+        qba2_s1m u_s1 (.clk, .m(lbm), .sel1a, .sel1b, .s1);
+    end
+    qba_s2  u_s2 (.clk, .s1, .sel2(sel2_1), .act(act_q));
+`endif
+`else
+    qba2_s1 u_s1 (.clk, .lb0(lbf[0]), .lb1(lbf[1]), .sel1a, .sel1b, .s1);
+    qba_s2  u_s2 (.clk, .s1, .sel2(sel2_1), .act(act_q));
+`endif
 
     wire ic = is_v[1];
     always_ff @(posedge clk or negedge rst_n)
-        if (!rst_n) begin sel2 <= 11'd1; dsc <= '0; err <= 1'b0; end
+        if (!rst_n) begin sel1a <= '0; sel1b <= '0; sel2 <= 11'd1; dsc <= '0; err <= 1'b0; end
         else begin
             err   <= err | (&is_v);
+`ifdef QBA2_MUT_CTX
+            // mutant: S-mode items of context 1 on odd channel tiles select context 0's line buffer
+            sel1a <= is_v[0] ? is_sel1[0] : (is_v[1] && is_dsc[1][6] ? {is_sel1[1][38:33], 33'd0} : '0);
+            sel1b <= is_v[1] ? (is_dsc[1][6] ? {6'd0, is_sel1[1][32:0]} : is_sel1[1]) : '0;
+`elsif QB_ACT_CTXR
+            sel1a <= is_sel1[0];                                   // is_sel1 = 0 when !is_v (qba2_ctx)
+            sel1b <= is_sel1[1];
+`else
+            sel1a <= is_v[0] ? is_sel1[0] : '0;
+            sel1b <= is_v[1] ? is_sel1[1] : '0;
+`endif
             if (|is_v) begin
                 sel2 <= '0;
                 sel2[is_cfg2[ic]] <= 1'b1;
             end
             dsc <= {|is_v, ic, is_dsc[ic]};
         end
+`ifdef QB_ACT_S1T
+    // R20 QB_ACT_S1T: band copies of sel1a | sel1b and sel2 (same next-state values as the always block above)
+    logic [38:0] s1t_sa, s1t_sb;
+`ifdef QBA2_MUT_CTX
+    assign s1t_sa = is_v[0] ? is_sel1[0] : (is_v[1] && is_dsc[1][6] ? {is_sel1[1][38:33], 33'd0} : '0);
+    assign s1t_sb = is_v[1] ? (is_dsc[1][6] ? {6'd0, is_sel1[1][32:0]} : is_sel1[1]) : '0;
+`elsif QB_ACT_CTXR
+    assign s1t_sa = is_sel1[0];
+    assign s1t_sb = is_sel1[1];
+`else
+    assign s1t_sa = is_v[0] ? is_sel1[0] : '0;
+    assign s1t_sb = is_v[1] ? is_sel1[1] : '0;
+`endif
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) begin selt <= '0; sel2t <= {16{11'd1}}; end
+        else begin
+            selt <= {16{s1t_sa | s1t_sb}};
+            if (|is_v) for (int b = 0; b < 16; b++) begin : l_b
+                sel2t[b] <= '0;
+                sel2t[b][is_cfg2[ic]] <= 1'b1;
+            end
+        end
+`ifndef SYNTHESIS
+`ifndef QBA_S1T_NOCHK                                              // (off for the mutants' datapath check)
+    always_ff @(posedge clk)                                       // sim-only: copies equal the originals
+        if (rst_n) for (int b = 0; b < 16; b++)
+            if (selt[b] != (sel1a | sel1b) || sel2t[b] != sel2 || s1t_c[4 * b +: 4] != {4{s1c_r[0]}})
+                $error("QBA2_S1T_ERR band %0d", b);
+`endif
+`endif
+`endif
     assign {d_vld, d_ctx, d_first, d_eot, d_neg, d_stem, d_g3n, d_plane, d_chunk, d_ct, d_tile} =
         {dsc[DW+1], dsc[DW], dsc[DW-1:0] & {DW{dsc[DW+1]}}};
 
@@ -245,31 +365,13 @@ module qb_act2 import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1, parameter in
     assign {a_vld, a_ctx, a_first, a_eot, a_neg, a_stem, a_g3n, a_plane, a_chunk, a_ct, a_tile} = dscp[ACT_PIPE];
 endmodule
 
-// Loader arbiter: per cycle one step of one context's loader is granted (the older tile's: smaller l_seq).  Two requests
-// of one port (map or S) are always resolved so; the line buffer has one write port, so a map request of one context
-// and an S request of the other, which could both be granted (two ports), are resolved the same way: one write per cycle.
-module qba2_arb (
-    input  logic [1:0]  lreq, lmap,
-    input  logic [15:0] l_seq0, l_seq1,
-    output logic [1:0]  lgnt
-);
-`ifdef QBA2_MUT_ARB
-    wire old1 = l_seq0 < l_seq1;                                    // mutant: younger tile first
-`else
-    wire old1 = l_seq1 < l_seq0;                                    // context 1 holds the older tile
-`endif
-    wire [1:0] rq_m = lreq & lmap, rq_s = lreq & ~lmap;
-    always_comb begin
-        lgnt = '0;
-        if (rq_m == 2'b11) lgnt[old1] = 1'b1; else lgnt |= rq_m;
-        if (rq_s == 2'b11) lgnt[old1] = 1'b1; else lgnt |= rq_s;
-`ifndef QBA2_MUT_ARB1
-        if (lgnt == 2'b11) lgnt = old1 ? 2'b10 : 2'b01;            // mutant QBA2_MUT_ARB1: both ports granted
-`endif
-    end
-endmodule
+// line-buffer update code of the FPGA control tree (qba2_ctx -> qba2_lb): z = clear, h = hold, m = load source
+package qba2_lb_pkg;
+    typedef enum logic [1:0] {LB_W, LB_SH1, LB_SH2, LB_SH4} lbm_t;   // write data, lb[s + 1 / 2 / 4]
+    typedef struct packed { logic z; logic h; lbm_t m; } lbc_t;
+endpackage
 
-// one qb_act2 context: command, loader (map rows or S words), line-buffer write event and read base, sequencer.
+// one qb_act2 context: command, loader (map rows or S words), line buffer, sequencer.
 module qba2_ctx import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1) (
     input  logic            clk, rst_n,
     input  logic            start,
@@ -286,8 +388,9 @@ module qba2_ctx import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1) (
     output logic            lreq, lmap, lren,
     output logic [8:0]      laddr,
     input  logic            lgnt,
-    output qba2_wev_t       wev,          // line-buffer write event: valid in the cycle of rdq / sdq (grant + 3)
-    output logic [2:0]      rbase,        // row held in slot 0 of the window (mod 8): vb (binary) / rcnt (int8)
+    input  logic [511:0]    rdq,
+    input  logic [2047:0]   sdq,
+    output logic [16383:0]  lbf,
     output logic            is_v,
     output logic [38:0]     is_sel1,
     output logic [3:0]      is_cfg2,
@@ -508,10 +611,9 @@ module qba2_ctx import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1) (
         end
 
 `endif
-    // ---------------------------------------------------------------- line buffer (qba2_lbb in qb_act2)
-    // write event (ev2: grant + 3, rdq / sdq valid): physical row = row mod 8; read window base = vb / rcnt (mod 8)
-    assign wev = '{v: ev2.v && ev2.wr, s: ev2.s, zero: ev2.zero, q: ev2.q, row: ev2.row[2:0]};
-    assign rbase = int8 ? rcnt[2:0] : vb[2:0];
+    // ---------------------------------------------------------------- line buffer
+    logic [2:0] shq;
+    // (the line buffer is instantiated at the end of qba2_ctx: qba2_lb behind a control tree, or R13 QB_ACT_RPL qba2_lb_r)
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) begin vdone <= '0; wdone <= '0; end
         else if (start) begin vdone <= '0; wdone <= '0; end
@@ -731,12 +833,15 @@ module qba2_ctx import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1) (
     wire last_ct   = (ct == nct - 4'd1);
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) begin
-            st <= S_IDLE; vb <= '0; vbk <= '0; tile <= '0; ct <= '0; g <= '0; fin_cnt <= '0; tokc <= '0; irem <= '0;
+            st <= S_IDLE; shq <= '0; vb <= '0; vbk <= '0; tile <= '0; ct <= '0; g <= '0; fin_cnt <= '0; tokc <= '0; irem <= '0;
             ival <= 1'b0; rcnt <= '0;
         end else begin
 `ifdef QB_ACT_SRA
-            // int8 release (rcnt) from a register-only candidate, selected by relgo (= S_INT && is_v && !is_zero)
+            // int8 release (rcnt, shq) from register-only candidates, selected by relgo (= S_INT && is_v && !is_zero)
+            shq <= relgo ? {1'b0, irel == 2'd2, irel == 2'd1} : 3'd0;
             if (relgo) rcnt <= rcnt_i;
+`else
+            shq <= '0;
 `endif
             tokc <= tokc + {2'd0, tgo} - {2'd0, consume};
             unique case (st)
@@ -754,6 +859,7 @@ module qba2_ctx import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1) (
                             if (cfg != 4'd0 || tile[0]) begin
                                 vb  <= vb + {7'd0, adv};
                                 vbk <= vbk + {7'd0, adv};
+                                shq <= {adv == 3'd4, adv == 3'd2, adv == 3'd1};
                             end
                             if (last_tile) begin st <= S_FIN; fin_cnt <= '0; end
                             else tile <= tile + 7'd1;
@@ -762,7 +868,10 @@ module qba2_ctx import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1) (
                 end
                 S_INT: if (is_v) begin
 `ifndef QB_ACT_SRA
-                    if (!is_zero) rcnt <= rcnt + {8'd0, irel};
+                    if (!is_zero) begin
+                        rcnt <= rcnt + {8'd0, irel};
+                        shq  <= {1'b0, irel == 2'd2, irel == 2'd1};
+                    end
 `endif
                     if (is_eot) begin
                         ival <= 1'b0;
@@ -808,56 +917,223 @@ module qba2_ctx import qba2_lb_pkg::*; #(parameter int ACT_PIPE = 1) (
                       stem, stem && is_g == 4'd1,                              // stem, g3n
                       int8 ? is_pl : (stem ? {is_g[0], 2'b00} : 3'd0),         // plane
                       is_g, ct[2:0], tile[5:0]};
-endmodule
-
-// Line buffers of both contexts (results/l1_lb_bram.md): NG groups of NL bit lanes, each group one distributed RAM
-// (qb_lram: LUT RAM, 16 of 32 words used: address {context, row mod 8}) with one write port and NCP read
-// ports; read port k is relative window slot k (m slot k; S1 reads slots 0..4 only, slots 5..7 of m are 0).  All NCP
-// copies of a bit are in the same slice group, so the write is local.  A map line (quarter q) or an S word (all
-// quarters) is one write.  Window slot s of the context in use (rctx, base rbase = the row in slot 0) is physical row
-// (rbase + s) mod 8: the read address of port k is {rctx, rbase + k}.
-//   write: wev (valid with rdq / sdq, of context wctx) -> write-word register (data: one register; address, context and
-//          enable: one per group) -> RAM write
-//   read:  address register per group -> LUT-RAM asynchronous read port -> output flip-flop (in qb_lram) -> one fan-out
-//          register -> m
-// The data of a map line is replicated over the quarters of the write word (only quarter q is enabled); a pad line is
-// zero data.  Loads of both contexts never write in one cycle (the port arbiter of qb_act2 grants one).
-module qba2_lbb import qba2_lb_pkg::*; #(parameter int NCP = 5, parameter int NQ = 4, parameter int NL = 32) (
-    input  logic            clk, rst_n,
-    input  qba2_wev_t       wev,
-    input  logic            wctx,
-    input  logic [511:0]    rdq,
-    input  logic [2047:0]   sdq,
-    input  logic            rctx,
-    input  logic [2:0]      rbase,
-    output logic [16383:0]  m);
-    localparam int NG = 2048 / NL;                  // groups (bit lanes of one slice group)
-    localparam int GQ = NG / NQ;                    // groups per quarter of the write word
-    // write: write-word register (one sink per bit), one address / enable register per group
-    logic [2047:0]      wd, wdq;
-    logic [NQ-1:0]      wqm;
-    logic [NG-1:0]      we;
-    logic [NG-1:0][3:0] wa;
-    logic [NQ-1:0][GQ-1:0] we_q;                    // enable of quarter q, one copy per group
-    assign wd = wev.zero ? 2048'd0 : wev.s ? sdq : {NQ{rdq}};
-    always_comb for (int q = 0; q < NQ; q++) wqm[q] = wev.v && (wev.s || wev.q == 2'(q));
-    always_ff @(posedge clk) wdq <= wd;
-    qb_rep #(.W(4), .N(NG)) u_wa (.clk, .rst_n(1'b1), .en(1'b1), .d({wctx, wev.row}), .q(wa));
-    for (genvar q = 0; q < NQ; q++) begin : g_we
-        qb_rep #(.W(1), .N(GQ), .RST(1)) u_we (.clk, .rst_n, .en(1'b1), .d(wqm[q]), .q(we_q[q]));
+`ifdef QB_ACT_RPL
+    // shq's next-state value (from the same conditions as the sequencer above), for the R20 shq copies below
+    logic [2:0] shq_nx;
+    always_comb begin
+`ifdef QB_ACT_SRA
+        shq_nx = relgo ? {1'b0, irel == 2'd2, irel == 2'd1} : 3'd0;
+`else
+        shq_nx = '0;
+`endif
+        if (st == S_BIN && is_v && g == nchunk - 5'd1 && last_ct && (cfg != 4'd0 || tile[0]))
+            shq_nx = {adv == 3'd4, adv == 3'd2, adv == 3'd1};
+`ifndef QB_ACT_SRA
+        if (st == S_INT && is_v && !is_zero) shq_nx = {1'b0, irel == 2'd2, irel == 2'd1};
+`endif
     end
-    assign we = we_q;
-    // read: one address register per group and port
-    logic [NG-1:0][NCP-1:0][3:0] ra;
-    logic [NCP-1:0][3:0]         ra_d;
-    always_comb for (int k = 0; k < NCP; k++) ra_d[k] = {rctx, 3'(rbase + 3'(k))};
-    qb_rep #(.W(NCP * 4), .N(NG)) u_ra (.clk, .rst_n(1'b1), .en(1'b1), .d(ra_d), .q(ra));
-    for (genvar g = 0; g < NG; g++) begin : g_g
-        logic [NCP-1:0][NL-1:0] q_g;
-        qb_lram #(.W(NL), .NR(NCP)) u_ram (.clk, .we(we[g]), .wa(wa[g]), .wd(wdq[NL * g +: NL]), .ra(ra[g]), .q(q_g));
-        for (genvar k = 0; k < NCP; k++) begin : g_k
-            always_ff @(posedge clk) m[2048 * k + NL * g +: NL] <= q_g[k];
+    // R13 (opt-in, results/r13.md): the write-slot decode one cycle early, registered and replicated per line-buffer
+    // region (wer[r][s] = write enable of slot s, bits 128 r +: 128, r = 0..15, quarter r / 4).  ev2 <= ev1 every cycle,
+    // so ev2's fields are ev1's one cycle earlier; vb / rcnt are taken as their next-state values: candidates from
+    // registers (no change, + adv / + irel, cleared by start) selected by the update conditions of the sequencer
+    // below (vb_inc = S_BIN window advance, rc_inc = int8 release, clr = start in S_IDLE).  Bit- and cycle-exact.
+    // Mutant QBA_MUT_RPLW: the window-advance candidate is ignored (vb + adv not seen).
+    logic [15:0][7:0] wer;
+    wire rp_clr = (st == S_IDLE) && start;
+    wire rp_vbi = (st == S_BIN) && is_v && (g == nchunk - 5'd1) && last_ct && (cfg != 4'd0 || tile[0]);
+`ifdef QB_ACT_SRA
+    wire rp_rci = relgo;
+`else
+    wire rp_rci = (st == S_INT) && is_v && !is_zero;
+`endif
+    wire [2:0] rp_b0 = ev1.row[2:0] - vb[2:0], rp_b1 = ev1.row[2:0] - vb[2:0] - adv;
+    wire [2:0] rp_s0 = ev1.row[2:0] - rcnt[2:0], rp_s1 = ev1.row[2:0] - rcnt[2:0] - {1'b0, irel};
+`ifdef QBA_MUT_RPLW
+    wire [2:0] rp_wb = rp_clr ? ev1.row[2:0] : rp_b0;
+`else
+    wire [2:0] rp_wb = rp_clr ? ev1.row[2:0] : rp_vbi ? rp_b1 : rp_b0;
+`endif
+    wire [2:0] rp_ws = rp_clr ? ev1.row[2:0] : rp_rci ? rp_s1 : rp_s0;
+    wire [2:0] rp_wsl = ev1.s ? rp_ws : rp_wb;
+    wire [3:0] rp_wqm = ev1.s ? 4'hf : (4'd1 << ev1.q);
+`ifdef QB_ACT_S1P
+    // R19 QB_ACT_S1P: region r = act-row band r (its 4 words are of one quarter, qba2_s1p_bq: rp_rq[r] = rp_wqm[Q(r)])
+    wire [15:0] rp_rq, rp_rq2;
+    qba2_s1p_bq u_bq (.wqm(rp_wqm), .bq(rp_rq));
+`ifndef SYNTHESIS
+    qba2_s1p_bq u_bq2 (.wqm(ev2.s ? 4'hf : (4'd1 << ev2.q)), .bq(rp_rq2));   // sim-only check below
+`endif
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) wer <= '0;
+        else for (int r = 0; r < 16; r++) for (int s = 0; s < 8; s++)
+            wer[r][s] <= ev1.v && ev1.wr && rp_wsl == 3'(s) && rp_rq[r];
+`else
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) wer <= '0;
+        else for (int r = 0; r < 16; r++) for (int s = 0; s < 8; s++)
+            wer[r][s] <= ev1.v && ev1.wr && rp_wsl == 3'(s) && rp_wqm[r / 4];
+`endif
+`ifndef SYNTHESIS
+`ifndef QBA_RPL_NOCHK                                              // sim-only shadow check of wer vs the ev2 decode
+    wire [9:0] wsl_b = ev2.row - vb;
+    wire [3:0] wsl_s = ev2.row[3:0] - rcnt[3:0];
+    always_ff @(posedge clk)
+        if (rst_n) for (int r = 0; r < 16; r++) for (int s = 0; s < 8; s++)
+`ifdef QB_ACT_S1P
+            if (wer[r][s] != (ev2.v && ev2.wr && (ev2.s ? wsl_s[2:0] : wsl_b[2:0]) == 3'(s) && rp_rq2[r]))
+`else
+            if (wer[r][s] != (ev2.v && ev2.wr && (ev2.s ? wsl_s[2:0] : wsl_b[2:0]) == 3'(s) &&
+                              ((ev2.s ? 4'hf : (4'd1 << ev2.q)) >> (r / 4)) & 4'd1))
+`endif
+                $error("QBA2_RPL_ERR wer[%0d][%0d] %b", r, s, wer[r][s]);
+`endif
+`endif
+`ifdef QB_ACT_S1T
+    // R20 QB_ACT_S1T: shift select replicated per act-row band (shqt[b] loaded with shq_nx); qba2_lb_t shifts word j
+    // with shqt[pj[j]].  Mutant QBA_MUT_S1TQ: band 3 never shifts.
+    logic [15:0][2:0] shqt;
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) shqt <= '0;
+        else begin
+            shqt <= {16{shq_nx}};
+`ifdef QBA_MUT_S1TQ
+            shqt[3] <= '0;
+`endif
+        end
+`ifndef SYNTHESIS
+`ifndef QBA_S1T_NOCHK
+    always_ff @(posedge clk)
+        if (rst_n) for (int b = 0; b < 16; b++)
+            if (shqt[b] != shq) $error("QBA2_S1T_ERR shq band %0d", b);
+`endif
+`endif
+    qba2_lb_t u_lb (.clk, .shq(shqt), .wer, .wzero(ev2.zero), .ws(ev2.s), .rdq, .sdq, .lbf);
+`elsif QB_ACT_S1P
+    qba2_lb_p u_lb (.clk, .shq, .wer, .wzero(ev2.zero), .ws(ev2.s), .rdq, .sdq, .lbf);   // R19: wer per act-row band
+`else
+    qba2_lb_r u_lb (.clk, .shq, .wer, .wzero(ev2.zero), .ws(ev2.s), .rdq, .sdq, .lbf);
+`endif
+`else
+    // FPGA Fmax (7 ns): the line-buffer update decoded first, then distributed by a two-stage register tree whose last
+    // stage is one copy per (128-b unit u, slot s) = 128 line-buffer bits.  Decode (from ev2, shq, vb, rcnt, as the
+    // update of this cycle): per quarter q and slot s the code lbc_t of the new value of lb[s] in q's units, and per
+    // quarter the write source ws = ev2.s (sdq, else rdq; one write per context and cycle).  Stage 1: one copy per
+    // quarter (8 slots x 4 b + ws, fanout 4 units); stage 2: one copy per (u, s) (4 b, fanout 128 bits) and per u (ws,
+    // fanout 64 LUTs).  The line buffer is therefore updated LBT = 2 cycles after the decode, with the write data rdq /
+    // sdq delayed by the same 2 cycles (qb_act2): it equals the undelayed line buffer 2 cycles earlier, and qb_act2 reads
+    // it (S1) 2 cycles later.
+    // Mutant QBA_MUT_LBT: the copy of (unit 9, slot 3) is loaded from quarter 1's stage-1 copy instead of quarter 2's.
+    initial if (`QBA2_LBD != 2) $fatal(1, "qba2_ctx: QBA2_LBD %0d != 2, the depth of this line-buffer control tree", `QBA2_LBD);
+    lbc_t [3:0][7:0] lbd;                                          // decode [quarter][slot]
+    always_comb begin : b_lbd
+        logic [2:0] wsl;  logic [3:0] wqm;
+        wsl = ev2.s ? ev2.row[2:0] - rcnt[2:0] : ev2.row[2:0] - vb[2:0];  // write slot (post-shift), mod 8
+        wqm = ev2.s ? 4'hf : 4'd1 << ev2.q;
+        for (int q = 0; q < 4; q++) for (int s = 0; s < 8; s++) begin : b_qs
+            lbc_t c;
+            c = '{z: 1'b0, h: 1'b1, m: LB_W};                          // hold
+            if (shq[0] && s + 1 < 8) c = '{z: 1'b0, h: 1'b0, m: LB_SH1};
+            if (shq[1] && s + 2 < 8) c = '{z: 1'b0, h: 1'b0, m: LB_SH2};
+            if (shq[2] && s + 4 < 8) c = '{z: 1'b0, h: 1'b0, m: LB_SH4};
+            if (ev2.v && ev2.wr && wsl == 3'(s) && wqm[q]) c = '{z: ev2.zero, h: 1'b0, m: LB_W};
+            lbd[q][s] = c;
         end
     end
-    assign m[16383:2048 * NCP] = '0;
+    lbc_t [3:0][7:0] lbd1;                                         // stage 1: per quarter
+    logic [3:0]      lws1;
+    lbc_t [15:0][7:0] lbc;                                         // stage 2: per (unit, slot)
+    logic [15:0]     lws;                                          //          per unit
+    for (genvar q = 0; q < 4; q++) begin : g_l1
+        qb_rep #(.W(33), .N(1)) u_l1 (.clk, .rst_n(1'b1), .en(1'b1), .d({ev2.s, lbd[q]}), .q({lws1[q], lbd1[q]}));
+    end
+    for (genvar u = 0; u < 16; u++) begin : g_lu
+        qb_rep #(.W(1), .N(1)) u_lw (.clk, .rst_n(1'b1), .en(1'b1), .d(lws1[u / 4]), .q(lws[u]));
+        for (genvar s = 0; s < 8; s++) begin : g_ls
+`ifdef QBA_MUT_LBT
+            localparam int Q = (u == 9 && s == 3) ? 1 : u / 4;
+`else
+            localparam int Q = u / 4;
+`endif
+            qb_rep #(.W(4), .N(1)) u_l2 (.clk, .rst_n(1'b1), .en(1'b1), .d(lbd1[Q][s]), .q(lbc[u][s]));
+        end
+    end
+    qba2_lb u_lb (.clk, .c(lbc), .ws(lws), .rdq, .sdq, .lbf);
+`ifndef SYNTHESIS
+    lbc_t [3:0][7:0] lbd_q [2];                                    // sim-only: every copy = the decode 2 cycles earlier
+    logic [1:0]      ws_q;
+    always_ff @(posedge clk) begin
+        lbd_q[0] <= lbd;  lbd_q[1] <= lbd_q[0];  ws_q <= {ws_q[0], ev2.s};
+        if (rst_n) for (int u = 0; u < 16; u++)
+            if (lbc[u] != lbd_q[1][u / 4] || lws[u] != ws_q[1]) $error("qba2_ctx: line-buffer control copy %0d differs", u);
+    end
+`endif
+`endif
 endmodule
+
+// line buffer of one context: 8 slots x 2048 b, as FPGA flip-flops with clock enable and synchronous reset.  lb[s]
+// 128-b unit u is cleared when c[u][s].z, else loaded unless c[u][s].h (hold = clock enable low) with the source c.m:
+// the write data w[u] (sdq's unit u when ws[u], else rdq's quarter word u % 4; one shared LUT per bit pair and unit),
+// or lb[s + 1 / 2 / 4] (shift toward slot 0).  The load is one LUT6 per bit (4 data + 2 selects); sources a slot does
+// not have (s + k > 7) are never selected (they read w).
+module qba2_lb import qba2_lb_pkg::*; (
+    input  logic                  clk,
+    input  lbc_t [15:0][7:0]      c,
+    input  logic [15:0]           ws,
+    input  logic [511:0]          rdq,
+    input  logic [2047:0]         sdq,
+    output logic [16383:0]        lbf);
+    logic [2047:0] lb [8], w;
+    always_comb for (int s = 0; s < 8; s++) lbf[2048 * s +: 2048] = lb[s];
+    always_comb for (int u = 0; u < 16; u++) w[128 * u +: 128] = ws[u] ? sdq[128 * u +: 128] : rdq[128 * (u % 4) +: 128];
+    always_ff @(posedge clk)
+        for (int s = 0; s < 8; s++) begin : b_s
+            for (int u = 0; u < 16; u++) begin : b_u
+                logic [127:0] src [4];
+                src[LB_W]   = w[128 * u +: 128];
+                src[LB_SH1] = s + 1 < 8 ? lb[(s + 1) % 8][128 * u +: 128] : w[128 * u +: 128];
+                src[LB_SH2] = s + 2 < 8 ? lb[(s + 2) % 8][128 * u +: 128] : w[128 * u +: 128];
+                src[LB_SH4] = s + 4 < 8 ? lb[(s + 4) % 8][128 * u +: 128] : w[128 * u +: 128];
+                if (c[u][s].z) lb[s][128 * u +: 128] <= '0;
+                else if (!c[u][s].h) lb[s][128 * u +: 128] <= src[c[u][s].m];
+            end
+        end
+endmodule
+
+`ifdef QB_ACT_RPL
+// R13 QB_ACT_RPL: line buffer with registered, region-replicated write enables wer[r][s] (slot s, bits 128 r +: 128)
+// instead of the wr_en / wsl / wqm decode; same shift and write data as qba2_lb.
+module qba2_lb_r (
+    input  logic            clk,
+    input  logic [2:0]      shq,
+    input  logic [15:0][7:0] wer,
+    input  logic            wzero,
+    input  logic            ws,
+    input  logic [511:0]    rdq,
+    input  logic [2047:0]   sdq,
+    output logic [16383:0]  lbf);
+    logic [2047:0] lb [8];
+    logic [2047:0] wd;
+    always_comb for (int s = 0; s < 8; s++) lbf[2048 * s +: 2048] = lb[s];
+    always_comb wd = wzero ? 2048'd0 : ws ? sdq : {4{rdq}};
+    always_ff @(posedge clk) begin
+        for (int s = 0; s < 8; s++) begin : l_s
+            logic [2047:0] nx;
+            nx = lb[s];
+            if (shq[0] && s + 1 < 8) nx = lb[(s + 1) % 8];
+            if (shq[1] && s + 2 < 8) nx = lb[(s + 2) % 8];
+            if (shq[2] && s + 4 < 8) nx = lb[(s + 4) % 8];
+            for (int r = 0; r < 16; r++)
+                if (wer[r][s]) nx[128 * r +: 128] = wd[128 * r +: 128];
+            lb[s] <= nx;
+        end
+    end
+endmodule
+
+// R13 QB_ACT_RPL: one 1024-b region of the context pre-mux (as qba2_pm)
+module qba2_pm_r (
+    input  logic [1023:0] lb0, lb1,
+    input  logic          ctx,
+    output logic [1023:0] m);
+    assign m = ctx ? lb1 : lb0;
+endmodule
+`endif
