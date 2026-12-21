@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import math
+import subprocess
 from pathlib import Path
 
 import pytest
 
+from qbench.config import REPO_ROOT
 from qbench.engine.reeval import file_sha256
 from qbench.report import final_runs
 from qbench.report.paired_stats import COMPARISONS, compare, holm, method_table, paired, render
@@ -115,6 +117,42 @@ def test_final_accuracy_of_ttq_without_reeval_is_an_error(tmp_path: Path) -> Non
     with pytest.raises(FileNotFoundError, match="reeval"):
         final_runs.read_run(path, "ttq", 100)
     final_runs.read_run(_fake_run(tmp_path, "attq"), "attq", 100)  # other methods need none
+
+
+def _with_meta(path: Path, commit: str | None, command0: str = "x", dirty: bool = False) -> Path:
+    (path / "meta.json").write_text(json.dumps({"command": [command0], "git": {"commit": commit, "dirty": dirty}}))
+    return path
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+needs_git = pytest.mark.skipif(not (REPO_ROOT / ".git").exists(), reason="git-dependent: REPO_ROOT is a snapshot without .git")
+
+
+@needs_git
+def test_ttq_trained_before_the_kernel_fix_needs_its_reeval_and_after_it_does_not(tmp_path: Path) -> None:
+    before = _with_meta(_fake_run(tmp_path / "a", "ttq"), _git("rev-parse", final_runs.KERNEL_FIX + "^"))
+    with pytest.raises(FileNotFoundError, match="reeval"):
+        final_runs.read_run(before, "ttq", 100)
+    after = _with_meta(_fake_run(tmp_path / "b", "ttq"), final_runs.KERNEL_FIX)
+    row = final_runs.read_run(after, "ttq", 100)
+    assert row["test_acc1_final"] == row["test_acc1_last"] == 49.0 and math.isnan(row["test_acc1_reeval"])
+
+
+@needs_git
+def test_ttq_snapshot_commit_is_read_from_the_command_path_and_a_dirty_or_unknown_one_is_refused(tmp_path: Path) -> None:
+    snap = f"/project/x/{final_runs.KERNEL_FIX[:7]}/qbench/__main__.py"
+    run = _with_meta(_fake_run(tmp_path / "a", "ttq"), None, snap)
+    assert final_runs.trained_after_kernel_fix(final_runs.RunDir(run))
+    assert not final_runs.trained_after_kernel_fix(final_runs.RunDir(_with_meta(_fake_run(tmp_path / "b", "ttq"), final_runs.KERNEL_FIX, dirty=True)))
+    assert not final_runs.trained_after_kernel_fix(final_runs.RunDir(_with_meta(_fake_run(tmp_path / "c", "ttq"), None, "/p/notahash/qbench/__main__.py")))
+    assert not final_runs.trained_after_kernel_fix(final_runs.RunDir(_fake_run(tmp_path / "d", "ttq")))  # no meta.json
+    absent = "0123456789abcdef0123456789abcdef01234567"  # well-formed hex, not a commit of this repo: fail closed
+    assert final_runs.resolve_commit(absent) is None and not final_runs.commit_has_kernel_fix(absent)
+    assert not final_runs.trained_after_kernel_fix(final_runs.RunDir(_with_meta(_fake_run(tmp_path / "e", "ttq"), absent)))
+    assert not final_runs.commit_has_kernel_fix(absent[:7])
 
 
 @pytest.mark.parametrize("stale", [{"epoch": 0}, {"stage": 0}])
