@@ -74,7 +74,7 @@ def main():
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--cache", required=True)
     ap.add_argument("--check", action="store_true")
-    ap.add_argument("--lat-d", type=int, help="qb_top D (RTL item issue -> core ctl latency; required unless --check)")
+    ap.add_argument("--lat-d", type=int, help="qb_top D (RTL write-back latency, compile/rtl_lat.py; required unless --check)")
     ap.add_argument("--prm-col", action="store_true", help="R9c column-local params bank layout (QB_PRM_COL=1)")
     ap.add_argument("--fc", type=int, default=ROWB, choices=sorted(CAP), help="FC weight port b / cycle (qb_head FW)")
     OO.add_order_args(ap)                                    # passed through to export_top2

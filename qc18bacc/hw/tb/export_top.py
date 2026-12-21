@@ -42,7 +42,7 @@ SRC = dict(B1=0, B2=1, IMG=2, HQ=3, Z=3)
 
 def lats(d):
     """RTL write-back latency after the model's write-done time (qb_top.sv header), per consumer field, from d = qb_top's
-    D (item issue -> core ctl; the RTL is its only producer: every exporter takes it as the required input --lat-d and
+    D (item issue -> write-back timing of the core, incl. its wavefront skew; compile/rtl_lat.py reads it from the RTL, its only producer: every exporter takes it as the required input --lat-d and
     writes it into the vectors, the benches $fatal when it differs from the DUT's D).  'ras' (array load granted at g
     reads the macro at g + 1; the write request x reaches the macro at x + 1, so g >= x + 1): fused f_y at ds + D + 8 + k (k <= 3) -> D + 8; c1 b2 at cap + D + 4, then one line write per
     cycle (2 lines, W 4: 4) -> D + 7 / D + 9; wide w_y at ds + D + 9 + k (k <= 31) -> D + 9; hm / b6.c1 + 8 cycles of

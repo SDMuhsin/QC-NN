@@ -15,5 +15,5 @@ module qb_pe_hb (
     output logic [19:0]       sh_out,
     output logic [7:0]        b2
 );
-    qbc_pe #(36, 20, 1, 1) u_pe (.*);
+    qbc_pe #(36, 20, 1, 1) u_pe (.*, .a_o());
 endmodule

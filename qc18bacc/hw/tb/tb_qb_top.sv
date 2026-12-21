@@ -235,7 +235,7 @@ module tb_qb_top;
                         ne[p]++;
                         if (dbg_act_ct !== 3'(xct) || dbg_atile !== 6'(xtl)) ei[p]++;
                     end
-                    ce_rtl[p][dbg_atile][dbg_act_ct] = cyc - (dut.D - DIST);
+                    ce_rtl[p][dbg_atile][dbg_act_ct] = cyc - (dut.DI - DIST);
                 end
             end
             if ((|dut.s_we) || (|dut.b_we[0]) || (|dut.b_we[1])) last_wr = cyc;

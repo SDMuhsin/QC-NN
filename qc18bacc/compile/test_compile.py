@@ -33,6 +33,7 @@ from . import cycles as Cy
 from . import dataflow as D
 from . import order_opt as OO
 from . import program as P
+from . import rtl_lat as RL
 from . import static_seq as SS
 from . import tables as TB
 from . import supply as SU
@@ -166,9 +167,10 @@ def test_v11_schedule(prog, net, val, st, nrep=4):
             f"({per.mean():.1f} cycles / image)")
 
 
-def test_order_opt(ck, cache, d=6, n=100):
+def test_order_opt(ck, cache, d=None, n=100):
     """P1 order_opt: the baseline static order is reproduced and accepted; a hazard-violating, pass-order-violating,
     non-permutation order and an over-capacity program are refused; a short climb never worsens the mean."""
+    d = RL.lat_d() if d is None else d                      # the RTL write-back latency (single producer)
     prog, _, _, st, _, mk = SU.load(ck, n, cache)
     base, per, per2, tim, sup, _ = SS.static_order(prog, st, mk, d)
     OO.validate(prog, base)

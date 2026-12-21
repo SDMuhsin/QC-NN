@@ -279,10 +279,10 @@ module tb_qb_chip;
 `endif
             end
 `ifndef QBT_GLS
-            // tile ends of the running image (time base: now of that image; the eot item leaves qb_act2 D - DIST cycles
-            // after its issue, D / DIST of qb_top)
+            // tile ends of the running image (time base: now of that image; the eot item leaves qb_act2 DI - DIST cycles
+            // after its issue, DI / DIST of qb_top)
             if (dut.ae_eot === 1'b1)
-                ce_rtl[dut.ae_ctx ? dut.ae_pic1 : dut.ae_pic0][dut.dbg_atile][dut.dbg_act_ct] = int'(now) - (dut.u_top.D - dut.u_top.DIST);
+                ce_rtl[dut.ae_ctx ? dut.ae_pic1 : dut.ae_pic0][dut.dbg_atile][dut.dbg_act_ct] = int'(now) - (dut.u_top.DI - dut.u_top.DIST);
             // IMG must not be read while the host may write it
             if (dut.u_top.m_ren && dut.u_top.m_src == 2'd2 && dut.st_img_free && !h_go) begin
                 img_rd_err++;

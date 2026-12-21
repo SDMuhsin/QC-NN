@@ -40,16 +40,35 @@ module tb_qb_core;
 `ifndef QBC_WSHP
 `define QBC_WSHP 0                                    // results/r5d.md (with -DQBC_CREG=2)
 `endif
+`ifndef QBC_WAVE
+`define QBC_WAVE 0                                    // results/s1_systolic.md (needs -DQBC_CREG=1): the PPU-side ports
+`endif                                                // are driven QBC_SKEW(COLS) cycles later, the port tail is idle
 `ifdef QBC_COLARR
     qb_colarr dut (.*);         // results/r5a.md: 8 abutted qb_col_blk (RTL wrapper or block netlist)
 `else
     qb_core #(.ROWS(ROWS), .COLS(COLS), .KB(KB), .MWF(MWF), .CREG(`QBC_CREG), .WTP(`QBC_WTP), .FTP(`QBC_FTP),
-              .PPOP(`QBC_PPOP), .BRG(`QBC_BRG), .WSHP(`QBC_WSHP)) dut (.*);
+              .PPOP(`QBC_PPOP), .BRG(`QBC_BRG), .WSHP(`QBC_WSHP), .WAVE(`QBC_WAVE)) dut (.*);
 `endif
+    localparam int SKW = `QBC_WAVE != 0 ? `QBC_SKEW(COLS) : 0;
+    localparam int PW_ = 4 + COLS*8*(37+MWF+16)+5 + NLF*17 + 3 + COLS*8*79+3 + NLW*19;     // PPU-side stim word
+    logic [PW_-1:0] ppu_d [SKW + 1];                    // ppu_d[k]: the stim word k cycles ago
+    logic [3:0]                    sfctl;                // stim words as read (the DUT ports see them SKW cycles later)
+    logic [2:0]                    swctl;
+    logic [COLS*8*(37+MWF+16)+4:0] spf;
+    logic [NLF*17-1:0]             ss_rd;
+    logic [COLS*8*79+2:0]          spw;
+    logic [NLW*19-1:0]             sw_r;
+    logic [3:0] dfctl;
+    logic [2:0] dwctl;
+    always_comb begin
+        {dfctl, pf, s_rd, dwctl, pw, w_r} = ppu_d[SKW];
+        fctl = dfctl;  wctl = dwctl;
+        if (SKW != 0) begin fctl[2] = sfctl[2];  wctl[1] = swctl[1]; end           // f_sh / w_sh: the broadcast array's timing
+    end
     assign {p_ld, f_sh, f_src, f_vld} = fctl;
     assign {w_ld, w_sh, w_vld} = wctl;
 
-    int fs, fb2, ff, fw, n, pi, rc, k, e, nerr_tot, nchk_tot;
+    int fs, fb2, ff, fw, n, pi, rc, k, e, nerr_tot, nchk_tot, tail;
     int cb2 [NP], eb2 [NP], cf [NP], ef [NP], cw [NP], ew [NP];
     logic [ROWS*COLS*8-1:0] xb2;
     logic [NLF*17-1:0]      xfy;
@@ -66,8 +85,16 @@ module tb_qb_core;
         fw  = $fopen({dir, "/exp_w.txt"}, "r");
         if (fs == 0 || fb2 == 0 || ff == 0 || fw == 0) $fatal(1, "cannot open vectors in %s", dir);
         for (int i = 0; i < NP; i++) begin cb2[i] = 0; eb2[i] = 0; cf[i] = 0; ef[i] = 0; cw[i] = 0; ew[i] = 0; end
-        n = 0; nerr_tot = 0; nchk_tot = 0;
-        while ($fscanf(fs, "%h %h %h %h %h %h %h %h %h %h\n", ctl, cd, act, t2, fctl, pf, s_rd, wctl, pw, w_r) == 10) begin
+        n = 0; nerr_tot = 0; nchk_tot = 0; tail = SKW;
+        for (int i = 0; i <= SKW; i++) ppu_d[i] = '0;
+        while (1) begin
+            if ($fscanf(fs, "%h %h %h %h %h %h %h %h %h %h\n", ctl, cd, act, t2, sfctl, spf, ss_rd, swctl, spw, sw_r) != 10) begin
+                if (tail == 0) break;                          // WAVE: the stream is over, the last outputs are still in flight
+                tail--;
+                ctl = '0; cd = '0; act = '0; t2 = '0; sfctl = '0; spf = '0; ss_rd = '0; swctl = '0; spw = '0; sw_r = '0;
+            end
+            for (int i = SKW; i > 0; i--) ppu_d[i] = ppu_d[i-1];
+            ppu_d[0] = {sfctl, spf, ss_rd, swctl, spw, sw_r};
             rst_n = (n >= 1);
             #5 clk = 1;
             #1;
