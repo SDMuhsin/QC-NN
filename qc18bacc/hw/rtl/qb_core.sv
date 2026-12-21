@@ -564,8 +564,7 @@ module qb_core #(
             qbc_coldec #(KB) u_dec (.cd(cdr[KB*8*c +: KB*8]), .stem(ctlr[c][6]), .g3n(ctlr[c][7]), .c(dc), .nnw(nw));
         end
         for (genvar g = 0; g < NG; g++) begin : g_grp
-            // dont_touch: synthesis must not declone the identical copies (one copy drives only its group's PEs)
-            (* dont_touch = "true" *) qbc_br #(KB) u_br (.clk, .rst_n, .c(dc), .nnw(nw), .ctl(ctlr[c]), .t2(t2[8*17*c +: 8*17]),
+            qbc_br #(KB) u_br (.clk, .rst_n, .c(dc), .nnw(nw), .ctl(ctlr[c]), .t2(t2[8*17*c +: 8*17]),
                                .c_q(cbr[g][c]), .nnw_q(nbr[g][c]), .ctl_q(kbr[g][c]), .t2_q(tbr[g][c]));
         end
     end
