@@ -5,6 +5,7 @@ from . import static_seq as SS
 
 ET = SS.ET                                     # export_top (pack), as static_seq
 NR = dict(f=4, w=4, t=1)                       # params bank rows per channel tile of the fused / wide / T2 consumer
+PRM_LAT = 3                                    # qb_prm (hw/rtl/qb_seq.sv): row request in x -> staging register valid in x + 3
 LIMIT = dict(tiles=616, lt=286, f=156, w=24, t=106, pl0=10, pl1=10)
 
 

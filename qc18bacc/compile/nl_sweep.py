@@ -39,7 +39,7 @@ def s_occupancy(prog):
 
 def conflicts(prog, sup, tim):
     """per image: S int8 grants inside a b6.c2 wide drain interval (r lo / hi read cycles)."""
-    T, _ = Cy.BASE[(id(prog), "tiles")]
+    T, _ = Cy.tile_list(prog)
     pi = [p.name for p in prog.passes].index("b6.c2")
     ts = [t for t, d in enumerate(T) if d["pi"] == pi]
     out = []

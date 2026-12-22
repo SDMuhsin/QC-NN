@@ -51,6 +51,14 @@ from qc18bacc.golden_p2 import IntBin2
 
 GOLDENS = ("p2", "intbin")   # p2 (default): qc18bacc.golden_p2.IntBin2 (power-of-two stream ladder, idm = shift j);
                              # intbin: qc18b.int_bin.IntBin (v1 / v1.1 results, reproducible)
+SPLITS = ("val", "test")     # image set val[:n] is taken from: the 5k validation split (default) or the CIFAR-100 test set
+
+
+def add_split_arg(ap):
+    """the --split option of the exporters (one definition)."""
+    ap.add_argument("--split", default="val", choices=SPLITS, help="image set of --images / --n: val (default, the 5k "
+                    "validation split) or test (CIFAR-100 test set); calibration stays on the train split")
+
 
 RESULTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results")
 KB = 36                  # bytes per chunk (9 taps x 4 groups, or 36 groups of the centre tap)
@@ -268,20 +276,21 @@ class Program:
     checks: list
 
 
-def load(ckpt, dev="cuda", calib=2000, golden="p2"):
+def load(ckpt, dev="cuda", calib=2000, golden="p2", split="val"):
     """build + IntBin (golden 'intbin') or IntBin2 (golden 'p2') calibrated exactly as qc18b.int_bin.main.
-    Returns model, fn, net, (xv, yv)."""
+    Returns model, fn, net, (xv, yv); (xv, yv) = the val split or (split 'test') the CIFAR-100 test set."""
     torch.backends.cudnn.allow_tf32 = torch.backends.cuda.matmul.allow_tf32 = False
     model, ck, o, logp, fpb = build(ckpt, dev)
     args = ck["args"]
     signed = args["mode"] == "signed"
     assert args["b"] == B and signed
     fn = Folded(model, fpb, signed, args["b"])
-    (xt, _), (xv, yv) = data.split(dev)
+    (xt, _), val = data.split(dev)
+    xv, yv = val if split == "val" else data.test(dev)
     rec = {}
     for i in range(0, calib, 500):
         float_trace(fn, xt[i:min(i + 500, calib)], rec)
-    assert golden in GOLDENS
+    assert golden in GOLDENS and split in SPLITS
     return model, fn, (IntBin2 if golden == "p2" else IntBin)(model, fn, rec, signed), (xv, yv)
 
 
@@ -339,14 +348,15 @@ def domain(W8, rlo, rhi):
 
 
 @torch.no_grad()
-def build_program(ckpt, dev="cuda", v=11, golden="p2", fsel=None):
+def build_program(ckpt, dev="cuda", v=11, golden="p2", fsel=None, split="val"):
     """v = 1: ARCH.md v1 program; v = 11: v1.1 (stem packing, per-PE c1 comparators, block 6 on the fused lanes
     where exact; see cycles.md v1.1).  golden: 'p2' (IntBin2: every identity requant idm is the shift j in {0, -1},
     the fused lane's residual is rs = idm_shift(relu(s_in), j), no multiplier) or 'intbin' (IntBin: rs = window
     requant of relu(s_in) with the export's (m', sel)).  fsel: v1.1 block-6 fused-lane sel field bits (window
-    s' in [17, 17 + 2^fsel - 1]); default 3 (qb_lane_s8) for intbin, 4 for p2 (qb_lane_f: the p2 b6.hm needs s' = 29)."""
+    s' in [17, 17 + 2^fsel - 1]); default 3 (qb_lane_s8) for intbin, 4 for p2 (qb_lane_f: the p2 b6.hm needs s' = 29).
+    split: image set of the returned val (program.load)."""
     fsel = fsel if fsel is not None else (4 if golden == "p2" else 3)
-    model, fn, net, val = load(ckpt, dev, golden=golden)
+    model, fn, net, val = load(ckpt, dev, golden=golden, split=split)
     run = os.path.basename(os.path.dirname(os.path.abspath(ckpt)))
     mods = _mods(model)
     checks = []

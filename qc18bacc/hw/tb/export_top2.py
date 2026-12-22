@@ -21,6 +21,7 @@ OUTDIR/img<i>/: core/, act/, img.txt, s_final.txt as R3a; sched.txt from the sta
 Imports export_top / export_core / export_act / static_seq (nothing copied).
 R9c: --prm-col writes p_rows.txt in the column-local layout of compile/prm_col.py (RTL QB_PRM_COL=1); export_top3.py
   passes --prm-col through.  All other files unchanged.
+--split test: the images / vectors are CIFAR-100 test images (default val: the 5k validation split).
 P1: --order FILE|search forces the static commit order (compile/order_opt.py: validated against every hazard, per-pass
   order and the program capacities, else it refuses); default unchanged.  order.txt is the order file format.
 """
@@ -37,6 +38,7 @@ from qc18bacc.compile import static_seq as SS  # noqa: E402
 from qc18bacc.compile import tables as TB  # noqa: E402
 from qc18bacc.compile import supply as SU  # noqa: E402
 from qc18bacc.compile import prm_col as PC  # noqa: E402
+from qc18bacc.compile import program as P  # noqa: E402
 import export_act as EA  # noqa: E402
 import export_core as EC  # noqa: E402
 import export_top as ET  # noqa: E402
@@ -84,9 +86,10 @@ def main():
     ap.add_argument("--lat-d", type=int, required=True, help="qb_top D (RTL item issue -> core ctl latency)")
     ap.add_argument("--prm-col", action="store_true", help="R9c column-local params bank layout (RTL QB_PRM_COL=1)")
     OO.add_order_args(ap)
+    P.add_split_arg(ap)
     a = ap.parse_args()
     dev = "cuda"
-    prog, net, val, st, correct, mk = SU.load(a.ckpt, a.n, a.cache)
+    prog, net, val, st, correct, mk = SU.load(a.ckpt, a.n, a.cache, a.split)
     forced = None
     if a.order:                                      # P1: program order (validated + capacity-gated, else OrderError)
         forced = OO.resolve(a.order, prog, st, mk, a.lat_d, a.n, a.order_seconds, a.order_seed, print)

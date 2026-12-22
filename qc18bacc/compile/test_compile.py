@@ -2,12 +2,14 @@
 
     CUDA_VISIBLE_DEVICES=0 python3 -m qc18bacc.compile.test_compile [CKPT ...] [--n 500] [--golden p2 | intbin]
 
+CKPT ...: the checkpoints (E6_s0 / E6_s1 best.pt); none given -> $QC18B_CKPTS (os.pathsep separated), else an error.
+
 --golden p2 (default): every program / dataflow is built from qc18bacc.golden_p2.IntBin2 and compared with IntBin2's
 logits; --golden intbin: qc18b.int_bin.IntBin (the v1 / v1.1 results).  "IntBin" below = the selected golden.
 
 1. block-code table: 129 legal states, distinct 10-b PE codes, encode / decode round trip of every state, illegal codes
    rejected.
-2. per checkpoint (default E6_s0, E6_s1): program.build_program (its asserts: codes -> qc18b M and -> IntBin W8, ACC_W 20
+2. per checkpoint: program.build_program (its asserts: codes -> qc18b M and -> IntBin W8, ACC_W 20
    bound, r <= 17 b (block 6: 19 b), qb_lane_s8 exact on every domain value, lane / threshold widths, buffer sizes);
    dataflow logits == IntBin logits (torch.equal) on val[:n].
 3. sensitivity (first checkpoint, val[:100]): the dataflow must NOT match IntBin for a wrong lane shift select (b0.c2
@@ -19,8 +21,10 @@ logits; --golden intbin: qc18b.int_bin.IntBin (the v1 / v1.1 results).  "IntBin"
 5. p2 only: idm shift mutants must be detected: one identity block's j flipped (0 <-> -1), and the round-half-up of
    the j = -1 shift replaced by a floor shift.
 6. --order-cache DIR: order_opt (P1 / P2) on the first checkpoint, val[:100]: baseline order reproduced; hazard / pass-order /
-   permutation / capacity / params-fetch (prm_fetch) violations refused; a short hill climb and a screened annealing
-   (block moves) stay within the gates and never worsen the mean.
+   permutation / capacity / params-fetch (prm_fetch) violations refused; the committed orders (p2, p3) pass the gate; a
+   short hill climb and a screened annealing (block moves) stay within the gates and never worsen the mean.
+   prm_fetch: the committed p2 / p3 orders are clean at every offset, results/p2_prm_fail.txt (starves qb_prm) is flagged
+   "set not valid at its first use".
 7. --order-cache DIR: compile.bound (P3) on the first checkpoint: the lower bound and every relaxed tile time stay below the
    model of the baseline and of the P2 order.
 """
@@ -38,12 +42,23 @@ from . import cycles as Cy
 from . import dataflow as D
 from . import bound as BD
 from . import order_opt as OO
+from . import prm_fetch as PF
 from . import program as P
 from . import static_seq as SS
 from . import tables as TB
 from . import supply as SU
 
-CKPTS = ["/tmp/root/qc18b/exc200/E6_s0/best.pt", "/tmp/root/qc18b/exc200/E6_s1/best.pt"]
+CKPTS_ENV = "QC18B_CKPTS"
+
+
+def order_file(name):
+    return os.path.join(P.RESULTS, name)
+
+
+def gated(prog, st, mk, n, d, order):
+    """the export gate on an order, evaluated on its model times (OrderError on a violation); returns the capacities."""
+    _, tim, sup = OO.evaluate(prog, st, mk, d, order)
+    return OO.gate(prog, st, order, sup, tim, n, d)
 
 
 def test_codes():
@@ -138,7 +153,7 @@ def test_p2_sensitivity(prog, net, val):
 def test_v11_schedule(prog, net, val, st, nrep=4):
     rows, per, tim = Cy.list_schedule(prog, st, 256, check=True)
     Cy.replay_check(prog, net, val, st, 256, nrep)
-    T, pairs = Cy.BASE[(id(prog), "tiles")]
+    T, pairs = Cy.tile_list(prog)
     base = Cy._bufbase(prog)
     xv, _ = val
     res = []
@@ -214,11 +229,7 @@ def test_order_opt(ck, cache, d=6, n=100):
     fit = OO.Fit(prog, st, mk, n)
     o2, m2 = OO.climb(fit, d, base, 20, seed=1)
 
-    def gated(o):
-        _, tim_o, sup_o = OO.evaluate(prog, st, mk, d, o)
-        return OO.gate(prog, st, o, sup_o, tim_o, n, d)
-
-    assert m2 <= per2.mean() and gated(o2)["ok"]
+    assert m2 <= per2.mean() and gated(prog, st, mk, n, d, o2)["ok"]
     rnd = random.Random(3)                                   # moves: a valid permutation, blocks keep their order
     pi_of = [x["pi"] for x in T]
     mv = [m for m in (OO.move(base, pi_of, rnd, maxblock=4) for _ in range(300)) if m is not None]
@@ -226,14 +237,48 @@ def test_order_opt(ck, cache, d=6, n=100):
     p8, _, _, st8, _, mk8 = SU.load(ck, 8, cache)
     s2 = OO.Fit(p8, st8, mk8, 8)
     o3, m3 = OO.climb(fit, d, o2, 20, seed=2, screen=s2, temp=1.0, maxblock=3)         # annealing on a screen set
-    assert m3 <= m2 and gated(o3)["ok"]
+    assert m3 <= m2 and gated(prog, st, mk, n, d, o3)["ok"]
+    for name in ("p2_order.txt", "p3_order.txt"):          # the committed orders pass the order gate (hazards, capacities, fetch)
+        assert gated(prog, st, mk, n, d, OO.read_order(order_file(name)))["ok"], name
     try:                                                     # P2 bench finding: err 1 (qb_prm starved), logits exact
-        gated(OO.read_order(os.path.join(os.path.dirname(__file__), "..", "results", "p2_prm_fail.txt")))
+        gated(prog, st, mk, n, d, OO.read_order(order_file("p2_prm_fail.txt")))
         raise AssertionError("order that starves the params fetch accepted")
     except OO.OrderError:
         pass
     return (f"order_opt: baseline order reproduced ({per2.mean():.2f}); hazard / pass-order / permutation / capacity / params-fetch "
             f"violations refused; 20 s climb {per2.mean():.2f} -> {m2:.2f} within capacity, annealed 20 s -> {m3:.2f}: PASS")
+
+
+def test_stats_cache(ck, cache, n=8):
+    """the dataflow-stats cache keeps splits apart: val[:n] and test[:n] are two entries (a hit on the other split's entry
+    would return the wrong images' stats); a repeat of either is served from its own entry, equal to the first run."""
+    runs = {}
+    for split in P.SPLITS * 2:
+        _, _, val, st, correct = Cy.load_stats(ck, 11, n, cache, "p2", split)
+        if split in runs:
+            assert runs[split][1] == correct and all(np.array_equal(runs[split][0][k], v) for k, v in st.items()), split
+        runs[split] = (st, correct, val[0][:n])
+    (a, ca, xa), (b, cb, xb) = runs["val"], runs["test"]
+    assert not torch.equal(xa, xb), "split ignored: val and test images identical"
+    assert any(not np.array_equal(a[k], b[k]) for k in a), "val and test stats identical: one cache entry for both splits"
+    return f"stats cache: val[:{n}] and test[:{n}] are separate entries ({ca} / {cb} correct), repeats equal: PASS"
+
+
+def test_prm_fetch(ck, cache, d=6, n=100):
+    """params-fetch emulation (prm_fetch.check, every margin offset, images 0..n-1): clean on the committed p2 / p3 orders,
+    flags results/p2_prm_fail.txt (the order whose bench run ended `err 1`); every violation is a tuple of one size."""
+    prog, _, _, st, _, mk = SU.load(ck, n, cache)
+
+    def check(name):
+        order = OO.read_order(order_file(name))
+        return PF.check(prog, order, OO.evaluate(prog, st, mk, d, order)[1], n)
+
+    for name in ("p2_order.txt", "p3_order.txt"):
+        assert check(name) == [], name
+    bad = check("p2_prm_fail.txt")
+    assert bad and bad[0][5] == "set not valid at its first use", bad
+    assert all(len(v) == len(bad[0]) for v in bad), bad
+    return f"prm_fetch: p2 / p3 orders clean, p2_prm_fail flagged ({bad[0][2]} set {bad[0][3]}: {bad[0][5]}): PASS"
 
 
 def test_bound(ck, cache, d=6, n=100, k=20):
@@ -244,8 +289,7 @@ def test_bound(ck, cache, d=6, n=100, k=20):
     per, aux = BD.bound(prog, st, mk, d)
     base = SS.static_order(prog, st, mk, d)[0]
     m0 = BD.check(prog, st, mk, d, base, per, aux)
-    m2 = BD.check(prog, st, mk, d, OO.read_order(os.path.join(os.path.dirname(__file__), "..", "results", "p2_order.txt")),
-                  per, aux)
+    m2 = BD.check(prog, st, mk, d, OO.read_order(order_file("p2_order.txt")), per, aux)
     assert per["bound"].mean() > 0.75 * m2.mean(), "bound vacuous"
     return f"bound: {per['bound'].mean():.1f} <= baseline {m0.mean():.1f}, P2 {m2.mean():.1f} (val[:{k}], every image and tile): PASS"
 
@@ -253,10 +297,16 @@ def test_bound(ck, cache, d=6, n=100, k=20):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--order-cache", help="supply cache dir: also run the P1 order_opt test (first checkpoint)")
-    ap.add_argument("ckpts", nargs="*", default=CKPTS)
+    ap.add_argument("ckpts", nargs="*", help=f"checkpoints; default ${CKPTS_ENV} (os.pathsep separated)")
     ap.add_argument("--n", type=int, default=500)
     ap.add_argument("--golden", default="p2", choices=P.GOLDENS)
     a = ap.parse_args()
+    a.ckpts = a.ckpts or [c for c in os.environ.get(CKPTS_ENV, "").split(os.pathsep) if c]
+    if not a.ckpts:
+        ap.error(f"no checkpoints: give CKPT arguments or set ${CKPTS_ENV}")
+    missing = [c for c in a.ckpts if not os.path.isfile(c)]
+    if missing:
+        ap.error(f"checkpoint not found: {', '.join(missing)}")
     print(f"golden: {a.golden}", flush=True)
     fails = 0
 
@@ -301,6 +351,8 @@ def main():
         run("v11 sensitivity", test_v11_sensitivity, *first11)
     if a.order_cache:
         run("order_opt", test_order_opt, a.ckpts[0], a.order_cache)
+        run("prm_fetch", test_prm_fetch, a.ckpts[0], a.order_cache)
+        run("stats cache", test_stats_cache, a.ckpts[0], a.order_cache)
         run("bound", test_bound, a.ckpts[0], a.order_cache)
     print("ALL PASS" if not fails else f"{fails} FAILED")
     return 1 if fails else 0

@@ -46,10 +46,10 @@ ROWL = 4                   # 512-b lines per map row (2048 b)
 
 
 # ------------------------------------------------------------------------------------------------ block-6 masks
-def b6_masks(prog, net, val, n, cache=None, bs=100, dev="cuda"):
+def b6_masks(prog, net, val, n, cache=None, bs=100, dev="cuda", split="val"):
     """executed (plane, chunk) items of every int8 array pass: {pass: [n, 8, nchunk] bool} (tiles_px = 1 in block 6),
     from the dataflow buffers before each pass (same skip rule as dataflow.pe_array; totals asserted == its items)."""
-    path = None if cache is None else os.path.join(cache, f"{prog.run}_v11_n{n}_p2_b6mask.npz")
+    path = None if cache is None else os.path.join(cache, Cy.stats_key(prog.run, 11, n, "p2", split) + "_b6mask.npz")
     if path and os.path.exists(path):
         z = np.load(path)
         return {k: z[k] for k in z.files}
@@ -84,9 +84,9 @@ def b6_masks(prog, net, val, n, cache=None, bs=100, dev="cuda"):
     return out
 
 
-def load(ck, n, cache):
-    prog, net, val, st, correct = Cy.load_stats(ck, 11, n, cache, "p2")
-    return prog, net, val, st, correct, b6_masks(prog, net, val, n, cache)
+def load(ck, n, cache, split="val"):
+    prog, net, val, st, correct = Cy.load_stats(ck, 11, n, cache, "p2", split)
+    return prog, net, val, st, correct, b6_masks(prog, net, val, n, cache, split=split)
 
 
 # ------------------------------------------------------------------------------------------------ geometry
@@ -315,10 +315,7 @@ class _State:
 def standalone(prog, st, sup, img):
     """every array pass alone (cold qb_act, start at cycle 0, no core back-pressure), as the R2 bench runs it:
     {pass: cycles from start to done}."""
-    key = (id(prog), "tiles")
-    if key not in Cy.BASE:
-        Cy.BASE[key] = Cy.tiles_of(prog)
-    T, _ = Cy.BASE[key]
+    T, _ = Cy.tile_list(prog)
     out = {}
     for pi, p in enumerate(prog.passes):
         ts = [t for t, d in enumerate(T) if d["pi"] == pi]

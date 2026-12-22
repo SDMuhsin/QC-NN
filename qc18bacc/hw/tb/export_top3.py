@@ -18,6 +18,7 @@ Export: runs export_top2.main (network program in OUTDIR/prog, per-image img.txt
                     exactly these x fscale (asserted)
 --check: reads img<i>/logits_rtl.txt (written by tb_qb_chip) and asserts torch.equal(rtl.double() * fscale,
   IntBin2(x)) per image.  Imports export_top2 / supply (nothing copied).
+--split {val,test}: the exported images are val[i] (default) or CIFAR-100 test[i]; the same split must be given to --check.
 P1: --order FILE|search [--order-seconds S --order-seed N] forces the static commit order (export_top2 / compile/order_opt).
 R5e: --fc 128 (default 256) writes the rows of qb_head FW = 128 (qb_chip QB_HEAD_FW 128): 128-b rows, per group of 4
   classes one bias row (4 x int32) then per class 32 weight rows (chunk m: W8[j, 16 m + n] at bits [8 n +: 8]); 3 225
@@ -33,6 +34,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from qc18bacc.compile import order_opt as OO  # noqa: E402
+from qc18bacc.compile import program as P  # noqa: E402
 from qc18bacc.compile import supply as SU  # noqa: E402
 import export_top2 as ET2  # noqa: E402
 
@@ -78,18 +80,19 @@ def main():
     ap.add_argument("--prm-col", action="store_true", help="R9c column-local params bank layout (QB_PRM_COL=1)")
     ap.add_argument("--fc", type=int, default=ROWB, choices=sorted(CAP), help="FC weight port b / cycle (qb_head FW)")
     OO.add_order_args(ap)                                    # passed through to export_top2
+    P.add_split_arg(ap)
     a = ap.parse_args()
     if not a.check:
         if a.lat_d is None:
             ap.error("--lat-d is required (the write-back latency D of the qb_top to be benched)")
-        sys.argv = [sys.argv[0], a.ckpt, a.out, "--cache", a.cache, "--lat-d", str(a.lat_d), "--n", str(a.n), "--images",
-                    *map(str, a.images)]
+        sys.argv = [sys.argv[0], a.ckpt, a.out, "--cache", a.cache, "--lat-d", str(a.lat_d), "--n", str(a.n), "--split", a.split,
+                    "--images", *map(str, a.images)]
         if a.prm_col:
             sys.argv.append("--prm-col")
         if a.order:
             sys.argv += ["--order", a.order, "--order-seconds", str(a.order_seconds), "--order-seed", str(a.order_seed)]
         ET2.main()
-    prog, net, val, st, correct, mk = SU.load(a.ckpt, a.n, a.cache)
+    prog, net, val, st, correct, mk = SU.load(a.ckpt, a.n, a.cache, a.split)
     xv, _ = val
     if a.check:
         ok = True

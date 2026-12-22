@@ -44,11 +44,8 @@ class OrderError(ValueError):
 
 
 def tiles(prog):
-    """static tile list of the program, from the cycle model's cache (filled here, as list_schedule does)."""
-    key = (id(prog), "tiles")
-    if key not in Cy.BASE:
-        Cy.BASE[key] = Cy.tiles_of(prog)
-    return Cy.BASE[key][0]
+    """static tile list of the program (the cycle model's cache, cycles.tile_list)."""
+    return Cy.tile_list(prog)[0]
 
 
 def validate(prog, order):

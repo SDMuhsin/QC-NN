@@ -108,6 +108,14 @@ def schedule(prog, st, NL, nw=NW, ovh=OVH, fl=frozenset(), check=False):
 BASE = {}
 
 
+def tile_list(prog):
+    """(tiles, hazard pairs) of the program, tiles_of(prog) computed once per program (the BASE cache)."""
+    key = (id(prog), "tiles")
+    if key not in BASE:
+        BASE[key] = tiles_of(prog)
+    return BASE[key]
+
+
 def _bufbase(prog):
     o, base = 0, {}
     for k, (n, _) in prog.buffers.items():
@@ -272,10 +280,7 @@ def list_schedule(prog, st, NL, nw=NW, ovh=OVH, fl=FL_ALL, check=False, win=None
     hardware sequencer) instead of picking the earliest candidate; times follow the same rules.  rec (R3b, default
     None): dict filled with {image: commit order}.  check: verify the hazard pairs on the scheduled times of every image
     (every read sees the program-order version) and return the time arrays."""
-    key = (id(prog), "tiles")
-    if key not in BASE:
-        BASE[key] = tiles_of(prog)
-    T, pairs = BASE[key]
+    T, pairs = tile_list(prog)
     n, npass = len(T), len(prog.passes)
     N = len(next(iter(st.values())))
     rows = _rows(prog, st, fl)
@@ -452,11 +457,16 @@ def verify(T, pairs, tim):
     return len(pairs)
 
 
-def load_stats(ck, v, n, cache=None, golden="intbin"):
-    """program + dataflow stats (dataflow logits == golden asserted).  cache: directory for the stats (.npz)."""
-    prog, net, val = P.build_program(ck, v=v, golden=golden)
-    sfx = "" if golden == "intbin" else "_" + golden
-    path = None if cache is None else os.path.join(cache, f"{prog.run}_v{v}_n{n}{sfx}.npz")
+def stats_key(run, v, n, golden="intbin", split="val"):
+    """cache key (file stem) of the dataflow stats; val / intbin carry no suffix (entries of earlier runs stay valid)."""
+    return f"{run}_v{v}_n{n}" + ("" if golden == "intbin" else "_" + golden) + ("" if split == "val" else "_" + split)
+
+
+def load_stats(ck, v, n, cache=None, golden="intbin", split="val"):
+    """program + dataflow stats (dataflow logits == golden asserted) on split[:n].  cache: directory for the stats (.npz);
+    the entry name carries run, v, n, golden and the split (the commit order does not enter the stats)."""
+    prog, net, val = P.build_program(ck, v=v, golden=golden, split=split)
+    path = None if cache is None else os.path.join(cache, stats_key(prog.run, v, n, golden, split) + ".npz")
     if path and os.path.exists(path):
         z = np.load(path)
         st, correct = {k: z[k] for k in z.files if k != "_correct"}, int(z["_correct"])
@@ -515,9 +525,7 @@ NLS11 = (128, 192, 256, 384)
 
 def replay_check(prog, net, val, st, NL, k, nw=NW):
     """tile-granular value replay (dataflow.replay) of the v1.1 schedule at NL on val[:k]: logits == golden."""
-    if (id(prog), "tiles") not in BASE:
-        BASE[(id(prog), "tiles")] = tiles_of(prog)
-    T, _ = BASE[(id(prog), "tiles")]
+    T, _ = tile_list(prog)
     _, _, tim = list_schedule(prog, {a: b[:k] for a, b in st.items()}, NL, nw, fl=FL_ALL, check=True)
     base = _bufbase(prog)
     xv, _ = val
@@ -543,7 +551,7 @@ def v11_md(prog, st, correct, n, ck, st1, net=None, val=None, nrep=0):
         for NL in NLS11:
             out = schedule(prog, st, NL, fl=fl, check=(3 in fl))
             res[nm, NL] = out
-    npairs = len(BASE[(id(prog), "tiles")][1])
+    npairs = len(tile_list(prog)[1])
     md += ["", f"Schedule check (changes 3 / all, every NL, every image): {npairs} hazard pairs (RAW row-granular incl. "
            f"halo / stride / phase, WAR incl. the in-place stream, WAW; {BLK}-entry blocks) hold on the scheduled times: "
            f"every read sees exactly its program-order producer's data, so the dataflow values (logits == IntBin) are "
@@ -759,7 +767,7 @@ def p2_md(ck, n, cache, nrep, nws=(16, 32), fcs=(128, 256, 512)):
     for nw in nws:
         for NL in NLS11:
             res[nw, NL] = list_schedule(prog, st, NL, nw, fl=FL_ALL, check=True)
-    npairs = len(BASE[(id(prog), "tiles")][1])
+    npairs = len(tile_list(prog)[1])
     md += ["", f"Schedule check (NW {', '.join(map(str, nws))}, every NL, every image): {npairs} hazard pairs hold on the "
            f"scheduled times: PASS.", ""]
     if nrep:

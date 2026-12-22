@@ -27,7 +27,7 @@ MARGIN = [dict(f=OFF["f"] + a, w=OFF["w"] + a, t=OFF["t"] + b) for a, b in itert
 
 def use_sets(prog, order, tim, img, off):
     """per consumer: the sets of the fetch list in use order, [first use, last use, uses, tag] (times of image img)."""
-    T = Cy.BASE[(id(prog), "tiles")][0]
+    T = Cy.tile_list(prog)[0]
     sets = {c: [] for c in "fwt"}
     for t in order:
         p = prog.passes[T[t]["pi"]]
@@ -60,7 +60,7 @@ def violations(sets):
                 if row[c] == 0:
                     first[c][rf[c]] = now
                 if row[c] == NR[c] - 1:
-                    ready[c][rf[c]] = now + 3
+                    ready[c][rf[c]] = now + TB.PRM_LAT
                     row[c], rf[c] = 0, rf[c] + 1
                 else:
                     row[c] += 1
@@ -71,7 +71,7 @@ def violations(sets):
             if ready[c][i] is None or ready[c][i] > s[0]:
                 bad.append((c, i, s[3], "set not valid at its first use", ready[c][i], s[0]))
             if i >= NB[c] and first[c][i] is not None and first[c][i] + 2 < sets[c][i - NB[c]][1] + 1:
-                bad.append((c, i, s[3], "landing in a register still in use"))
+                bad.append((c, i, s[3], "landing in a register still in use", first[c][i], sets[c][i - NB[c]][1]))
     return bad
 
 

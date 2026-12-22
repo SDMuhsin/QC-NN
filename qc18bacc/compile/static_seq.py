@@ -71,7 +71,7 @@ def static_order(prog, st, mk, d, order=None):
 def program(prog, st, order, sup, lat_d):
     """static descriptors in commit order: list of dicts (see the module doc), context pass lists."""
     latf, _ = hooks(prog, lat_d)
-    T = Cy.BASE[(id(prog), "tiles")][0]
+    T = Cy.tile_list(prog)[0]
     pos = {t: k for k, t in enumerate(order)}
     first = {}
     for t, d in enumerate(T):
@@ -171,7 +171,7 @@ def emulate(desc, ce, C, ovh=Cy.OVH):
 
 
 def check(prog, st, order, desc, tim, n):
-    T = Cy.BASE[(id(prog), "tiles")][0]
+    T = Cy.tile_list(prog)[0]
     nbad = nmis = 0
     for img in range(n):
         ce = {k: int(tim["ce"][img][e["t"]]) for k, e in enumerate(desc) if e["arr"]}
