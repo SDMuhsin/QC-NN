@@ -21,6 +21,8 @@ logits; --golden intbin: qc18b.int_bin.IntBin (the v1 / v1.1 results).  "IntBin"
 6. --order-cache DIR: order_opt (P1 / P2) on the first checkpoint, val[:100]: baseline order reproduced; hazard / pass-order /
    permutation / capacity / params-fetch (prm_fetch) violations refused; a short hill climb and a screened annealing
    (block moves) stay within the gates and never worsen the mean.
+7. --order-cache DIR: compile.bound (P3) on the first checkpoint: the lower bound and every relaxed tile time stay below the
+   model of the baseline and of the P2 order.
 """
 import argparse
 import copy
@@ -34,6 +36,7 @@ import torch
 
 from . import cycles as Cy
 from . import dataflow as D
+from . import bound as BD
 from . import order_opt as OO
 from . import program as P
 from . import static_seq as SS
@@ -233,6 +236,20 @@ def test_order_opt(ck, cache, d=6, n=100):
             f"violations refused; 20 s climb {per2.mean():.2f} -> {m2:.2f} within capacity, annealed 20 s -> {m3:.2f}: PASS")
 
 
+def test_bound(ck, cache, d=6, n=100, k=20):
+    """P3 bound: below the model cycles of the baseline and the P2 order on every one of the first k images, relaxed
+    tile times below the model times, bound within 25 % of the P2 order (a vacuous bound would pass the first checks)."""
+    prog, _, _, st, _, mk = SU.load(ck, n, cache)
+    st, mk = {a: v[:k] for a, v in st.items()}, {a: v[:k] for a, v in mk.items()}
+    per, aux = BD.bound(prog, st, mk, d)
+    base = SS.static_order(prog, st, mk, d)[0]
+    m0 = BD.check(prog, st, mk, d, base, per, aux)
+    m2 = BD.check(prog, st, mk, d, OO.read_order(os.path.join(os.path.dirname(__file__), "..", "results", "p2_order.txt")),
+                  per, aux)
+    assert per["bound"].mean() > 0.75 * m2.mean(), "bound vacuous"
+    return f"bound: {per['bound'].mean():.1f} <= baseline {m0.mean():.1f}, P2 {m2.mean():.1f} (val[:{k}], every image and tile): PASS"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--order-cache", help="supply cache dir: also run the P1 order_opt test (first checkpoint)")
@@ -284,6 +301,7 @@ def main():
         run("v11 sensitivity", test_v11_sensitivity, *first11)
     if a.order_cache:
         run("order_opt", test_order_opt, a.ckpts[0], a.order_cache)
+        run("bound", test_bound, a.ckpts[0], a.order_cache)
     print("ALL PASS" if not fails else f"{fails} FAILED")
     return 1 if fails else 0
 

@@ -191,7 +191,29 @@ def tiles_of(prog):
     return T, sorted(pairs)
 
 
-FIELDS = ("st", "ce", "ds", "de")          # array start, compute end (= capture if no stall), drain start, drain end
+def durations(prog, st, T, NL, nw=NW, fl=FL_ALL):
+    """per-tile compute cycles dur [N, tiles] (executed chunk items; 0 for PPU-only tiles) and drain cycles dd [tiles];
+    sets the PPU unit d["u"] of every tile of T (tiles_of)."""
+    N, n = len(next(iter(st.values()))), len(T)
+    dur = np.zeros((N, n), np.int64)
+    dd = np.zeros(n, np.int64)
+    k0 = {}
+    for t, d in enumerate(T):
+        p = prog.passes[d["pi"]]
+        u = unit(p, fl)
+        if d["arr"]:
+            if d["pi"] not in k0:
+                k0[d["pi"]] = (t, tile_items(p, st[p.name], fl))
+            t0, C = k0[d["pi"]]
+            dur[:, t] = C[:, t - t0]
+            dd[t] = drain(p, NL, nw, fl)
+        else:
+            dd[t] = cdiv(1024, NL if u == "fused" else nw)
+        d["u"] = u
+    return dur, dd
+
+
+FIELDS = ("st", "ce", "ds", "de")        # array start, compute end (= capture if no stall), drain start, drain end
 
 
 def _field(f, arrtile):
@@ -257,22 +279,7 @@ def list_schedule(prog, st, NL, nw=NW, ovh=OVH, fl=FL_ALL, check=False, win=None
     n, npass = len(T), len(prog.passes)
     N = len(next(iter(st.values())))
     rows = _rows(prog, st, fl)
-    # per tile durations [N, n]
-    dur = np.zeros((N, n), np.int64)
-    dd = np.zeros(n, np.int64)
-    k0 = {}
-    for t, d in enumerate(T):
-        p = prog.passes[d["pi"]]
-        u = unit(p, fl)
-        if d["arr"]:
-            if d["pi"] not in k0:
-                k0[d["pi"]] = (t, tile_items(p, st[p.name], fl))
-            t0, C = k0[d["pi"]]
-            dur[:, t] = C[:, t - t0]
-            dd[t] = drain(p, NL, nw, fl)
-        else:
-            dd[t] = cdiv(1024, NL if u == "fused" else nw)
-        d["u"] = u
+    dur, dd = durations(prog, st, T, NL, nw, fl)
     var = (dur != dur[:1]).any(0)
     win = WIN if win is None else win
     is_arr = [None] * npass
