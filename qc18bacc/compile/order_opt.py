@@ -9,7 +9,9 @@ compiler choice.  static_seq derives it from the most frequent free list-schedul
 the cycle model (compile/cycles.list_schedule with the `order` hook, supply config C, RTL write-back latency D, as
 hw/tb/export_top.py) over val[:n] (the fit set) and reports val[n:n + heldout] (held out, never used by the search).
 
-Move: one tile jumps up to MAXJ positions, never across a tile of its own pass (tiles of a pass issue in order).  A
+Move (P1: one tile, P2: a block of <= --maxblock consecutive tiles) jumps up to MAXJ positions, never across a tile of
+its own pass (tiles of a pass issue in order).  P2 search options: simulated annealing (--temp) and scoring on a
+smaller screen set (--screen N; every new best is confirmed on the fit set).  A
 candidate is evaluated only when `validate` accepts it, and accepted only when it lowers the mean by more than EPS and
 keeps every program capacity count within tables.LIMIT (the signed-off synthesized sizing).  Every accepted order has been
 through list_schedule(check=True): all RAW / WAR / WAW hazard pairs hold on the scheduled times of every fit image.
@@ -21,16 +23,19 @@ FILE = one line of space-separated tile indices (prog/order.txt format).  `searc
 a given seed.
 """
 import argparse
+import math
 import random
 import sys
 import time
 
 from . import cycles as Cy
+from . import prm_fetch as PF
 from . import static_seq as SS
 from . import supply as SU
 from . import tables as TB
 
 MAXJ = 14                                                              # largest move length (tile positions)
+CHECK_N = 20                                                           # images of the fetch-protocol check in a climb
 EPS = 0.004                                                            # least accepted mean gain (cycles / image)
 
 
@@ -94,57 +99,104 @@ def write_order(path, order):
         fh.write(" ".join(map(str, order)) + "\n")
 
 
-def climb(prog, st, mk, d, order, n, seconds, seed=0, log=None):
-    """first-improvement hill climb from `order` on the fit set (images of st; n = their count); returns (order, mean)."""
-    T = tiles(prog)
-    pi_of = [x["pi"] for x in T]
-    per, _, _ = evaluate(prog, st, mk, d, order)
-    best = per.mean()
+def move(order, pi_of, rnd, maxj=MAXJ, maxblock=1):
+    """a random neighbour of `order`: a block of 1..maxblock consecutive tiles jumps up to maxj positions, never across
+    a tile of a pass it contains (tiles of a pass issue in order).  None when the draw is not applicable."""
+    n = len(order)
+    L = rnd.randint(1, maxblock)
+    i = rnd.randrange(n - L + 1)
+    k = rnd.randint(1, maxj) * rnd.choice((-1, 1))
+    if i + k < 0 or i + k + L > n:
+        return None
+    blk = order[i:i + L]
+    own = {pi_of[t] for t in blk}
+    lo, hi = (i + L, i + L + k) if k > 0 else (i + k, i)
+    if any(pi_of[order[x]] in own for x in range(lo, hi)):
+        return None
+    rest = order[:i] + order[i + L:]
+    return rest[:i + k] + blk + rest[i + k:]
+
+
+class Fit:
+    """a program with the images a climb scores on (SU.load results of one checkpoint) and their count."""
+
+    def __init__(self, prog, st, mk, n):
+        self.prog, self.st, self.mk, self.n = prog, st, mk, n
+
+    def evaluate(self, d, order):
+        return evaluate(self.prog, self.st, self.mk, d, order)
+
+    def capacities(self, d, order, sup):
+        return TB.capacities(self.prog, self.st, order, sup, self.n, d)
+
+
+def climb(fit, d, order, seconds, seed=0, log=None, screen=None, temp=0.0, maxblock=1):
+    """search from `order` on the fit set `fit` (a Fit); returns (best order, its fit-set mean).
+    Moves: `move` (a block of <= maxblock tiles, <= MAXJ positions).  Acceptance: first improvement (temp = 0) or
+    simulated annealing (temp = start temperature in cycles / image, linear to 0 over `seconds`).  With `screen` (a Fit
+    on fewer images, same checkpoint) candidates are scored on it (cheaper) and every new screen best is confirmed on
+    the fit set (fit mean lower by more than EPS and capacities within TB.LIMIT) before it becomes the result; a
+    candidate over capacity on the screen images is never walked to.  The result is always a state that passed the
+    fit-set confirmation, every state has been through list_schedule(check=True)."""
+    pi_of = [x["pi"] for x in tiles(fit.prog)]
+    quick = screen or fit
+    best = cur = order
+    best_fit = fit.evaluate(d, order)[0].mean()
+    best_q = cur_q = best_fit if screen is None else quick.evaluate(d, order)[0].mean()
     rnd = random.Random(seed)
     t0 = time.time()
     it = acc = 0
     while time.time() - t0 < seconds:
         it += 1
-        i = rnd.randrange(len(order))
-        k = rnd.randint(1, MAXJ) * rnd.choice((-1, 1))
-        j = i + k
-        if j < 0 or j >= len(order):
+        if log and it % 500 == 0:
+            log(f"it {it} best {best_fit:.2f} cur(scoring set) {cur_q:.2f} t {time.time() - t0:.0f}s")
+        new = move(cur, pi_of, rnd, maxblock=maxblock)
+        if new is None:
             continue
-        t = order[i]
-        lo, hi = (i + 1, j) if k > 0 else (j, i - 1)
-        if any(pi_of[order[x]] == pi_of[t] for x in range(lo, hi + 1)):
-            continue
-        new = list(order)
-        new.pop(i)
-        new.insert(j, t)
         try:
-            validate(prog, new)
-            p2, _, sp2 = evaluate(prog, st, mk, d, new)
+            validate(fit.prog, new)
+            pq, tq, sq = quick.evaluate(d, new)
         except (OrderError, AssertionError):
             continue
-        if p2.mean() < best - EPS and TB.capacities(prog, st, new, sp2, n, d)["ok"]:
-            order, best, acc = new, p2.mean(), acc + 1
-            if log:
-                log(f"it {it} acc {acc} mean {best:.2f} t {time.time() - t0:.0f}s")
+        dq = pq.mean() - cur_q
+        T = temp * max(0.0, 1 - (time.time() - t0) / seconds)
+        if not (dq < -EPS or (T > 0 and rnd.random() < math.exp(-dq / T))):
+            continue
+        if not quick.capacities(d, new, sq)["ok"] or PF.check(quick.prog, new, tq, quick.n, [PF.OFF]):
+            continue
+        if pq.mean() < best_q - EPS:                      # new best on the scoring set: confirm on the fit set
+            pf, tf, sf = fit.evaluate(d, new)
+            if (pf.mean() < best_fit - EPS and fit.capacities(d, new, sf)["ok"]
+                    and not PF.check(fit.prog, new, tf, min(fit.n, CHECK_N), [PF.OFF])):
+                best, best_fit, best_q, acc = new, pf.mean(), pq.mean(), acc + 1
+                if log:
+                    log(f"it {it} acc {acc} mean {best_fit:.2f} t {time.time() - t0:.0f}s")
+            elif T == 0:
+                continue
+        cur, cur_q = new, pq.mean()
     if log:
-        log(f"done iters {it} accepted {acc} mean {best:.2f}")
-    return order, best
+        log(f"done iters {it} accepted {acc} mean {best_fit:.2f}")
+    return best, best_fit
 
 
 def resolve(spec, prog, st, mk, d, n, seconds=600, seed=0, log=None):
     """`--order` value -> order list: a file path, or 'search' (climb from the baseline static order)."""
     if spec == "search":
         base = SS.static_order(prog, st, mk, d)[0]
-        return climb(prog, st, mk, d, base, n, seconds, seed, log)[0]
+        return climb(Fit(prog, st, mk, n), d, base, seconds, seed, log)[0]
     return read_order(spec)
 
 
-def gate(prog, st, order, sup, n, d):
-    """the export gate: validate + capacities, OrderError on a violation."""
+def gate(prog, st, order, sup, tim, n, d):
+    """the export gate: validate + capacities + params-fetch protocol (prm_fetch, all margin offsets, images 0..n-1 of
+    the model times of the order), OrderError on a violation."""
     validate(prog, order)
     c = TB.capacities(prog, st, order, sup, n, d)
     if not c["ok"]:
         raise OrderError(f"program capacity exceeded: {c} vs {TB.LIMIT}")
+    bad = PF.check(prog, order, tim, n)
+    if bad:
+        raise OrderError(f"params fetch protocol (qb_prm) violated: {bad[0]}")
     return c
 
 
@@ -158,6 +210,9 @@ def main():
     ap.add_argument("--start", default="baseline", help="'baseline' (static_seq's order) or an order file")
     ap.add_argument("--seconds", type=float, default=0, help="climb budget (0: evaluate only)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--screen", type=int, default=0, help="score candidates on val[:screen] only (0: on the fit set)")
+    ap.add_argument("--temp", type=float, default=0.0, help="annealing start temperature, cycles / image (0: hill climb)")
+    ap.add_argument("--maxblock", type=int, default=1, help="largest block of consecutive tiles one move jumps")
     ap.add_argument("--out", help="write the resulting order file")
     a = ap.parse_args()
     tot = a.n + a.heldout
@@ -167,12 +222,17 @@ def main():
     order = base if a.start == "baseline" else read_order(a.start)
     validate(prog, order)
     if a.seconds:
-        order, _ = climb(fp, fst, fmk, a.lat_d, order, a.n, a.seconds, a.seed, lambda s: print(s, flush=True))
+        screen = None
+        if a.screen:
+            sp, _, _, sst, _, smk = SU.load(a.ckpt, a.screen, a.cache)
+            screen = Fit(sp, sst, smk, a.screen)
+        order, _ = climb(Fit(fp, fst, fmk, a.n), a.lat_d, order, a.seconds, a.seed, lambda s: print(s, flush=True),
+                         screen, a.temp, a.maxblock)
     pb, _, _ = evaluate(prog, st, mk, a.lat_d, base)
-    pn, _, sup = evaluate(prog, st, mk, a.lat_d, order)
+    pn, tn, sup = evaluate(prog, st, mk, a.lat_d, order)
     print(f"baseline order: val[:{a.n}] {pb[:a.n].mean():.2f} val[{a.n}:{tot}] {pb[a.n:].mean():.2f}")
     print(f"order {a.start}: val[:{a.n}] {pn[:a.n].mean():.2f} val[{a.n}:{tot}] {pn[a.n:].mean():.2f}")
-    print("capacities", gate(prog, st, order, sup, tot, a.lat_d))
+    print("capacities", gate(prog, st, order, sup, tn, tot, a.lat_d))
     if a.out:
         write_order(a.out, order)
     return 0

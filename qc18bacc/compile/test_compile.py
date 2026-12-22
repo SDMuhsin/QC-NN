@@ -18,11 +18,14 @@ logits; --golden intbin: qc18b.int_bin.IntBin (the v1 / v1.1 results).  "IntBin"
    without the WAR hazards (hazard check and replay must fail), without the drain-read RAW hazards (same).
 5. p2 only: idm shift mutants must be detected: one identity block's j flipped (0 <-> -1), and the round-half-up of
    the j = -1 shift replaced by a floor shift.
-6. --order-cache DIR: order_opt (P1) on the first checkpoint, val[:100]: baseline order reproduced; hazard / pass-order /
-   permutation / capacity violations refused; a short climb stays within capacity and never worsens the mean.
+6. --order-cache DIR: order_opt (P1 / P2) on the first checkpoint, val[:100]: baseline order reproduced; hazard / pass-order /
+   permutation / capacity / params-fetch (prm_fetch) violations refused; a short hill climb and a screened annealing
+   (block moves) stay within the gates and never worsen the mean.
 """
 import argparse
 import copy
+import os
+import random
 import sys
 import traceback
 
@@ -167,7 +170,7 @@ def test_v11_schedule(prog, net, val, st, nrep=4):
 
 
 def test_order_opt(ck, cache, d=6, n=100):
-    """P1 order_opt: the baseline static order is reproduced and accepted; a hazard-violating, pass-order-violating,
+    """P1 / P2 order_opt: the baseline static order is reproduced and accepted; a hazard-violating, pass-order-violating,
     non-permutation order and an over-capacity program are refused; a short climb never worsens the mean."""
     prog, _, _, st, _, mk = SU.load(ck, n, cache)
     base, per, per2, tim, sup, _ = SS.static_order(prog, st, mk, d)
@@ -199,16 +202,35 @@ def test_order_opt(ck, cache, d=6, n=100):
     lim = dict(TB.LIMIT)
     try:
         TB.LIMIT["tiles"] = len(base) - 1
-        OO.gate(prog, st, base, sup, n, d)
+        OO.gate(prog, st, base, sup, tim, n, d)
         raise AssertionError("over-capacity program accepted")
     except OO.OrderError:
         pass
     finally:
         TB.LIMIT.update(lim)
-    o2, m2 = OO.climb(prog, st, mk, d, base, n, 20, seed=1)
-    assert m2 <= per2.mean() and OO.gate(prog, st, o2, OO.evaluate(prog, st, mk, d, o2)[2], n, d)["ok"]
-    return (f"order_opt: baseline order reproduced ({per2.mean():.2f}); hazard / pass-order / permutation / capacity "
-            f"violations refused; 20 s climb {per2.mean():.2f} -> {m2:.2f} within capacity: PASS")
+    fit = OO.Fit(prog, st, mk, n)
+    o2, m2 = OO.climb(fit, d, base, 20, seed=1)
+
+    def gated(o):
+        _, tim_o, sup_o = OO.evaluate(prog, st, mk, d, o)
+        return OO.gate(prog, st, o, sup_o, tim_o, n, d)
+
+    assert m2 <= per2.mean() and gated(o2)["ok"]
+    rnd = random.Random(3)                                   # moves: a valid permutation, blocks keep their order
+    pi_of = [x["pi"] for x in T]
+    mv = [m for m in (OO.move(base, pi_of, rnd, maxblock=4) for _ in range(300)) if m is not None]
+    assert mv and all(sorted(m) == sorted(base) for m in mv)
+    p8, _, _, st8, _, mk8 = SU.load(ck, 8, cache)
+    s2 = OO.Fit(p8, st8, mk8, 8)
+    o3, m3 = OO.climb(fit, d, o2, 20, seed=2, screen=s2, temp=1.0, maxblock=3)         # annealing on a screen set
+    assert m3 <= m2 and gated(o3)["ok"]
+    try:                                                     # P2 bench finding: err 1 (qb_prm starved), logits exact
+        gated(OO.read_order(os.path.join(os.path.dirname(__file__), "..", "results", "p2_prm_fail.txt")))
+        raise AssertionError("order that starves the params fetch accepted")
+    except OO.OrderError:
+        pass
+    return (f"order_opt: baseline order reproduced ({per2.mean():.2f}); hazard / pass-order / permutation / capacity / params-fetch "
+            f"violations refused; 20 s climb {per2.mean():.2f} -> {m2:.2f} within capacity, annealed 20 s -> {m3:.2f}: PASS")
 
 
 def main():

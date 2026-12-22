@@ -93,7 +93,7 @@ def main():
         OO.validate(prog, forced)
     order, per, per2, tim, sup, nord = SS.static_order(prog, st, mk, a.lat_d, forced)
     if forced is not None:
-        OO.gate(prog, st, order, sup, a.n, a.lat_d)
+        OO.gate(prog, st, order, sup, tim, a.n, a.lat_d)
     desc, pl = SS.program(prog, st, order, sup, a.lat_d)
     nmis, nbad = SS.check(prog, st, order, desc, tim, a.n)
     assert nmis == 0 and nbad == 0
