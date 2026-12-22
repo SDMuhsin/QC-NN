@@ -1,0 +1,159 @@
+# P3 program (p3_order.txt md5 567ed941) on route.dcp md5 2402a5ed: all 125 per-image GLS lines, verbatim from vcs/sim.log (path prefix of vectors stripped).
+# batch val1/val2/val3 = CIFAR-100 val-split images; t0..t12 = CIFAR-100 test images 0..103. hosts: tau09 = val1-3 t0-t4; tau10 = t5-t12 (run dirs /tmp/ckp908/qc18bacc/p3_final/<batch>).
+## val1 (tau09)
+QB_CHIP img 0 val/img60 go 0 img_free +284 end +3637 (rtl_end 3636 model 3633 delta 3) interval 3637 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6889 (after end +3252) PASS
+QB_CHIP img 1 val/img0 go 3637 img_free +284 end +3605 (rtl_end 3604 model 3601 delta 3) interval 3605 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6857 (after end +3252) PASS
+QB_CHIP img 2 val/img61 go 7242 img_free +284 end +3605 (rtl_end 3604 model 3601 delta 3) interval 3605 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6857 (after end +3252) PASS
+QB_CHIP img 3 val/img3 go 10847 img_free +284 end +3661 (rtl_end 3660 model 3657 delta 3) interval 3661 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6913 (after end +3252) PASS
+QB_CHIP img 4 val/img7 go 14508 img_free +284 end +3621 (rtl_end 3620 model 3617 delta 3) interval 3621 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6873 (after end +3252) PASS
+QB_CHIP img 5 val/img11 go 18129 img_free +284 end +3677 (rtl_end 3676 model 3673 delta 3) interval 3677 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6929 (after end +3252) PASS
+QB_CHIP img 6 val/img19 go 21806 img_free +284 end +3621 (rtl_end 3620 model 3617 delta 3) interval 3621 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6873 (after end +3252) PASS
+QB_CHIP img 7 val/img23 go 25427 img_free +284 end +3645 (rtl_end 3644 model 3641 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6897 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
+## val2 (tau09)
+QB_CHIP img 0 val/img29 go 0 img_free +284 end +3709 (rtl_end 3708 model 3705 delta 3) interval 3709 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6961 (after end +3252) PASS
+QB_CHIP img 1 val/img31 go 3709 img_free +284 end +3685 (rtl_end 3684 model 3681 delta 3) interval 3685 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6937 (after end +3252) PASS
+QB_CHIP img 2 val/img37 go 7394 img_free +284 end +3669 (rtl_end 3668 model 3665 delta 3) interval 3669 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6921 (after end +3252) PASS
+QB_CHIP img 3 val/img41 go 11063 img_free +284 end +3645 (rtl_end 3644 model 3641 delta 3) interval 3645 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6897 (after end +3252) PASS
+QB_CHIP img 4 val/img47 go 14708 img_free +284 end +3549 (rtl_end 3548 model 3545 delta 3) interval 3549 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6801 (after end +3252) PASS
+QB_CHIP img 5 val/img53 go 18257 img_free +284 end +3661 (rtl_end 3660 model 3657 delta 3) interval 3661 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6913 (after end +3252) PASS
+QB_CHIP img 6 val/img59 go 21918 img_free +284 end +3597 (rtl_end 3596 model 3593 delta 3) interval 3597 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6849 (after end +3252) PASS
+QB_CHIP img 7 val/img67 go 25515 img_free +284 end +3677 (rtl_end 3676 model 3673 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6929 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
+## val3 (tau09)
+QB_CHIP img 0 val/img71 go 0 img_free +284 end +3613 (rtl_end 3612 model 3609 delta 3) interval 3613 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6865 (after end +3252) PASS
+QB_CHIP img 1 val/img79 go 3613 img_free +284 end +3605 (rtl_end 3604 model 3601 delta 3) interval 3605 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6857 (after end +3252) PASS
+QB_CHIP img 2 val/img83 go 7218 img_free +284 end +3637 (rtl_end 3636 model 3633 delta 3) interval 3637 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6889 (after end +3252) PASS
+QB_CHIP img 3 val/img89 go 10855 img_free +284 end +3661 (rtl_end 3660 model 3657 delta 3) interval 3661 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6913 (after end +3252) PASS
+QB_CHIP img 4 val/img97 go 14516 img_free +284 end +3597 (rtl_end 3596 model 3593 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6849 (after end +3252) PASS
+QB_CHIP_TB GLS images 5 done 5 err 0 timeout 0 extra_logits 0 distinct 5 (logits, intervals; no internal taps) PASS
+## t0 (tau09)
+QB_CHIP img 0 test/img0 go 0 img_free +284 end +3669 (rtl_end 3668 model 3665 delta 3) interval 3669 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6921 (after end +3252) PASS
+QB_CHIP img 1 test/img1 go 3669 img_free +284 end +3581 (rtl_end 3580 model 3577 delta 3) interval 3581 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6833 (after end +3252) PASS
+QB_CHIP img 2 test/img2 go 7250 img_free +284 end +3677 (rtl_end 3676 model 3673 delta 3) interval 3677 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6929 (after end +3252) PASS
+QB_CHIP img 3 test/img3 go 10927 img_free +284 end +3621 (rtl_end 3620 model 3617 delta 3) interval 3621 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6873 (after end +3252) PASS
+QB_CHIP img 4 test/img4 go 14548 img_free +284 end +3501 (rtl_end 3500 model 3497 delta 3) interval 3501 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6753 (after end +3252) PASS
+QB_CHIP img 5 test/img5 go 18049 img_free +284 end +3645 (rtl_end 3644 model 3641 delta 3) interval 3645 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6897 (after end +3252) PASS
+QB_CHIP img 6 test/img6 go 21694 img_free +284 end +3629 (rtl_end 3628 model 3625 delta 3) interval 3629 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6881 (after end +3252) PASS
+QB_CHIP img 7 test/img7 go 25323 img_free +284 end +3605 (rtl_end 3604 model 3601 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6857 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
+## t1 (tau09)
+QB_CHIP img 0 test/img8 go 0 img_free +284 end +3549 (rtl_end 3548 model 3545 delta 3) interval 3549 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6801 (after end +3252) PASS
+QB_CHIP img 1 test/img9 go 3549 img_free +284 end +3685 (rtl_end 3684 model 3681 delta 3) interval 3685 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6937 (after end +3252) PASS
+QB_CHIP img 2 test/img10 go 7234 img_free +284 end +3549 (rtl_end 3548 model 3545 delta 3) interval 3549 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6801 (after end +3252) PASS
+QB_CHIP img 3 test/img11 go 10783 img_free +284 end +3653 (rtl_end 3652 model 3649 delta 3) interval 3653 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6905 (after end +3252) PASS
+QB_CHIP img 4 test/img12 go 14436 img_free +284 end +3637 (rtl_end 3636 model 3633 delta 3) interval 3637 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6889 (after end +3252) PASS
+QB_CHIP img 5 test/img13 go 18073 img_free +284 end +3621 (rtl_end 3620 model 3617 delta 3) interval 3621 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6873 (after end +3252) PASS
+QB_CHIP img 6 test/img14 go 21694 img_free +284 end +3669 (rtl_end 3668 model 3665 delta 3) interval 3669 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6921 (after end +3252) PASS
+QB_CHIP img 7 test/img15 go 25363 img_free +284 end +3677 (rtl_end 3676 model 3673 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6929 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
+## t2 (tau09)
+QB_CHIP img 0 test/img16 go 0 img_free +284 end +3621 (rtl_end 3620 model 3617 delta 3) interval 3621 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6873 (after end +3252) PASS
+QB_CHIP img 1 test/img17 go 3621 img_free +284 end +3653 (rtl_end 3652 model 3649 delta 3) interval 3653 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6905 (after end +3252) PASS
+QB_CHIP img 2 test/img18 go 7274 img_free +284 end +3709 (rtl_end 3708 model 3705 delta 3) interval 3709 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6961 (after end +3252) PASS
+QB_CHIP img 3 test/img19 go 10983 img_free +284 end +3709 (rtl_end 3708 model 3705 delta 3) interval 3709 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6961 (after end +3252) PASS
+QB_CHIP img 4 test/img20 go 14692 img_free +284 end +3621 (rtl_end 3620 model 3617 delta 3) interval 3621 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6873 (after end +3252) PASS
+QB_CHIP img 5 test/img21 go 18313 img_free +284 end +3597 (rtl_end 3596 model 3593 delta 3) interval 3597 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6849 (after end +3252) PASS
+QB_CHIP img 6 test/img22 go 21910 img_free +284 end +3645 (rtl_end 3644 model 3641 delta 3) interval 3645 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6897 (after end +3252) PASS
+QB_CHIP img 7 test/img23 go 25555 img_free +284 end +3605 (rtl_end 3604 model 3601 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6857 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
+## t3 (tau09)
+QB_CHIP img 0 test/img24 go 0 img_free +284 end +3677 (rtl_end 3676 model 3673 delta 3) interval 3677 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6929 (after end +3252) PASS
+QB_CHIP img 1 test/img25 go 3677 img_free +284 end +3581 (rtl_end 3580 model 3577 delta 3) interval 3581 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6833 (after end +3252) PASS
+QB_CHIP img 2 test/img26 go 7258 img_free +284 end +3517 (rtl_end 3516 model 3513 delta 3) interval 3517 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6769 (after end +3252) PASS
+QB_CHIP img 3 test/img27 go 10775 img_free +284 end +3653 (rtl_end 3652 model 3649 delta 3) interval 3653 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6905 (after end +3252) PASS
+QB_CHIP img 4 test/img28 go 14428 img_free +284 end +3605 (rtl_end 3604 model 3601 delta 3) interval 3605 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6857 (after end +3252) PASS
+QB_CHIP img 5 test/img29 go 18033 img_free +284 end +3669 (rtl_end 3668 model 3665 delta 3) interval 3669 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6921 (after end +3252) PASS
+QB_CHIP img 6 test/img30 go 21702 img_free +284 end +3645 (rtl_end 3644 model 3641 delta 3) interval 3645 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6897 (after end +3252) PASS
+QB_CHIP img 7 test/img31 go 25347 img_free +284 end +3685 (rtl_end 3684 model 3681 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6937 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
+## t4 (tau09)
+QB_CHIP img 0 test/img32 go 0 img_free +284 end +3629 (rtl_end 3628 model 3625 delta 3) interval 3629 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6881 (after end +3252) PASS
+QB_CHIP img 1 test/img33 go 3629 img_free +284 end +3573 (rtl_end 3572 model 3569 delta 3) interval 3573 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6825 (after end +3252) PASS
+QB_CHIP img 2 test/img34 go 7202 img_free +284 end +3653 (rtl_end 3652 model 3649 delta 3) interval 3653 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6905 (after end +3252) PASS
+QB_CHIP img 3 test/img35 go 10855 img_free +284 end +3621 (rtl_end 3620 model 3617 delta 3) interval 3621 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6873 (after end +3252) PASS
+QB_CHIP img 4 test/img36 go 14476 img_free +284 end +3661 (rtl_end 3660 model 3657 delta 3) interval 3661 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6913 (after end +3252) PASS
+QB_CHIP img 5 test/img37 go 18137 img_free +284 end +3669 (rtl_end 3668 model 3665 delta 3) interval 3669 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6921 (after end +3252) PASS
+QB_CHIP img 6 test/img38 go 21806 img_free +284 end +3581 (rtl_end 3580 model 3577 delta 3) interval 3581 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6833 (after end +3252) PASS
+QB_CHIP img 7 test/img39 go 25387 img_free +284 end +3629 (rtl_end 3628 model 3625 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6881 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
+## t5 (tau10)
+QB_CHIP img 0 test/img40 go 0 img_free +284 end +3677 (rtl_end 3676 model 3673 delta 3) interval 3677 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6929 (after end +3252) PASS
+QB_CHIP img 1 test/img41 go 3677 img_free +284 end +3589 (rtl_end 3588 model 3585 delta 3) interval 3589 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6841 (after end +3252) PASS
+QB_CHIP img 2 test/img42 go 7266 img_free +284 end +3637 (rtl_end 3636 model 3633 delta 3) interval 3637 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6889 (after end +3252) PASS
+QB_CHIP img 3 test/img43 go 10903 img_free +284 end +3613 (rtl_end 3612 model 3609 delta 3) interval 3613 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6865 (after end +3252) PASS
+QB_CHIP img 4 test/img44 go 14516 img_free +284 end +3669 (rtl_end 3668 model 3665 delta 3) interval 3669 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6921 (after end +3252) PASS
+QB_CHIP img 5 test/img45 go 18185 img_free +284 end +3677 (rtl_end 3676 model 3673 delta 3) interval 3677 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6929 (after end +3252) PASS
+QB_CHIP img 6 test/img46 go 21862 img_free +284 end +3669 (rtl_end 3668 model 3665 delta 3) interval 3669 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6921 (after end +3252) PASS
+QB_CHIP img 7 test/img47 go 25531 img_free +284 end +3605 (rtl_end 3604 model 3601 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6857 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
+## t6 (tau10)
+QB_CHIP img 0 test/img48 go 0 img_free +284 end +3629 (rtl_end 3628 model 3625 delta 3) interval 3629 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6881 (after end +3252) PASS
+QB_CHIP img 1 test/img49 go 3629 img_free +284 end +3589 (rtl_end 3588 model 3585 delta 3) interval 3589 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6841 (after end +3252) PASS
+QB_CHIP img 2 test/img50 go 7218 img_free +284 end +3613 (rtl_end 3612 model 3609 delta 3) interval 3613 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6865 (after end +3252) PASS
+QB_CHIP img 3 test/img51 go 10831 img_free +284 end +3629 (rtl_end 3628 model 3625 delta 3) interval 3629 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6881 (after end +3252) PASS
+QB_CHIP img 4 test/img52 go 14460 img_free +284 end +3589 (rtl_end 3588 model 3585 delta 3) interval 3589 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6841 (after end +3252) PASS
+QB_CHIP img 5 test/img53 go 18049 img_free +284 end +3661 (rtl_end 3660 model 3657 delta 3) interval 3661 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6913 (after end +3252) PASS
+QB_CHIP img 6 test/img54 go 21710 img_free +284 end +3653 (rtl_end 3652 model 3649 delta 3) interval 3653 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6905 (after end +3252) PASS
+QB_CHIP img 7 test/img55 go 25363 img_free +284 end +3621 (rtl_end 3620 model 3617 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6873 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
+## t7 (tau10)
+QB_CHIP img 0 test/img56 go 0 img_free +284 end +3605 (rtl_end 3604 model 3601 delta 3) interval 3605 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6857 (after end +3252) PASS
+QB_CHIP img 1 test/img57 go 3605 img_free +284 end +3645 (rtl_end 3644 model 3641 delta 3) interval 3645 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6897 (after end +3252) PASS
+QB_CHIP img 2 test/img58 go 7250 img_free +284 end +3621 (rtl_end 3620 model 3617 delta 3) interval 3621 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6873 (after end +3252) PASS
+QB_CHIP img 3 test/img59 go 10871 img_free +284 end +3645 (rtl_end 3644 model 3641 delta 3) interval 3645 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6897 (after end +3252) PASS
+QB_CHIP img 4 test/img60 go 14516 img_free +284 end +3701 (rtl_end 3700 model 3697 delta 3) interval 3701 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6953 (after end +3252) PASS
+QB_CHIP img 5 test/img61 go 18217 img_free +284 end +3557 (rtl_end 3556 model 3553 delta 3) interval 3557 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6809 (after end +3252) PASS
+QB_CHIP img 6 test/img62 go 21774 img_free +284 end +3613 (rtl_end 3612 model 3609 delta 3) interval 3613 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6865 (after end +3252) PASS
+QB_CHIP img 7 test/img63 go 25387 img_free +284 end +3605 (rtl_end 3604 model 3601 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6857 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
+## t8 (tau10)
+QB_CHIP img 0 test/img64 go 0 img_free +284 end +3613 (rtl_end 3612 model 3609 delta 3) interval 3613 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6865 (after end +3252) PASS
+QB_CHIP img 1 test/img65 go 3613 img_free +284 end +3645 (rtl_end 3644 model 3641 delta 3) interval 3645 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6897 (after end +3252) PASS
+QB_CHIP img 2 test/img66 go 7258 img_free +284 end +3621 (rtl_end 3620 model 3617 delta 3) interval 3621 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6873 (after end +3252) PASS
+QB_CHIP img 3 test/img67 go 10879 img_free +284 end +3653 (rtl_end 3652 model 3649 delta 3) interval 3653 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6905 (after end +3252) PASS
+QB_CHIP img 4 test/img68 go 14532 img_free +284 end +3661 (rtl_end 3660 model 3657 delta 3) interval 3661 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6913 (after end +3252) PASS
+QB_CHIP img 5 test/img69 go 18193 img_free +284 end +3597 (rtl_end 3596 model 3593 delta 3) interval 3597 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6849 (after end +3252) PASS
+QB_CHIP img 6 test/img70 go 21790 img_free +284 end +3629 (rtl_end 3628 model 3625 delta 3) interval 3629 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6881 (after end +3252) PASS
+QB_CHIP img 7 test/img71 go 25419 img_free +284 end +3653 (rtl_end 3652 model 3649 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6905 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
+## t9 (tau10)
+QB_CHIP img 0 test/img72 go 0 img_free +284 end +3605 (rtl_end 3604 model 3601 delta 3) interval 3605 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6857 (after end +3252) PASS
+QB_CHIP img 1 test/img73 go 3605 img_free +284 end +3661 (rtl_end 3660 model 3657 delta 3) interval 3661 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6913 (after end +3252) PASS
+QB_CHIP img 2 test/img74 go 7266 img_free +284 end +3597 (rtl_end 3596 model 3593 delta 3) interval 3597 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6849 (after end +3252) PASS
+QB_CHIP img 3 test/img75 go 10863 img_free +284 end +3669 (rtl_end 3668 model 3665 delta 3) interval 3669 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6921 (after end +3252) PASS
+QB_CHIP img 4 test/img76 go 14532 img_free +284 end +3669 (rtl_end 3668 model 3665 delta 3) interval 3669 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6921 (after end +3252) PASS
+QB_CHIP img 5 test/img77 go 18201 img_free +284 end +3629 (rtl_end 3628 model 3625 delta 3) interval 3629 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6881 (after end +3252) PASS
+QB_CHIP img 6 test/img78 go 21830 img_free +284 end +3725 (rtl_end 3724 model 3721 delta 3) interval 3725 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6977 (after end +3252) PASS
+QB_CHIP img 7 test/img79 go 25555 img_free +284 end +3589 (rtl_end 3588 model 3585 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6841 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
+## t10 (tau10)
+QB_CHIP img 0 test/img80 go 0 img_free +284 end +3525 (rtl_end 3524 model 3521 delta 3) interval 3525 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6777 (after end +3252) PASS
+QB_CHIP img 1 test/img81 go 3525 img_free +284 end +3645 (rtl_end 3644 model 3641 delta 3) interval 3645 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6897 (after end +3252) PASS
+QB_CHIP img 2 test/img82 go 7170 img_free +284 end +3613 (rtl_end 3612 model 3609 delta 3) interval 3613 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6865 (after end +3252) PASS
+QB_CHIP img 3 test/img83 go 10783 img_free +284 end +3677 (rtl_end 3676 model 3673 delta 3) interval 3677 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6929 (after end +3252) PASS
+QB_CHIP img 4 test/img84 go 14460 img_free +284 end +3605 (rtl_end 3604 model 3601 delta 3) interval 3605 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6857 (after end +3252) PASS
+QB_CHIP img 5 test/img85 go 18065 img_free +284 end +3645 (rtl_end 3644 model 3641 delta 3) interval 3645 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6897 (after end +3252) PASS
+QB_CHIP img 6 test/img86 go 21710 img_free +284 end +3701 (rtl_end 3700 model 3697 delta 3) interval 3701 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6953 (after end +3252) PASS
+QB_CHIP img 7 test/img87 go 25411 img_free +284 end +3597 (rtl_end 3596 model 3593 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6849 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
+## t11 (tau10)
+QB_CHIP img 0 test/img88 go 0 img_free +284 end +3677 (rtl_end 3676 model 3673 delta 3) interval 3677 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6929 (after end +3252) PASS
+QB_CHIP img 1 test/img89 go 3677 img_free +284 end +3549 (rtl_end 3548 model 3545 delta 3) interval 3549 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6801 (after end +3252) PASS
+QB_CHIP img 2 test/img90 go 7226 img_free +284 end +3613 (rtl_end 3612 model 3609 delta 3) interval 3613 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6865 (after end +3252) PASS
+QB_CHIP img 3 test/img91 go 10839 img_free +284 end +3565 (rtl_end 3564 model 3561 delta 3) interval 3565 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6817 (after end +3252) PASS
+QB_CHIP img 4 test/img92 go 14404 img_free +284 end +3581 (rtl_end 3580 model 3577 delta 3) interval 3581 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6833 (after end +3252) PASS
+QB_CHIP img 5 test/img93 go 17985 img_free +284 end +3677 (rtl_end 3676 model 3673 delta 3) interval 3677 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6929 (after end +3252) PASS
+QB_CHIP img 6 test/img94 go 21662 img_free +284 end +3629 (rtl_end 3628 model 3625 delta 3) interval 3629 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6881 (after end +3252) PASS
+QB_CHIP img 7 test/img95 go 25291 img_free +284 end +3637 (rtl_end 3636 model 3633 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6889 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
+## t12 (tau10)
+QB_CHIP img 0 test/img96 go 0 img_free +284 end +3717 (rtl_end 3716 model 3713 delta 3) interval 3717 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6969 (after end +3252) PASS
+QB_CHIP img 1 test/img97 go 3717 img_free +284 end +3613 (rtl_end 3612 model 3609 delta 3) interval 3613 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6865 (after end +3252) PASS
+QB_CHIP img 2 test/img98 go 7330 img_free +284 end +3613 (rtl_end 3612 model 3609 delta 3) interval 3613 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6865 (after end +3252) PASS
+QB_CHIP img 3 test/img99 go 10943 img_free +284 end +3597 (rtl_end 3596 model 3593 delta 3) interval 3597 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6849 (after end +3252) PASS
+QB_CHIP img 4 test/img100 go 14540 img_free +284 end +3637 (rtl_end 3636 model 3633 delta 3) interval 3637 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6889 (after end +3252) PASS
+QB_CHIP img 5 test/img101 go 18177 img_free +284 end +3629 (rtl_end 3628 model 3625 delta 3) interval 3629 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6881 (after end +3252) PASS
+QB_CHIP img 6 test/img102 go 21806 img_free +284 end +3661 (rtl_end 3660 model 3657 delta 3) interval 3661 logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6913 (after end +3252) PASS
+QB_CHIP img 7 test/img103 go 25467 img_free +284 end +3645 (rtl_end 3644 model 3641 delta 3) interval - logits 100/100 err 0 idx_err 0 tiles 600 cycle_mismatch 0 last_logit +6897 (after end +3252) PASS
+QB_CHIP_TB GLS images 8 done 8 err 0 timeout 0 extra_logits 0 distinct 8 (logits, intervals; no internal taps) PASS
