@@ -5,10 +5,11 @@
 #   res (the lane drops the residual add, b6.c2 only).  A wrong lane parameter row is seeded in the vectors: export_eng.py --fault lane_row.
 # ENG_DH = group-buffer entries per PE of eng_col (default 2; 4 for b6.sc: one chunk per group, a group every few cycles, the slot round trip is ~16 cycles),
 # ENG_NBK = pixel RAM banks (default 3).
-# Plusargs (ENG_PLUSARGS): +bp=PERCENT output back-pressure.  Environment: QB_TB_WORK (build dir root, default /tmp/$USER/qc18bacc/rd), VERILATOR, ENG_DEFS.
+# Plusargs (ENG_PLUSARGS): +bp=PERCENT output back-pressure.  Environment: QB_TB_WORK (build dir root, required), VERILATOR, ENG_DEFS.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); RTL=$HERE/../rtl
 . "$HERE/win_src.sh"
+. "$HERE/eng_src.sh"
 VL=${VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}
 DIR=$1; LAYER=$2; NPE=$3; MUT=${4:-}
 NBK=${ENG_NBK:-3}
@@ -20,7 +21,7 @@ case "$LAYER" in
 esac
 DH=${ENG_DH:-$DHL}
 BUILD=$(printf %s "$G ${ENG_DEFS:-}" | md5sum | cut -c1-6)      # the layer parameters are part of the build directory name
-WORK=${QB_TB_WORK:-/tmp/${USER:-$(id -un)}/qc18bacc/rd}/eng_${LAYER}_npe${NPE}_dh${DH}_nb${NBK}_$BUILD${MUT:+_$MUT}
+WORK=${QB_TB_WORK:?set QB_TB_WORK to a scratch directory}/eng_${LAYER}_npe${NPE}_dh${DH}_nb${NBK}_$BUILD${MUT:+_$MUT}
 SRC=$RTL
 mkdir -p "$WORK"
 DEFS=${ENG_DEFS:-}
@@ -36,8 +37,8 @@ if [ -n "$MUT" ]; then
     if [ "$MUT" != res ] && diff -rq "$RTL" "$SRC" > /dev/null; then echo "mutant $MUT did not change the RTL"; exit 2; fi
 fi
 PE="$SRC/lpe_i8_seq.sv $SRC/lpe_mem.sv $SRC/lpe_sel.sv $SRC/lpe_i8_dsp.sv $SRC/lpe_i8_acc.sv $SRC/lpe_i8.sv $SRC/lpe_i8_chain.sv $HERE/dsp48e2_model.sv"
-RQ="$SRC/rqw_pkg.sv $SRC/rqw_mac.sv $SRC/rqw_rnd.sv $SRC/rqw_fin.sv $SRC/rqw_lane.sv"
-ENG="$SRC/eng_bcast.sv $SRC/eng_pg.sv $SRC/eng_col.sv $SRC/eng_res.sv $SRC/eng_fifo.sv $SRC/eng_lane.sv $SRC/eng_out.sv $SRC/eng_i8.sv"
+RQ=$(lane_src "$SRC")
+ENG="$(eng_src "$SRC") $SRC/eng_col.sv $SRC/eng_lane.sv $SRC/eng_i8.sv"
 WIN=$(win_src "$SRC" "$HERE" | sed "s# $HERE/tb_win_drv.sv##")
 if [ ! -x "$WORK/obj/sim" ] || [ -n "$(find "$SRC" "$HERE/tb_eng.sv" "$HERE/dsp48e2_model.sv" -newer "$WORK/obj/sim" -print -quit)" ]; then
     "$VL" --binary --timing -j 8 -O2 -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNOPTFLAT -Wno-MULTIDRIVEN --Mdir "$WORK/obj" -o sim $G -GNPE="$NPE" -GDH="$DH" -GNBK="$NBK" $DEFS \

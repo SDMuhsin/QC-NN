@@ -5,6 +5,7 @@
 //   rs_rdy : the pixel being written is not an unconsumed pixel of the ring (written - consumed < NPIX)
 //   res_ok : the pixel the lane stage is about to start is completely written (written != issued)
 //   rd_done: pulse of the lane stage when it has read the last group of a pixel (the pixel's slots are free)
+// ng_m1 = index of the last group of a pixel (NG - 1 for a whole-pixel store; eng_bin: the PE's number of groups per pixel - 1, set by the program).
 module eng_res #(
     parameter int NG   = 64,
     parameter int NPIX = 16,
@@ -15,6 +16,7 @@ module eng_res #(
 ) (
     input  logic            clk,
     input  logic            rst_n,
+    input  logic [GW-1:0]   ng_m1,
     input  logic            rs_vld,
     input  logic [DW-1:0]   rs_data,
     output logic            rs_rdy,
@@ -40,7 +42,7 @@ module eng_res #(
             wpix <= '0; rpix <= '0; ipix <= '0; wg <= '0;
         end else begin
             if (rs_vld && rs_rdy) begin
-                if (int'(wg) == NG - 1) begin wg <= '0; wpix <= wpix + 16'd1; end
+                if (wg == ng_m1) begin wg <= '0; wpix <= wpix + 16'd1; end
                 else wg <= wg + 1'b1;
             end
             if (rd_done) rpix <= rpix + 16'd1;

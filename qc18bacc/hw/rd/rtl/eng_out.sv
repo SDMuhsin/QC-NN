@@ -38,7 +38,7 @@ module eng_out #(
     input  logic                    or_rdy
 );
     wire last_s = (int'(o_s) == NS - 1);
-    wire [1:0] q = o_g[1:0];
+    wire [1:0] q = 2'(o_g);
 
     // ---- group stream (KIND 1, 2)
     logic ur_room;
@@ -46,14 +46,14 @@ module eng_out #(
         logic [8*RW-1:0] gr;
         logic            gp, gpop, gempty;
         logic [8*RW-1:0] gq;
-        logic [4:0]      used;
+        logic [$clog2(DG):0] used;
         always_ff @(posedge clk) begin
             for (int l = 0; l < NL; l++)
                 for (int k = 0; k < NS; k++)
                     if (o_lv[l] && int'(o_s) == k && k * NL + l < 8) gr[(k * NL + l) * RW +: RW] <= o_y[l];
             gp <= rst_n && o_v && last_s;
             if (!rst_n) used <= '0;
-            else used <= used + 5'(iss) - 5'(gpop);
+            else used <= used + ($clog2(DG)+1)'(iss) - ($clog2(DG)+1)'(gpop);
         end
         eng_fifo #(8 * RW, DG) u_f (.clk, .rst_n, .push(gp), .din(gr), .pop(gpop), .dout(gq), .empty(gempty));
         assign gpop    = or_vld && or_rdy;

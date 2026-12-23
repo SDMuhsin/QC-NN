@@ -38,7 +38,7 @@ from qc18bacc.compile import program as P  # noqa: E402
 KIND = {"wc1": 0, "wsc": 1, "wc2": 2}
 NL = {KIND[k]: v for k, v in I8.NL_ENGINE.items()}   # wide lanes per layer (i8rate: smallest NL whose NG ceil(8 / NL) slots fit the cycles per pixel at the rdpipe interval)
 RW, AW = P.RW_W, 6
-T_CODE, T_NNEG, T_PECFG, T_ENGCFG, T_LANEP, T_LANET, T_END = 0, 1, 2, 3, 4, 5, 15
+T_CODE, T_NNEG, T_PECFG, T_ENGCFG, T_LANEP, T_LANET, T_SEG, T_END = 0, 1, 2, 3, 4, 5, 6, 15
 
 
 def beats(v, nbits):
@@ -49,11 +49,11 @@ def rec(ty, pe, addr, payload=0, nbits=0):
     return [(ty << 28) | (pe << 20) | addr] + beats(payload, nbits)
 
 
-def group_words(v):
-    """[N, L, C] ints -> hex words of the group stream (8 channels x RW b, channel 8 g + i at [RW i +: RW]), pixel raster order, groups ascending."""
+def group_words(v, rw=RW):
+    """[N, L, C] ints -> hex words of the group stream (8 channels x rw b, channel 8 g + i at [rw i +: rw]), pixel raster order, groups ascending."""
     n, L, C = v.shape
-    a = (v.reshape(n * L, C // 8, 8).cpu().numpy().astype(np.int64)) & ((1 << RW) - 1)
-    return [format(sum(int(a[i, g, j]) << (RW * j) for j in range(8)), "0%dx" % ((8 * RW + 3) // 4)) for i in range(n * L) for g in range(C // 8)]
+    a = (v.reshape(n * L, C // 8, 8).cpu().numpy().astype(np.int64)) & ((1 << rw) - 1)
+    return [format(sum(int(a[i, g, j]) << (rw * j) for j in range(8)), "0%dx" % ((8 * rw + 3) // 4)) for i in range(n * L) for g in range(C // 8)]
 
 
 def plane_words(bits):

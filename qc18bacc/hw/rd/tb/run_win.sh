@@ -5,14 +5,14 @@
 #   qc18bacc/hw/rd/tb/run_win.sh <vector dir> [mutant]
 # mutant (seeded RTL fault in a scratch copy of the RTL; the bench must FAIL): pad (top padding row not cleared), row (window rows one row off),
 #   phase (window columns read one column late: wrong stride phase, odd instead of even columns at stride 2).
-# Environment: QB_TB_WORK (build dir root, default /tmp/$USER/qc18bacc/rd), VERILATOR, LPE_PLUSARGS (e.g. "+inpix=3" = input producer at 3 cycles per
+# Environment: QB_TB_WORK (build dir root, required), VERILATOR, LPE_PLUSARGS (e.g. "+inpix=3" = input producer at 3 cycles per
 # pixel, "+gap=N" idle cycles between two PE starts).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); RTL=$HERE/../rtl
 VL=${VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}
 DIR=$1; MUT=${2:-}
 read -r WK WS WW WH WNB WINB NPE < "$DIR/geo.txt"
-WORK=${QB_TB_WORK:-/tmp/${USER:-$(id -un)}/qc18bacc/rd}/win_${WK}_${WS}_${WW}_${WNB}_${WINB}_$NPE${MUT:+_$MUT}
+WORK=${QB_TB_WORK:?set QB_TB_WORK to a scratch directory}/win_${WK}_${WS}_${WW}_${WNB}_${WINB}_$NPE${MUT:+_$MUT}
 SRC=$RTL
 mkdir -p "$WORK"
 if [ -n "$MUT" ]; then

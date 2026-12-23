@@ -6,7 +6,7 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); RTL=$HERE/../rtl
 Y=${YOSYS_BIN:-/workspace/eda/opt/oss-cad-suite/bin}
-WORK=${QB_TB_WORK:-/tmp/${USER:-$(id -un)}/qc18bacc/rd}
+WORK=${QB_TB_WORK:?set QB_TB_WORK to a scratch directory}
 mkdir -p "$WORK"
 TOP=$1
 case "$TOP" in

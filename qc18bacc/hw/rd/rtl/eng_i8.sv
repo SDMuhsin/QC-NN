@@ -78,14 +78,15 @@ module eng_i8 #(
     logic [AW-1:0]       cfg_rows [NPE], cfg_mrow [NPE];
     logic [4:0]          cfg_c0 [NPE], cfg_nch;
     logic [5:0]          cfg_gbase [NPE], cfg_nout [NPE];
-    logic                run_p, lp_we_p, tp_we_p;
+    logic                run_p, lp_wa [1], tp_wa [1];
+    wire                 lp_we_p = lp_wa[0], tp_we_p = tp_wa[0];
     logic [LAW-1:0]      lp_addr_p, tp_addr_p;
     logic [NL*58-1:0]    lp_data_p;
     logic [NL*21-1:0]    tp_data_p;
     eng_pg #(.NPE(NPE), .KB(KB), .AW(AW), .NW(NW), .NL(NL), .LAW(LAW)) u_pg (
         .clk, .rst_n, .pg_vld, .pg_data, .pg_rdy, .run(run_p), .cw_we(cw_we_p), .cw_addr(cw_addr_p), .cw_data(cw_data_p), .nw_we(nw_we_p),
         .nw_addr(nw_addr_p), .nw_data(nw_data_p), .cfg_rows, .cfg_c0, .cfg_mrow, .cfg_gbase, .cfg_nout, .cfg_nch,
-        .lp_we(lp_we_p), .lp_addr(lp_addr_p), .lp_data(lp_data_p), .tp_we(tp_we_p), .tp_addr(tp_addr_p), .tp_data(tp_data_p));
+        .cfg_period(), .sw_we(), .sw_addr(), .sw_data(), .lp_we(lp_wa), .lp_addr(lp_addr_p), .lp_data(lp_data_p), .tp_we(tp_wa), .tp_addr(tp_addr_p), .tp_data(tp_data_p));
 
     localparam int BUSW = KB * 10 + AW + NW + AW;
     localparam int LPW  = 2 + LAW + NL * 58 + LAW + NL * 21;
@@ -154,7 +155,7 @@ module eng_i8 #(
     logic signed [RW-1:0] o_y [NL];
     if (KIND == 2) begin : g_res
         eng_res #(.NG(NG), .NPIX(NPIX), .RW(RW)) u_res (
-            .clk, .rst_n, .rs_vld, .rs_data, .rs_rdy, .lane_start(res_start), .res_ok, .rd_done(res_done), .rd_addr(res_addr), .rd_q(res_q));
+            .clk, .rst_n, .ng_m1(GW'(NG - 1)), .rs_vld, .rs_data, .rs_rdy, .lane_start(res_start), .res_ok, .rd_done(res_done), .rd_addr(res_addr), .rd_q(res_q));
     end else begin : g_nores
         assign rs_rdy = 1'b0;
         assign res_ok = 1'b1;

@@ -7,7 +7,7 @@
 #   consumer READS the sum, not when it issues its lead-out item).
 #   run_lpe_i8.sh --directed <best.pt> <scratch dir>   directed tests: carry-wait (b6.c2, 63 PEs, chunk 0 empty, others dense: nominal PASS,
 #   nowait FAIL) and carry race (b6.c1, 61 PEs, worst-case distinct pixels, one row per PE and short pixels: nominal PASS, ackread FAIL).
-# Plusargs (LPE_PLUSARGS): +gap=N idle cycles between two starts.  Environment: QB_TB_WORK (build dir root, default /tmp/$USER/qc18bacc/rd), VERILATOR.
+# Plusargs (LPE_PLUSARGS): +gap=N idle cycles between two starts.  Environment: QB_TB_WORK (build dir root, required), VERILATOR.
 set -eu
 if [ "${1:-}" = "--directed" ]; then
     HERE=$(cd "$(dirname "$0")" && pwd)
@@ -25,7 +25,7 @@ HERE=$(cd "$(dirname "$0")" && pwd); RTL=$HERE/../rtl
 . "$HERE/win_src.sh"
 VL=${VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}
 DIR=$1; NPE=$2; MUT=${3:-}
-WORK=${QB_TB_WORK:-/tmp/${USER:-$(id -un)}/qc18bacc/rd}/lpe_i8_npe$NPE${MUT:+_$MUT}
+WORK=${QB_TB_WORK:?set QB_TB_WORK to a scratch directory}/lpe_i8_npe$NPE${MUT:+_$MUT}
 SRC=$RTL
 mkdir -p "$WORK"
 if [ -n "$MUT" ]; then

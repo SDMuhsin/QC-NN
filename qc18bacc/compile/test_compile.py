@@ -27,6 +27,8 @@ logits; --golden intbin: qc18b.int_bin.IntBin (the v1 / v1.1 results).  "IntBin"
    "set not valid at its first use".
 7. --order-cache DIR: compile.bound (P3) on the first checkpoint: the lower bound and every relaxed tile time stay below the
    model of the baseline and of the P2 order.
+8. per checkpoint (v1.1 program): threshold form of the compare-only passes (binthr): every bc1 channel over every raw sum of the 11-b domain equals the golden compare;
+   sensitivity: every threshold one too high and every gain direction flipped must be detected.
 """
 import argparse
 import copy
@@ -40,6 +42,7 @@ import torch
 
 from . import cycles as Cy
 from . import dataflow as D
+from . import binthr as TH
 from . import bound as BD
 from . import order_opt as OO
 from . import prm_fetch as PF
@@ -148,6 +151,20 @@ def test_p2_sensitivity(prog, net, val):
     bad = [k for k, v in out if not v]
     assert not bad, f"mutants not detected: {bad}"
     return "p2 sensitivity: " + ", ".join(f"{k} detected" for k, _ in out) + ": PASS"
+
+
+def test_threshold_lane(prog):
+    cases = 0
+    for p in (q for q in prog.passes if q.kind == "bc1"):
+        c, n, mism = TH.prove(p)
+        assert mism == 0, f"{p.name}: {mism} mismatches"
+        thr, inv = TH.rows(p)
+        x = torch.arange(TH.LO, TH.HI + 1).long()[None, :]
+        g = TH.golden(x, torch.as_tensor(p.sgn).long()[:, None], torch.as_tensor(p.p["T"]).long().expand(p.cout)[:, None])
+        assert (TH.lane(x, (thr + 1)[:, None], inv[:, None]) != g).any(), f"{p.name}: thresholds + 1 not detected"
+        assert (TH.lane(x, thr[:, None], 1 - inv[:, None]) != g).any(), f"{p.name}: flipped direction not detected"
+        cases += c * n
+    return f"threshold lane (binthr): every bc1 channel x every raw sum of the 11-b domain = golden compare ({cases} cases), + 1 / flipped-direction mutants detected: PASS"
 
 
 def test_v11_schedule(prog, net, val, st, nrep=4):
@@ -342,6 +359,7 @@ def main():
             print(f"{prog.run}: v1.1 program build (fused-lane fit / exactness asserts): PASS", flush=True)
             st, _ = D.run_val(prog, net, val, a.n)
             run("v11 schedule", test_v11_schedule, prog, net, val, st)
+            run("threshold lane", test_threshold_lane, prog)
             first11 = first11 or (prog, net, val)
         except Exception:
             fails += 1

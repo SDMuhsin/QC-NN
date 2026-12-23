@@ -30,25 +30,13 @@ from qc18bacc.compile import dataflow as D  # noqa: E402
 from qc18bacc.compile import pe_code  # noqa: E402
 from qc18bacc.compile import i8rate as I8  # noqa: E402
 from qc18bacc.compile.i8rate import split  # noqa: E402
+from qc18bacc.compile.binrate import segments  # noqa: E402,F401  (the lpe_seq model: used by the other exporters as E.segments)
 from qc18bacc.compile import program as P  # noqa: E402
 from qc18bacc.compile import rdpipe as RP  # noqa: E402
 
 DEPTH, PDEPTH = 512, 64                           # lpe: code rows (BRAM), segments per pixel run (the segment index is log2(PDEPTH) b and wraps silently)
-KB, ACC_W, T_TARGET, OVH = P.KB, 11, 3628, 2.0     # rdpipe: the interval target and row overhead the PE counts come from
+KB, ACC_W, T_TARGET = P.KB, 11, 3628     # rdpipe: the interval target the PE counts come from
 PRW = 9 * ACC_W + 8
-
-
-def segments(r0, r1, nch):
-    """lpe_seq model: [(group, first chunk, last chunk, lead)] of the rows [r0, r1)."""
-    out, j = [], 0
-    while r0 + j < r1:
-        g, c = divmod(r0 + j, nch)
-        k = j
-        while r0 + k + 1 < r1 and (r0 + k + 1) % nch != 0:
-            k += 1
-        out.append((g, c, (r0 + k) % nch, j == 0 and c > 0))
-        j = k + 1
-    return out
 
 
 def hexw(v, bits):
@@ -79,7 +67,7 @@ def layer_split(p, npe=None, rate=None):
         units = I8.units_of(p)
         return units, npe, split(units, npe)
     L = RP.Layer(p, rate, RP.SIZE_Q)
-    n = L.n_for(T_TARGET, OVH)
+    n = L.n_for(T_TARGET)
     return L.units, n, split(L.units, n)
 
 

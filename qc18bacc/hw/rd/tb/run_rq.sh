@@ -3,13 +3,13 @@
 # shortcuts, b6.hm), Verilator --binary:
 #   qc18bacc/hw/rd/tb/run_rq.sh <best.pt | params.txt> <tag> [seed]      exit status 0 = PASS
 # A checkpoint is first exported with qc18bacc/hw/tb/export_f.py (GPU 0); vectors come from qc18bacc/hw/tb/gen_f.py (real).
-# Environment: QB_TB_WORK (build dir root, default /tmp/$USER/qc18bacc/rd), VERILATOR, RQ_DEFS (extra defines, e.g. -DRQ_MUT_RND
+# Environment: QB_TB_WORK (build dir root, required), VERILATOR, RQ_DEFS (extra defines, e.g. -DRQ_MUT_RND
 # for a seeded fault: the bench must then FAIL).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); RTL=$HERE/../rtl; GTB=$HERE/../../tb
 VL=${VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}
 SRC=$1 TAG=$2 SEED=${3:-1}
-D=${QB_TB_WORK:-/tmp/${USER:-$(id -un)}/qc18bacc/rd}/rq_$TAG; mkdir -p "$D"
+D=${QB_TB_WORK:?set QB_TB_WORK to a scratch directory}/rq_$TAG; mkdir -p "$D"
 case "$SRC" in
     *.pt) CUDA_VISIBLE_DEVICES=0 python3 -I "$GTB/export_f.py" "$SRC" "$D/params.txt" > "$D/export.log" 2>&1 || { tail -5 "$D/export.log"; exit 1; }
           P=$D/params.txt ;;

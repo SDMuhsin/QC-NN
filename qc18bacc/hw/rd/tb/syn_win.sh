@@ -3,13 +3,13 @@
 #   qc18bacc/hw/rd/tb/syn_win.sh <K> <S> <W> <H> <NB> <INB> <NPE>
 #   -> LUT / FF / RAMB36 / RAMB18 of the whole win (flattened), then per part (not flattened): the engine logic (win = write bus / pointers,
 #      win_fmt former, win_lb input side, win_mk masks), the ring RAMs, and the per-PE parts (win_pbuf registers and RAMs, summed over the NPE PEs).
-# Environment: YOSYS_BIN (default /workspace/eda/opt/oss-cad-suite/bin), QB_TB_WORK (log dir root).
+# Environment: YOSYS_BIN (default /workspace/eda/opt/oss-cad-suite/bin), QB_TB_WORK (log dir root, required).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); RTL=$HERE/../rtl
 Y=${YOSYS_BIN:-/workspace/eda/opt/oss-cad-suite/bin}
 . "$HERE/win_src.sh"
 K=$1; S=$2; W=$3; H=$4; NB=$5; INB=$6; NPE=$7
-D=${QB_TB_WORK:-/tmp/${USER:-$(id -un)}/qc18bacc/rd}/syn_win_${K}_${S}_${W}_${NB}_${INB}_$NPE
+D=${QB_TB_WORK:?set QB_TB_WORK to a scratch directory}/syn_win_${K}_${S}_${W}_${NB}_${INB}_$NPE
 mkdir -p "$D"
 SRC="$(win_src "$RTL" "$HERE")"
 SRC=${SRC% $HERE/tb_win_drv.sv}
