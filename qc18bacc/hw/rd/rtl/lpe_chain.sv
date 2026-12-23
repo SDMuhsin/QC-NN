@@ -1,7 +1,8 @@
 // lpe_chain: NPE leaf PEs of one layer engine with the partial-sum merge chain: carry_in of PE p = part_sum of PE p + 1 (the
 // last PE has no carry).  PE p owns the units [p ROWS, (p + 1) ROWS) of the layer in the units order group-major, chunk-minor
 // (see lpe.sv).  The window former of the engine is outside: per PE it takes a_sel[p] and returns the chunk on a_in[p]
-// AHEAD + 1 cycles later.  `start` is shared by all PEs.
+// AHEAD + 1 cycles later.  `start` is shared by all PEs; every PE gets its own registered copy (no chain-wide fanout, no combinational path from the
+// engine to the PE counters), one cycle later than the engine's start, in the same cycle for all PEs.
 module lpe_chain #(
     parameter int NPE   = 5,
     parameter int KB    = 36,
@@ -36,13 +37,15 @@ module lpe_chain #(
 );
     logic [8*ACC_W-1:0] part [NPE + 1];
     logic               part_vld [NPE];
+    logic               start_q  [NPE];
     assign part[NPE] = '0;
+    always_ff @(posedge clk) for (int p = 0; p < NPE; p++) start_q[p] <= rst_n && start;
     for (genvar p = 0; p < NPE; p++) begin : g_pe
         lpe #(.KB(KB), .ACC_W(ACC_W), .DEPTH(DEPTH), .PDEPTH(PDEPTH), .AHEAD(AHEAD), .MERGE(p != NPE - 1)) u_pe (
             .clk, .rst_n,
             .ld_we(ld_we[p]), .ld_addr(ld_addr[p]), .ld_code(ld_code[p]),
             .pl_we(pl_we[p]), .pl_addr(pl_addr[p]), .pl_data(pl_data[p]),
-            .cfg_rows(cfg_rows[p]), .cfg_nch, .cfg_c0(cfg_c0[p]), .start,
+            .cfg_rows(cfg_rows[p]), .cfg_nch, .cfg_c0(cfg_c0[p]), .start(start_q[p]),
             .a_sel(a_sel[p]), .a_in(a_in[p]), .carry_in(part[p + 1]),
             .o_vld(o_vld[p]), .o_seg(o_seg[p]), .o_bit(o_bit[p]), .o_sum(o_sum[p]),
             .part_vld(part_vld[p]), .part_sum(part[p]));

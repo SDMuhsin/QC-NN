@@ -54,7 +54,8 @@ module tb_lpe_i8 #(
     logic [KB*8-1:0]   actm  [0:MAXACT - 1];
 
     string dir;
-    integer npix, nch, cur_pix, started, nrows_max, ei [NPE], nexp [NPE], mism, cyc, total_exp, total_out, t_first, t_last, wait_cyc = 0;
+    integer npix, nch, cur_pix, started, nrows_max, ei [NPE], nexp [NPE], mism, cyc, total_exp, total_out, t_first, t_last, wait_cyc = 0, idle_cyc = 0, gap = 0;
+    logic done = 1'b0;
     logic [CHW-1:0] sq [NPE][AHEAD];
     logic [2:0]     qp [NPE][AHEAD];
     integer pixq [AHEAD];
@@ -99,16 +100,26 @@ module tb_lpe_i8 #(
             end
     end
 
-    // lead-in sums: never captured while the previous one is still unused; count the cycles a lead-out segment waits for its carry
+    // lead-in sums: never captured while the consumer (previous PE) has taken the previous one (lead-out item issued) but not read it yet;
+    // count the cycles a lead-out segment waits for its carry and the cycles all PEs are idle (start bubble)
     for (genvar g = 0; g < NPE; g++) begin : g_mon
-        always @(posedge clk)
-            if (dut.g_pe[g].u_pe.u_acc.f_v && dut.g_pe[g].u_pe.u_acc.f_lead && dut.g_pe[g].u_pe.u_acc.part_vld &&
-                !dut.g_pe[g].u_pe.u_acc.part_ack) begin
-                mism = mism + 1;
-                $display("OVERWRITE lead-in sum of pe %0d before use", g);
-            end
+        if (g > 0) begin : g_cap
+            always @(posedge clk)
+                if (dut.g_pe[g].u_pe.u_acc.f_v && dut.g_pe[g].u_pe.u_acc.f_lead && dut.g_pe[g-1].u_pe.carry_pend) begin
+                    mism = mism + 1;
+                    $display("OVERWRITE lead-in sum of pe %0d captured before pe %0d read the previous one", g, g - 1);
+                end
+        end
         always @(posedge clk) if (dut.g_pe[g].u_pe.u_seq.busy && dut.g_pe[g].u_pe.u_seq.wait_c) wait_cyc = wait_cyc + 1;
     end
+    always @(posedge clk) begin
+        logic all_idle;
+        all_idle = 1'b1;
+        for (int p = 0; p < NPE; p++) all_idle &= dut.rdy[p];
+        if (all_idle && started > 0 && !done) idle_cyc = idle_cyc + 1;
+    end
+    // the pixel of the window mux changes in the cycle the PEs start it (go_q, the cycle before row 0 is presented)
+    always @(posedge clk) if (dut.go_q[0]) begin cur_pix <= started; started <= started + 1; end
 
     task automatic write_masks(input int pix);
         for (int c = 0; c < nch; c++) begin
@@ -122,6 +133,7 @@ module tb_lpe_i8 #(
 
     initial begin
         if (!$value$plusargs("dir=%s", dir)) $fatal(1, "+dir=DIR missing");
+        if (!$value$plusargs("gap=%d", gap)) gap = 0;
         $readmemh({dir, "/cfg.mem"}, cfgm);
         npix = cfgm[0]; nch = cfgm[1];
         nrows_max = 0; total_exp = 0;
@@ -156,19 +168,20 @@ module tb_lpe_i8 #(
             start <= 1'b1;
             forever begin @(posedge clk); if (ready) break; end                       // start high in this cycle, ready sampled at the edge
             start <= 1'b0;
-            cur_pix <= k;
+            repeat (gap) @(posedge clk);
             if (k == 0) t_first = cyc;
             t_last = cyc;
         end
         repeat (2) @(posedge clk);
         forever begin @(posedge clk); if (ready) break; end                             // the last pixel has run
+        done = 1'b1;
         repeat (100) @(posedge clk);
         for (int p = 0; p < NPE; p++) if (ei[p] != nexp[p]) begin
             mism = mism + 1;
             $display("COUNT pe %0d outputs %0d expected %0d", p, ei[p], nexp[p]);
         end
-        $display("CYC pixels %0d cycles_per_pixel %0.2f (first start to last start, lockstep chain), carry-wait cycles (all PEs) %0d", npix,
-                 npix > 1 ? real'(t_last - t_first) / real'(npix - 1) : 0.0, wait_cyc);
+        $display("CYC pixels %0d cycles_per_pixel %0.2f (first start to last start, lockstep chain), carry-wait cycles (all PEs) %0d, all-idle cycles per pixel %0.2f", npix,
+                 npix > 1 ? real'(t_last - t_first) / real'(npix - 1) : 0.0, wait_cyc, real'(idle_cyc) / real'(npix));
         $display("LPE_I8_TB npe %0d pixels %0d nch %0d outputs %0d of %0d mismatches %0d %s", NPE, npix, nch, total_out, total_exp, mism,
                  (mism == 0 && total_out == total_exp && total_exp > 0) ? "PASS" : "FAIL");
         $finish;

@@ -8,17 +8,17 @@
 //   cycles / row: max(1, popcount(mask)).
 //   lead-out    : the first item of the lead-out segment (it ends before chunk NCH - 1: its group continues in the next PE) adds
 //                 the next PE's lead-in sum (`cm`).  It waits (no item) until that sum is valid (carry_vld); the lead-out segment
-//                 starts at row cfg_mrow (= ROWS - 1 + 1 when there is none, i.e. never equal to a row index).
-//                 The guard is needed: the carry is read 11 cycles after the item is issued, the next PE's lead-in sum is valid
-//                 DLY + 4 cycles after its last lead-in item, so a lead-in that ends within ~2 cycles of the lead-out start (e.g.
-//                 chunk 0 empty, the other chunks dense) would be read before it is written; directed test: run_lpe_i8.sh --directed.
-//   mask write  : mk_we writes the bank that the next `start` will read: the last mask write must be at least one cycle before the
-//                 cycle in which `start` is accepted (the read is asynchronous and does not see a write of the same cycle).
-//   start       : accepted when `ready` (idle, or the last item of the last row is issued in this cycle: zero bubble); row 0 is
-//                 presented in the next cycle.  The engine starts all PEs of a layer in the same cycle (engine: start only when
-//                 every PE is ready).
+//                 starts at row cfg_mrow (= 2^RW - 1, never a row index, when there is none).  `take` = the cycle the item is issued:
+//                 the next PE clears its valid then (a valid is never read twice, the next pixel's guard cannot see this one's).
+//                 The guard is needed: the carry is read DLY + 2 cycles after the item is issued, the next PE's lead-in sum is valid
+//                 DLY + 5 cycles after its last lead-in item, so a lead-in that ends within a few cycles of the lead-out start
+//                 (e.g. chunk 0 empty, the other chunks dense) would be read before it is written; directed test: run_lpe_i8.sh --directed.
+//   mask write  : mk_we writes the bank that the next `start` will read; the read is asynchronous and does not see a write of the same
+//                 cycle, so the last mask write must be at least one cycle before the cycle `start` is applied (asserted).
+//   start       : a one-cycle pulse while idle (`ready` = !busy; asserted); row 0 is presented in the next cycle.  The chain
+//                 (lpe_i8_chain) registers the start handshake and gives all PEs of a layer the pulse in the same cycle.
 module lpe_i8_seq #(
-    parameter int RW  = 6,      // row counter width (ROWS < 2^RW, cfg_mrow = 2^RW - 1 = no lead-out)
+    parameter int RW  = 6,      // row counter width (ROWS < 2^RW - 1, cfg_mrow = 2^RW - 1 = no lead-out)
     parameter int CHW = 5,      // chunk index width (NCH < 2^CHW)
     parameter int PAW = 6       // segment index width
 ) (
@@ -34,6 +34,7 @@ module lpe_i8_seq #(
     input  logic [CHW-1:0]  mk_addr,
     input  logic [7:0]      mk_data,
     input  logic            carry_vld,
+    output logic            take,
     output logic            v,
     output logic [RW-1:0]   row,
     output logic [CHW-1:0]  chunk,
@@ -49,11 +50,12 @@ module lpe_i8_seq #(
 
     wire             last_row = (j == cfg_rows - 1'b1);
     wire             last_chk = (cc == cfg_nch - 1'b1);
-    wire             wait_c   = rf && (j == cfg_mrow) && !carry_vld;      // lead-out segment: next PE's sum not there yet
+    wire             at_mrow  = rf && (j == cfg_mrow);                     // first item of the lead-out segment
+    wire             wait_c   = at_mrow && !carry_vld;                     // next PE's sum not there yet
     wire             iss      = busy && !wait_c;
     wire [7:0]       mrem_n   = mrem & (mrem - 8'd1);                      // mask without its lowest plane
     wire             last_it  = (mrem_n == 8'd0);
-    wire             go       = start && ready;
+    wire             go       = start;
     wire [CHW-1:0]   ccn      = last_chk ? '0 : cc + 1'b1;
     logic [7:0]      mk_q;
 
@@ -66,7 +68,8 @@ module lpe_i8_seq #(
         for (int b = 7; b >= 0; b--) if (mrem[b]) plane = 3'(b);
     end
 
-    assign ready     = !busy || (iss && last_it && last_row);
+    assign ready     = !busy;
+    assign take      = iss && at_mrow;
     assign v         = iss;
     assign row       = j;
     assign chunk     = cc;
@@ -75,7 +78,7 @@ module lpe_i8_seq #(
     assign dummy     = (mrem == 8'd0);
     assign seg_first = rf && ((j == '0) || (cc == '0));
     assign seg_last  = last_it && (last_row || last_chk);
-    assign cm        = rf && (j == cfg_mrow);
+    assign cm        = at_mrow;
 
     always_ff @(posedge clk) begin
         if (!rst_n) busy <= 1'b0;
@@ -93,6 +96,13 @@ module lpe_i8_seq #(
         end
         if (!rst_n) rb <= 1'b0;
     end
+
+`ifndef SYNTHESIS
+    always @(posedge clk) if (rst_n) begin
+        if (start && busy) $error("lpe_i8_seq: start while busy (the chain gives start only to idle PEs)");
+        if (start && mk_we) $error("lpe_i8_seq: mask write in the cycle of start (the read does not see it)");
+    end
+`endif
 endmodule
 
 // lpe_i8_mk: plane-mask table of lpe_i8_seq, two banks (pixel being run / pixel being prepared) x 2^CHW chunks x 8 b, LUTRAM

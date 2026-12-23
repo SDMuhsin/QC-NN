@@ -50,6 +50,7 @@ module tb_lpe #(
 
     string dir;
     integer npix, nch, period, gap, started, cur_pix, nrows_max, nseg_max, ei [NPE], nexp [NPE], mism, cyc, total_exp, total_out;
+    logic start_d = 1'b0;
     logic [CHW-1:0] sq [NPE][AHEAD];
     integer pixq [AHEAD];
 
@@ -59,7 +60,8 @@ module tb_lpe #(
 
     // window mux: the pixel of the row presented now, the chunk a_sel, delivered AHEAD + 1 cycles later
     always @(posedge clk) begin
-        if (start) begin cur_pix <= started; started <= started + 1; end
+        start_d <= start;                                                           // lpe_chain registers start once
+        if (start_d) begin cur_pix <= started; started <= started + 1; end
         pixq[0] <= cur_pix;
         for (int k = 1; k < AHEAD; k++) pixq[k] <= pixq[k-1];
         for (int p = 0; p < NPE; p++) begin

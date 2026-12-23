@@ -28,16 +28,14 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 
 from qc18bacc.compile import dataflow as D  # noqa: E402
 from qc18bacc.compile import pe_code  # noqa: E402
+from qc18bacc.compile import i8rate as I8  # noqa: E402
+from qc18bacc.compile.i8rate import split  # noqa: E402
 from qc18bacc.compile import program as P  # noqa: E402
 from qc18bacc.compile import rdpipe as RP  # noqa: E402
 
+DEPTH, PDEPTH = 512, 64                           # lpe: code rows (BRAM), segments per pixel run (the segment index is log2(PDEPTH) b and wraps silently)
 KB, ACC_W, T_TARGET, OVH = P.KB, 11, 3628, 2.0     # rdpipe: the interval target and row overhead the PE counts come from
 PRW = 9 * ACC_W + 8
-
-
-def split(units, n):
-    """consecutive unit blocks of n PEs: [(r0, r1)]"""
-    return [(p * units // n, (p + 1) * units // n) for p in range(n)]
 
 
 def segments(r0, r1, nch):
@@ -75,9 +73,13 @@ def code_rows(W):
     return pe.transpose(1, 0, 2), nneg.T                                 # [G, nchunk, KB], [G, nchunk]
 
 
-def layer_split(p, npe=None):
-    L = RP.Layer(p)
-    n = npe or L.n_for(T_TARGET, OVH)
+def layer_split(p, npe=None, rate=None):
+    """(units, n, blocks); n = npe or rdpipe's n at T_TARGET (int8 passes: from the measured i8rate.Rate `rate`)."""
+    if npe:                                                              # explicit PE count: the split needs no rate model
+        units = I8.units_of(p)
+        return units, npe, split(units, npe)
+    L = RP.Layer(p, rate)
+    n = L.n_for(T_TARGET, OVH)
     return L.units, n, split(L.units, n)
 
 
@@ -130,6 +132,7 @@ def export(a, prog, val, dev):
     nseg_tot = 0
     for pi, (r0, r1) in enumerate(blk):
         segs = segments(r0, r1, nch)
+        assert len(segs) <= PDEPTH and r1 - r0 <= DEPTH, f"PE {pi}: {len(segs)} segments (max {PDEPTH}), {r1 - r0} rows (max {DEPTH}) do not fit lpe"
         rows = [sum(int(pe[(r0 + j) // nch, (r0 + j) % nch, b]) << (10 * b) for b in range(KB)) for j in range(r1 - r0)]
         par, exp_ = [], [[] for _ in range(npix)]
         for si, (g, c0, c1, lead) in enumerate(segs):

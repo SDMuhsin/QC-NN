@@ -1,12 +1,21 @@
 """RD0 rate-matching model of the layer-pipeline architecture B (study, no RTL): per layer PEs, cycles per image, BRAM, LUT.
 
     CUDA_VISIBLE_DEVICES=0 python3 -m qc18bacc.compile.rdpipe CKPT [--t-ref 3628] [--t-lo 3600 --t-hi 4600 --step 20] [--ovh-row 2]
-        [--lut-pe 2309] [--int8-factor 1.2] [--lut-lane 220] [--stem-lanes 0] [--no-c1-lanes] [--int8-sens 1.2 1.3 1.5]
+        [--lut-pe 2309] [--int8-factor 0.94] [--size-q 99|100] [--elastic-k 1] [--lut-lane 220] [--stem-lanes 0] [--no-c1-lanes] [--int8-sens 1.0 1.05 1.1] [--images 96]
 
 Shapes (Hout, Wout, cout, cinp, nchunk, inb, nnz, kind, stride) come from the program (program.build_program), never copied.
+Sizing of block 6.  The cycles of an int8 layer differ per image (zero-plane skip).  --size-q picks the statistic over the measured images that the
+PE count must meet: none = the mean (the throughput claim then needs inter-layer buffering to absorb the tail, --elastic-k models and costs it),
+100 = the worst image, 99 = the 99th percentile; the per-image distribution (mean, p50, p95, p99, max) is printed per layer.  Elastic model
+(elastic_interval): the layers in series, image-granular, K image buffers after every int8 layer (a producer blocks when they are full; K = 0: the
+engines are locked, an image takes the slowest layer's time), service times = the per-image cycles of the measured images (shuffled, repeated)
+for the int8 layers and the constant cycles of the others; the sustained interval of that tandem is what the buffered pipeline achieves; a
+buffer costs b36(map bits) block RAMs per int8 layer.  Default policy (ELASTIC_K): mean sizing + 1 image buffer; the policy table at the end
+compares it with sizing to the worst image, with and without the bc1 requant lanes.
 Model.  One PE = one pixel x 8 output channels x one chunk per cycle (hw leaf `lpe`: 576 slots).  A layer has U = (cout / 8) x nchunk
-work units per pixel; n PEs take ceil(U / n) cycles per pixel, x the bit-plane count of int8 inputs (data dependent, measured
-means below).  Cycles per image = Hout x Wout x ceil(U / n) x planes + OVH_ROW x Hout (row turn-around, [E]).  The pipeline
+work units per pixel; n PEs take ceil(U / n) cycles per pixel (binary passes).  Block-6 int8 passes (lpe_i8: one cycle per code row and
+non-zero bit plane, an empty row one cycle, max over the lockstep PEs per pixel) take their cycles from i8rate, measured on real images
+(--images); the same module feeds hw/rd/tb/rate_i8.py.  Cycles per image = pixel cycles + OVH_ROW x Hout (row turn-around, [E]).  The pipeline
 interval is the maximum over layers.  For a target interval T every layer gets the smallest n meeting T; the sweep prints the
 interval actually reached, the PE total, LUT and FOM = f / interval / LUT (f = 142.857 MHz).
 PE LUT.  The n PEs of a layer form one chain (lpe_chain: carry_in of PE p = part_sum of PE p + 1).  Measured in a 5-PE chain
@@ -21,15 +30,17 @@ import math
 import sys
 from dataclasses import dataclass
 
+import numpy as np
+
+from . import i8rate as I8
 from . import program as PG
 
 F_MHZ = 142.857
-PLANES = dict(stem=7.866, wc1=4.335, wsc=4.335, wc2=4.551)      # [M] results/workload_E6_s0.txt sec. 3 (planes / word, zero-plane skip)
 CHAIN_PES = 5                # [M] rd1 harness: 5 PEs per lpe_chain
 LUT_PE_BIN = 2309            # [M] results/rd1_leaf_route.md: bit-exact binary lpe, mean per PE of 200 PEs in 40 chains of 5 (checker note)
 LUT_PE_END = 2244            # [M] rd1: last PE of the chain (MERGE 0, no carry adder), range 2,239-2,249
 LUT_MERGE = CHAIN_PES * (LUT_PE_BIN - LUT_PE_END) / (CHAIN_PES - 1)    # [M-derived] 81.25 per merge adder (chain mean = 2,309 exactly)
-INT8_FACTOR = 1.20           # [A] int8 PE (20-b accumulator, plane shift, sign plane) vs the binary leaf; level 0b has not measured it
+INT8_FACTOR = 0.94           # [E] int8 PE (lpe_i8, DSP48E2 lanes) vs the binary leaf: Yosys xcup 2,992 LUT + 8 DSP48E2 vs lpe 3,194 LUT (hw/rd/tb/synth_yosys.sh, this RTL)
 LUT_LANE_RQ = 220            # [E] rq_lane, Yosys xcup -nowidelut (hw/rd/tb/syn_rq.sh): 220 LUT + 1 DSP48E2; Vivado maps the 3-operand add tighter
 LUT_LANE_WIDE = 359          # [M, derived] m0: qbcw_lane 11,496 LUT / 32 lanes (b6.c1 / sc / c2, not rq_lane)
 LUT_STEM_PER_NZ = 16         # [E] hardwired int8 stem: 8 bit-adds per nonzero term x 2 for the accumulation tree
@@ -41,6 +52,7 @@ B36_W, B36_D, B36_BITS = 72, 512, 36864
 FF_LB_MAX = 16384            # [E] line buffers up to this many bits stay in FF / SRL
 CAP = dict(B36=2112, URAM=352, DSP=1320, CLB=128700)   # [M] rd0 m48 rpt/route_util.rpt (xcvu23p)
 SKIP_ROWS = 5                # [E] rows of the residual stream held between block input and c2 output
+ELASTIC_K = 1                # block-6 policy: size to the mean, one image buffer after each int8 layer absorbs the per-image tail (policy table)
 T_REF = 3628                 # the baseline interval (cycles per image of the current chip, 39,376 img/s at 142.857 MHz)
 
 
@@ -66,15 +78,25 @@ def b36(width, depth):
 
 
 class Layer:
-    def __init__(self, p):
+    def __init__(self, p, rate=None, q=None):
+        """rate: i8rate.Rate of the int8 passes (required for them); q: sizing statistic of their per-image cycles (None mean, 100 worst image)."""
         self.p = p
         self.name = p.name
-        self.units = (p.cout // 8) * p.nchunk
-        self.planes = PLANES.get(p.kind, 1.0) if p.inb > 1 else 1.0
+        self.units = I8.units_of(p)
+        self.i8 = p.inb > 1
+        assert rate is not None or not self.i8, f"{p.name}: int8 pass needs the measured i8rate"
+        self.rate = rate
+        self.q = q
+        self.planes = rate.planes(p) if self.i8 else 1.0           # mean non-zero planes per (pixel, chunk), display only
         self.npix = p.Hout * p.Wout
 
     def cycles(self, n, ovh):
-        return self.npix * math.ceil(self.units / n) * self.planes + ovh * self.p.Hout
+        pix = self.rate.cycles(self.p, n, self.q) if self.i8 else self.npix * math.ceil(self.units / n)
+        return pix + ovh * self.p.Hout
+
+    def work(self):
+        """PE-cycles per image (one PE, no row turn-around)."""
+        return self.cycles(1, 0)
 
     def n_for(self, T, ovh):
         for n in range(1, self.units + 1):
@@ -83,8 +105,50 @@ class Layer:
         return None
 
 
-def conv_layers(prog):
-    return [Layer(p) for p in prog.passes if p.k and p.kind != "stem"]
+def conv_layers(prog, rate, q=None):
+    return [Layer(p, rate, q) for p in prog.passes if p.k and p.kind != "stem"]
+
+
+def service_times(layers, ns, ovh):
+    """per layer the cycles per measured image [N] (int8 layers: per image incl. row turn-around; others: constant)."""
+    N = next(len(L.rate.cnt[L.name]) for L in layers if L.i8)
+    out = []
+    for L, n in zip(layers, ns):
+        if L.i8:
+            out.append(L.rate.per_image(L.p, n)[0].double().numpy() + ovh * L.p.Hout)
+        else:
+            out.append(np.full(N, L.cycles(n, ovh), np.float64))
+    return out
+
+
+def elastic_interval(layers, ns, ovh, k, images=4000, seed=0):
+    """sustained cycles per image of the layers in series with k image buffers after every int8 layer (k = 0: none, the engines are locked and an
+    image takes the slowest layer's time: mean over images of the max over layers) and one image buffer elsewhere; blocking after service.
+    S = start, F = finish (output deposited into the buffer) of image j in layer l, a buffer of k images:
+        S[l][j] = max(F[l-1][j], F[l][j-1]);   F[l][j] = max(S[l][j] + service, S[l+1][j - k])."""
+    svc = service_times(layers, ns, ovh)
+    if k <= 0:
+        return float(np.max(svc, axis=0).mean())
+    N = len(svc[0])
+    idx = np.random.default_rng(seed).permutation(np.tile(np.arange(N), images // N + 1))[:images]
+    nl = len(layers)
+    bufs = [(k if L.i8 else 1) for L in layers]
+    S = np.zeros((nl + 1, images))
+    F = np.zeros((nl, images))
+    for j in range(images):
+        for l in range(nl):
+            S[l][j] = max(F[l - 1][j] if l else 0.0, F[l][j - 1] if j else 0.0)
+            f = S[l][j] + svc[l][idx[j]]
+            if l + 1 < nl and j - bufs[l] >= 0:
+                f = max(f, S[l + 1][j - bufs[l]])
+            F[l][j] = f
+    h = images // 2
+    return (F[-1][-1] - F[-1][h - 1]) / (images - h)
+
+
+def slot_b36(p):
+    """block RAMs of one image buffer of the output map of pass p (int8 bits of block 6, stored deep: capacity-bound)."""
+    return math.ceil(p.Hout * p.Wout * p.cout * 8 / B36_BITS)
 
 
 def lb_b36(p):
@@ -103,12 +167,13 @@ def skip_b36(p, cyc_px):
     return max(cap, bw)
 
 
-def plan(prog, T, ovh, cost):
+def plan(prog, layers, T, ovh, cost, k=None):
     """per-layer rate matching for the interval target T; returns None when a layer cannot reach T, else a dict with the layer rows,
-    the totals, the reached interval `ivl` and the lane / stem breakdown."""
+    the totals, the reached interval `ivl` and the lane / stem breakdown.  k: image buffers after every int8 layer (elastic model; 0 = locked): the interval is then the
+    sustained one of the buffered pipeline (elastic_interval) and the buffers are added to B36 / LUT."""
     rows, tot = [], dict(pe=0, lut=0.0, b36=0, lanes=0, dsp=0, lut_pe=0.0, lut_lane=0.0, merge_in_pe=0.0)
     ivl = 0.0
-    for L in conv_layers(prog):
+    for L in layers:
         p = L.p
         n = L.n_for(T, ovh)
         if n is None:
@@ -126,14 +191,14 @@ def plan(prog, T, ovh, cost):
         b_fifo = b36(p.cout, p.Wout) if p.Wout * p.cout > FF_LB_MAX else 0   # one output row between engines: FF / SRL or BRAM
         b_skip = skip_b36(p, cyc / L.npix) if p.kind in ("bc2", "wc2") else 0
         lut = lut_pe + lut_l + LUT_SEQ_LAYER + LUT_PER_B36 * (b_lb + b_fifo + b_skip)
-        rows.append((p.name, L.units, L.planes, n, cyc, L.npix * L.units * L.planes / n, lut, b_code, b_lb, b_fifo, b_skip, lanes))
+        rows.append((p.name, L.units, L.planes, n, cyc, L.work() / n, lut, b_code, b_lb, b_fifo, b_skip, lanes))
         tot["pe"] += n
         tot["lut"] += lut
         tot["b36"] += b_code + b_lb + b_fifo + b_skip
         tot["lanes"] += lanes
         tot["lut_pe"] += lut_pe
         tot["lut_lane"] += lut_l
-        tot["dsp"] += lanes
+        tot["dsp"] += lanes + (8 * n if i8 else 0)               # + the 8 DSP48E2 of every int8 PE
         tot["merge_in_pe"] += (n - 1) * cost.lut_merge * (cost.int8_factor if i8 else 1.0)
     stem = [p for p in prog.passes if p.kind == "stem"][0]
     hm = [p for p in prog.passes if p.kind == "hm"]
@@ -146,7 +211,12 @@ def plan(prog, T, ovh, cost):
     tot["lanes"] += lanes_stem + lanes_hm
     tot["dsp"] += lanes_stem + lanes_hm
     tot["b36"] += 2                                              # image buffer (3 x 32 x 32 x 8 b)
-    return dict(rows=rows, tot=tot, ivl=ivl, lut_stem=lut_stem, lanes_stem=lanes_stem, lanes_hm=lanes_hm)
+    if k is not None:
+        bufs = k * sum(slot_b36(L.p) for L in layers if L.i8)
+        tot["b36"] += bufs
+        tot["lut"] += LUT_PER_B36 * bufs
+        ivl = elastic_interval(layers, [row[3] for row in rows], ovh, k)
+    return dict(rows=rows, tot=tot, ivl=ivl, ovh=ovh, lut_stem=lut_stem, lanes_stem=lanes_stem, lanes_hm=lanes_hm)
 
 
 def fom(r, stall):
@@ -158,9 +228,9 @@ def bottleneck(r):
     return max(r["rows"], key=lambda x: x[4])[0]
 
 
-def sweep(prog, cost, ovh, stall, t_lo, t_hi, step):
+def sweep(prog, layers, cost, ovh, stall, t_lo, t_hi, step, k=None):
     """[(T, plan)] of the feasible targets and the FOM-optimal T (None when the sweep is empty or nothing is feasible)."""
-    pts = [(T, plan(prog, T, ovh, cost)) for T in range(t_lo, t_hi + 1, step)]
+    pts = [(T, plan(prog, layers, T, ovh, cost, k)) for T in range(t_lo, t_hi + 1, step)]
     pts = [(T, r) for T, r in pts if r is not None]
     best = max(pts, key=lambda x: fom(x[1], stall))[0] if pts else None
     return pts, best
@@ -181,6 +251,40 @@ def report(prog, T, r, stall, cost):
     print(f"FOM {fom(r, 0.0):.1f} img/s/kLUT raw, {fom(r, stall):.1f} with the {stall:.0%} stall margin")
 
 
+def dist_report(layers, r):
+    """per-image cycles (lockstep + start bubble + row turn-around) of the int8 layers of plan r: mean / p50 / p95 / p99 / max, images over the interval."""
+    ns = {row[0]: row[3] for row in r["rows"]}
+    print("int8 layers, cycles per image over the measured images (PE count of this plan):")
+    print("layer  n   mean    p50    p95    p99    max   images > plan interval %.0f" % r["ivl"])
+    for L in layers:
+        if L.i8:
+            n = ns[L.name]
+            ovh = r["ovh"] * L.p.Hout
+            x = L.rate.per_image(L.p, n)[0].double().numpy() + ovh
+            d = L.rate.dist(L.p, n)
+            print(f"{L.name:<6}{n:3d}" + "".join(f"{v + ovh:7.0f}" for v in d) + f"   {int((x > r['ivl'] + 1e-9).sum())} of {len(x)}")
+
+
+def policy_table(prog, rate, a, cost):
+    """block-6 sizing policies side by side: PE count / LUT / B36 / interval / FOM at the reference target and at each policy's own optimum,
+    with and without requant lanes for the bc1 passes."""
+    pol = [("mean", None, None), ("p99", 99, None), ("max", 100, None)] + [(f"mean + elastic K={k}" if k else "mean, locked (K=0)", None, k) for k in a.elastic_ks]
+    print("\nblock-6 sizing policies (interval = max layer cycles, or the sustained interval of the buffered pipeline; FOM raw / +%.0f%% jitter margin):" % (100 * a.stall))
+    print("policy               c1 lanes | T      PE   LUT(k)  B36  interval  FOM raw/+margin |")
+    for label, q, k in pol:
+        layers = conv_layers(prog, rate, q)
+        for c1 in (True, False):
+            c = Cost(**{**cost.__dict__, "c1_lanes": c1})
+            _, best = sweep(prog, layers, c, a.ovh_row, 0.0, a.t_lo, a.t_hi, a.step, k)
+            cells = []
+            for T in (a.t_ref, best):
+                r = plan(prog, layers, T, a.ovh_row, c, k) if T is not None else None
+                cells.append("infeasible" if r is None else
+                             f"{T:5d} {r['tot']['pe']:4d} {r['tot']['lut'] / 1e3:7.1f} {r['tot']['b36']:4d} {r['ivl']:8.0f}  {fom(r, 0):6.1f}/{fom(r, a.stall):6.1f}")
+            print(f"{label:<21}{'yes' if c1 else 'no':>3}    | " + " | ".join(cells))
+    print("(each policy row: first the reference target, then its own FOM optimum)")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("ckpt")
@@ -191,18 +295,24 @@ def main():
     ap.add_argument("--ovh-row", type=float, default=2.0)
     ap.add_argument("--stall", type=float, default=0.05, help="[E] pipeline stall / rate-jitter margin on the interval (FIFO imbalance, zero-plane variance of block 6)")
     ap.add_argument("--lut-pe", type=float, default=LUT_PE_BIN, help="[M] binary PE LUT, mean in a 5-PE chain (rd1)")
-    ap.add_argument("--int8-factor", type=float, default=INT8_FACTOR, help="[A] int8 PE LUT / binary PE LUT (until level 0b measures it)")
+    ap.add_argument("--int8-factor", type=float, default=INT8_FACTOR, help="[E] int8 PE LUT / binary PE LUT (Yosys: lpe_i8 2,992 / lpe 3,194)")
     ap.add_argument("--lut-lane", type=float, default=LUT_LANE_RQ, help="[E] rq_lane LUT (1 DSP each)")
     ap.add_argument("--stem-lanes", type=int, default=0, help="stem requant lanes (0: rate matched to the interval; 64: one per channel)")
     ap.add_argument("--no-c1-lanes", action="store_true", help="no requant lane for the bc1 passes (their compare is in the PE)")
-    ap.add_argument("--int8-sens", type=float, nargs="*", default=[1.2, 1.3, 1.5], help="int8-factor sensitivity values")
+    ap.add_argument("--size-q", type=float, default=None, help="block-6 sizing statistic over the measured images: none = mean, 99 = p99, 100 = worst image")
+    ap.add_argument("--elastic-k", type=int, default=ELASTIC_K, help="image buffers after every int8 layer (0 = locked; sustained interval by elastic_interval; -1 = off: interval = max layer cycles)")
+    ap.add_argument("--elastic-ks", type=int, nargs="*", default=[0, 1, 2, 4], help="buffer counts of the elastic rows of the policy table")
+    ap.add_argument("--images", type=int, default=96, help="[M] images the block-6 plane counts are measured on")
+    ap.add_argument("--int8-sens", type=float, nargs="*", default=[1.0, 1.05, 1.10], help="int8-factor sensitivity values")
     a = ap.parse_args()
+    ek = a.elastic_k if a.elastic_k >= 0 else None
     cost = Cost(lut_pe=a.lut_pe, int8_factor=a.int8_factor, lut_lane=a.lut_lane, stem_lanes=a.stem_lanes, c1_lanes=not a.no_c1_lanes)
-    prog, _, _ = PG.build_program(a.ckpt)
-    layers = conv_layers(prog)
-    work = sum(L.npix * L.units * L.planes for L in layers)
-    print(f"conv PE-cycles / image {work:,.0f} (planes included, stem hardwired excluded): ideal PEs at T={a.t_ref}: {work / a.t_ref:.1f}")
-    pts, best = sweep(prog, cost, a.ovh_row, a.stall, a.t_lo, a.t_hi, a.step)
+    prog, _, val = PG.build_program(a.ckpt)
+    rate = I8.measure(prog, val, a.images)
+    layers = conv_layers(prog, rate, a.size_q)
+    work = sum(L.work() for L in layers)
+    print(f"conv PE-cycles / image {work:,.0f} (int8 passes measured on {a.images} images, stem hardwired excluded): ideal PEs at T={a.t_ref}: {work / a.t_ref:.1f}")
+    pts, best = sweep(prog, layers, cost, a.ovh_row, a.stall, a.t_lo, a.t_hi, a.step, ek)
     if best is None:
         print(f"no feasible target in the sweep [{a.t_lo}, {a.t_hi}] step {a.step}")
     else:
@@ -211,23 +321,25 @@ def main():
             print(f"{T:6d} {r['ivl'] * (1 + a.stall):9.0f} {r['tot']['pe']:5d} {r['tot']['lut'] / 1e3:8.1f} {r['tot']['b36']:5d} {fom(r, a.stall):6.1f}")
     shown = []
     for T in [a.t_ref] + ([best] if best is not None else []):
-        r = plan(prog, T, a.ovh_row, cost)
+        r = plan(prog, layers, T, a.ovh_row, cost, ek)
         if r is None:
             print(f"\nT={T}: infeasible")
             continue
         report(prog, T, r, a.stall, cost)
+        dist_report(layers, r)
         shown.append(T)
     if a.int8_sens:
-        print("\nint8-factor sensitivity [A] (sweep re-optimised per factor):")
+        print("\nint8-factor sensitivity [E] (sweep re-optimised per factor):")
         print("factor | T=%d: PE LUT(k) FOM raw/+stall bottleneck | FOM optimum: T PE LUT(k) FOM raw/+stall bottleneck" % a.t_ref)
         for f in a.int8_sens:
             c = Cost(**{**cost.__dict__, "int8_factor": f})
-            r0 = plan(prog, a.t_ref, a.ovh_row, c)
-            _, b = sweep(prog, c, a.ovh_row, a.stall, a.t_lo, a.t_hi, a.step)
-            r1 = plan(prog, b, a.ovh_row, c) if b is not None else None
+            r0 = plan(prog, layers, a.t_ref, a.ovh_row, c, ek)
+            _, b = sweep(prog, layers, c, a.ovh_row, a.stall, a.t_lo, a.t_hi, a.step, ek)
+            r1 = plan(prog, layers, b, a.ovh_row, c, ek) if b is not None else None
             fmt = lambda T, r: ("infeasible" if r is None else
                                 f"{T} {r['tot']['pe']} {r['tot']['lut'] / 1e3:.1f} {fom(r, 0):.1f}/{fom(r, a.stall):.1f} {bottleneck(r)}")
             print(f"{f:.2f} | {fmt(a.t_ref, r0)} | {fmt(b, r1)}")
+    policy_table(prog, rate, a, cost)
     return 0 if shown else 1
 
 

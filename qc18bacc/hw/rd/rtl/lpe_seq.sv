@@ -9,7 +9,7 @@
 //   finish              : every other segment end; mrg = lead-out end (adds carry_in of the next PE)
 //   ofs_en              : segment starts at chunk 0, its accumulator starts at -N_neg of the group instead of 0
 // `start` loads the counters; row 0 is presented in the next cycle.  start may be given in the cycle of the last row
-// (period = ROWS, zero bubble); an earlier start restarts the run (the engine never does that).
+// (period = ROWS, zero bubble); an earlier start would restart the run: asserted (the engine never does that).
 module lpe_seq #(
     parameter int RW  = 10,     // row counter width
     parameter int CHW = 5,      // chunk index width (NCH < 2^CHW)
@@ -57,4 +57,8 @@ module lpe_seq #(
             if (seg_last) begin gi <= gi + 1'b1; lead_r <= 1'b0; end
         end
     end
+
+`ifndef SYNTHESIS
+    always @(posedge clk) if (rst_n && start && busy && !last_row) $error("lpe_seq: start before the last row of the running pixel (the run would restart)");
+`endif
 endmodule

@@ -13,7 +13,7 @@ negative, zero-plane skip, 20-b wrap check).  Modes (the bit planes of the input
          sign plane is used, planes of whole chunks are empty in the sparse images
   skew   dense full-range int8 maps with channels 0..31 zero: chunk 0 costs 1 cycle, every other chunk 8 (directed carry-wait race, see run_lpe_i8.sh)
   worst  witness maps for the largest positive and negative sums over the nonnegative range [0, 127] and over all int8 (the output pixel
-         (1, 1) of the channel with the largest weight sums gets the extreme patch): the accumulator bound is attained
+         (1, 1) of the channel with the largest weight sums gets the extreme patch, all other cells plane-0 noise (value 1) so that every pixel is distinct): the bound is attained
 Files in OUTDIR (all hex words):
   cfg.mem     npix, NCH, then per PE: ROWS, c0 = r0 mod NCH, segments, expected outputs, mrow (first row of the lead-out segment, 2^AW - 1 = none)
   code<p>.mem code rows of PE p; nneg<p>.mem N_neg of every code row; act.mem the 288-b patch of (pixel, chunk, plane) at ((pix NCH + chunk) 8 + plane)
@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..", "..", "..")))
 
 import export_lpe as E  # noqa: E402
 from qc18bacc.compile import dataflow as D  # noqa: E402
+from qc18bacc.compile import i8rate as I8  # noqa: E402
 from qc18bacc.compile import program as P  # noqa: E402
 
 ACC_W, AW, PAW, KB = 19, 6, 6, P.KB          # lpe_i8 defaults: signed sum width, row counter width, segment index width
@@ -44,16 +45,17 @@ def bounds(W):
     return 127 * torch.maximum(pos, neg), torch.maximum(127 * pos + 128 * neg, 128 * pos + 127 * neg)
 
 
-def i8_passes(prog):
-    return [p for p in prog.passes if p.k and p.inb == 8 and p.kind != "stem"]
+NOISE_DEN = 4           # worst mode: one cell in NOISE_DEN carries plane-0 noise (value 1: distinct pixels, one plane per row)
+RATE_IMAGES = 96        # images the default PE count (rdpipe n at T 3628) is measured on
 
 
-def table(prog, dev):
+def table(prog, val, dev):
+    rate = I8.measure(prog, val, RATE_IMAGES, dev)
     print("pass   cout nch units  n  rows cuts  max |sum| [0,127]  max |sum| int8  signed bits (nonneg / int8)  max N_neg row")
-    for p in i8_passes(prog):
+    for p in I8.i8_passes(prog):
         W = D.PEWeights(p, dev)
         b01, b8 = (int(t.max()) for t in bounds(W))
-        U, n, blk = E.layer_split(p)
+        U, n, blk = E.layer_split(p, rate=rate)
         print(f"{p.name:7s}{p.cout:4d}{p.nchunk:4d}{U:6d}{n:4d}{max(b - a for a, b in blk):5d}{sum(1 for a, _ in blk[1:] if a % p.nchunk):5d}"
               f"{b01:18d}{b8:16d}{b01.bit_length() + 1:14d} /{b8.bit_length() + 1:3d}{int(W.nneg.max()):16d}")
 
@@ -61,17 +63,6 @@ def table(prog, dev):
 def planes_of(x):
     """int8 map [N, C, H, W] (long) -> [(bit map float, negative)] of the 8 planes."""
     return [(((x & 0xFF) >> b & 1).float(), b == 7) for b in range(8)]
-
-
-def real_planes(prog, p, val, n, dev, Ws):
-    bf = D.Bufs(n, dev)
-    D.load_image(prog, bf, val[0][:n], dev)
-    for q in prog.passes:
-        if q is p:
-            break
-        D.do_pass(prog, q, bf, Ws, dev, {})
-    Li = p.Hin * p.Win
-    return [(D.nchw(bf.read(p.src, Li, p.cin, plane=b), p.Hin, p.Win).float(), b == 7) for b in range(8)]
 
 
 def rand_maps(p, n, seed, dev, skew=False):
@@ -93,13 +84,15 @@ def rand_maps(p, n, seed, dev, skew=False):
     return torch.stack(out).long().to(dev)
 
 
-def worst_maps(p, W, dev):
+def worst_maps(p, W, dev, seed=0):
     """4 images: the patch of output pixel (1, 1) of the channel with the largest sum (over [0, 127]: images 0, 1 = +, -; over int8: images 2, 3) set to
-    the extreme values (value where the coefficient is > 0, value where it is < 0)."""
+    the extreme values (value where the coefficient is > 0, value where it is < 0).  Every other cell is plane-0 noise (value 1, density
+    1 / NOISE_DEN): the pixels stay distinct (a stale or repeated sum is seen by the data compare) and use only plane 0 (1 cycle per row)."""
     b01, b8 = bounds(W)
     ids = torch.arange(1, p.cin * p.Hin * p.Win + 1, dtype=torch.float32, device=dev).view(1, p.cin, p.Hin, p.Win)
     cell = D.patches(ids, p).long()[0, p.Wout + 1]                                   # [nchunk, 288] map cell id + 1 (0 = padding)
-    x = torch.zeros(4, p.cin * p.Hin * p.Win, dtype=torch.long, device=dev)
+    g = torch.Generator(device="cpu").manual_seed(seed)
+    x = (torch.rand(4, p.cin * p.Hin * p.Win, generator=g) < 1.0 / NOISE_DEN).long().to(dev)
     ok = cell > 0
     chs = []
     for i, (b, hi, lo) in enumerate(((b01, 127, 0), (b01, 0, 127), (b8, 127, -128), (b8, -128, 127))):
@@ -112,18 +105,18 @@ def worst_maps(p, W, dev):
 
 @torch.no_grad()
 def export(a, prog, val, dev):
-    p = next(q for q in i8_passes(prog) if q.name == a.layer)
+    p = next(q for q in I8.i8_passes(prog) if q.name == a.layer)
     Ws = {q.name: D.PEWeights(q, dev) for q in prog.passes if q.k}
     W = Ws[p.name]
     note = ""
     if a.mode == "real":
-        planes = real_planes(prog, p, val, a.images, dev, Ws)
+        planes = I8.real_planes(prog, p, val[0][:a.images], dev, Ws)
     elif a.mode == "skew":
         planes = planes_of(rand_maps(p, a.images, a.seed, dev, skew=True))
     elif a.mode == "rand":
         planes = planes_of(rand_maps(p, a.images, a.seed, dev))
     else:
-        x, chs = worst_maps(p, W, dev)
+        x, chs = worst_maps(p, W, dev, a.seed)
         planes = planes_of(x)
         note = f", witness channels {chs}"
     N = planes[0][0].shape[0]
@@ -134,13 +127,15 @@ def export(a, prog, val, dev):
     assert np.abs(acc).max() < lim, "raw sum outside ACC_W"
     npix = acc.shape[0]
     pe, nneg = E.code_rows(W)                                                          # [G, nchunk, KB] 10-b codes, [G, nchunk]
-    U, n, blk = E.layer_split(p, a.npe)
+    U, n, blk = E.layer_split(p, a.npe, None if a.npe else I8.measure(prog, val, RATE_IMAGES, dev))
     assert min(b - a_ for a_, b in blk) >= nch or n == 1, "merge rule ROWS >= NCH violated"
     assert max(b - a_ for a_, b in blk) < (1 << AW) - 1, "ROWS does not fit the row counter"
     os.makedirs(a.out, exist_ok=True)
     w = lambda name, lines: open(os.path.join(a.out, name), "w").write("\n".join(lines) + "\n")
     pw = np.stack([D.patches(m, p).round().long().cpu().numpy().astype(np.uint8) for m, _ in planes], 3)  # [N, L, nchunk, 8, 288]
     words = np.packbits(pw.reshape(npix, nch, 8, 288), axis=-1, bitorder="little")  # [npix, nchunk, 8, 36]
+    if a.mode != "real":                                                              # synthetic modes: every pixel's patch words are distinct
+        assert len({r.tobytes() for r in words.reshape(npix, -1)}) == npix, "pixels of the vectors repeat (a stale sum would go unseen)"
     w("act.mem", [bytes(r[::-1]).hex() for r in words.reshape(-1, 36)])
     cfg = [npix, nch]
     for pi, (r0, r1) in enumerate(blk):
@@ -182,7 +177,7 @@ def main():
     a = ap.parse_args()
     prog, _, val = P.build_program(a.ckpt)
     if a.table:
-        table(prog, "cuda")
+        table(prog, val, "cuda")
         return 0
     assert a.layer and a.out, "--layer and OUTDIR required"
     return export(a, prog, val, "cuda")

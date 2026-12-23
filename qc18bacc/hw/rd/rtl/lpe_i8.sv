@@ -10,11 +10,14 @@
 //   no PPU   : no threshold / compare.  The output is the raw layer sum M x of a complete group (acc of dataflow.pe_array; the PPU input
 //              is sgn * M x, applied by the requant lane), 8 lanes x ACC_W b, o_seg = segment index inside the pixel run.
 //   merge    : a group cut at the PE boundary is finished by the PE holding its chunk 0: the next PE emits the raw lead-in sum on
-//              part_sum / part_vld, the lead-out segment of this PE starts from it (Z mux, no adder) at its first item and waits for
-//              carry_vld at row cfg_mrow if the sum is not there yet; carry_ack tells the next PE it was used.  The engine starts all
-//              PEs of a layer in one cycle (start only when every ready is high, chain: lpe_i8_chain).
+//              part_sum / part_vld, the lead-out segment of this PE starts from it (DSP carry load, no adder) at its first item and
+//              waits for carry_vld at row cfg_mrow if the sum is not there yet; carry_ack (= the cycle that item is issued) clears
+//              the next PE's valid, the sum itself is read DLY + 2 cycles later.  Safe at any pixel period: all PEs of a layer start
+//              a pixel in the same cycle and only after every PE issued its last item (lpe_i8_chain), so the next pixel's lead-in sum
+//              (>= DLY + 6 cycles after that start) arrives after the read (<= DLY + 2 after the last issue); the `carry_vld while a
+//              taken sum is unread` assertion below checks that margin.
 // Interface timing: as lpe: t0 = cycle an item is presented on a_sel / a_plane (registered); a_in arrives t0 + AHEAD + 1.  Accumulated
-// segment sum on o_sum DLY + 4 cycles after the segment's last item.
+// segment sum on o_sum DLY + 5 cycles after the segment's last item (t0 of that item + DLY + 5).
 module lpe_i8 #(
     parameter int KB    = 36,
     parameter int ACC_W = 19,       // signed sum width: final |sum| <= 143,098 over ALL int8 inputs for E6_s0 block 6 (2^18 = 262,144)
@@ -59,15 +62,16 @@ module lpe_i8 #(
     localparam int PW  = $clog2(2*KB + 1);
     localparam int DLY = AHEAD + 5;                     // t0 -> the cycle the item's popcount is on pt
 
-    logic           s_v, s_dummy, s_first, s_last, s_lead, s_cm;
+    logic           s_v, s_dummy, s_first, s_last, s_lead, s_cm, s_take, carry_rd;
     logic [AW-1:0]  s_row;
     logic [2:0]     s_plane;
     logic [PAW-1:0] s_seg;
     lpe_i8_seq #(.RW(AW), .CHW(CHW), .PAW(PAW)) u_seq (
-        .clk, .rst_n, .start, .ready, .cfg_rows, .cfg_nch, .cfg_c0, .cfg_mrow, .mk_we, .mk_addr, .mk_data, .carry_vld,
+        .clk, .rst_n, .start, .ready, .cfg_rows, .cfg_nch, .cfg_c0, .cfg_mrow, .mk_we, .mk_addr, .mk_data, .carry_vld, .take(s_take),
         .v(s_v), .row(s_row), .chunk(a_sel), .plane(s_plane), .dummy(s_dummy), .seg_first(s_first), .seg_last(s_last),
         .lead(s_lead), .cm(s_cm), .seg(s_seg));
-    assign a_plane = s_plane;
+    assign a_plane   = s_plane;
+    assign carry_ack = s_take;
 
     logic [AW-1:0]  row_d [DLY];
     logic [5:0]     ctl   [DLY+1];
@@ -99,6 +103,20 @@ module lpe_i8 #(
     lpe_sel #(.KB(KB)) u_sel (.clk, .a_in, .code_q, .pt);
     lpe_i8_acc #(.ACC_W(ACC_W), .PW(PW), .NW(NW), .PAW(PAW), .MERGE(MERGE)) u_acc (
         .clk, .rst_n, .pt, .nn(nn_q), .v(ctl[DLY][5]), .dummy(ctl[DLY][4]), .seg_first(ctl[DLY][3]), .seg_last(ctl[DLY][2]),
-        .lead(ctl[DLY][1]), .cm(ctl[DLY][0]), .plane(pl_d[DLY]), .seg(seg_d[DLY]), .carry_in, .carry_ack,
+        .lead(ctl[DLY][1]), .cm(ctl[DLY][0]), .plane(pl_d[DLY]), .seg(seg_d[DLY]), .carry_in, .carry_rd,
         .o_vld, .o_seg, .o_sum, .part_ack, .part_vld, .part_sum);
+
+`ifndef SYNTHESIS
+    // carry margin: from the issue of the lead-out item (carry_ack) to the read of the sum (carry_rd) the next PE must not capture a new
+    // lead-in sum (it would show as carry_vld going high); see the header.
+    logic carry_pend;
+    always @(posedge clk) begin
+        if (!rst_n) carry_pend <= 1'b0;
+        else begin
+            if (s_take) carry_pend <= 1'b1;
+            else if (carry_rd) carry_pend <= 1'b0;
+            if (carry_pend && carry_vld) $error("lpe_i8: next PE's lead-in sum captured before the taken sum was read (carry margin violated)");
+        end
+    end
+`endif
 endmodule

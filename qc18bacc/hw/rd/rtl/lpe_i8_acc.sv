@@ -1,13 +1,17 @@
-// lpe_i8_acc: plane-weighted accumulation of the int8 leaf PE, one DSP48E2-shaped datapath per lane (8 lanes, ACC_W-b signed).
+// lpe_i8_acc: plane-weighted accumulation of the int8 leaf PE, one DSP48E2 per lane (lpe_i8_dsp; 8 lanes, ACC_W-b signed results).
 // Item (row, plane k) with popcount pt (unsigned, 0 .. 2 KB) and the row's N_neg nn:  s = pt - nn  (= sum of the row, dataflow.pe_array
 // s = u - nneg),  acc += s * w_k with w_k = 2^k (k < 7) and w_7 = -2^7 (two's-complement sign plane).  A skipped (all-zero) item has
-// s = 0, so the sum over the executed items is the exact M x; a dummy item has w = 0.  Mapping: pre-adder D - A (pt, nn), 8 x 9 b
-// multiplier (weight = the shift), 48-b accumulator P (ACC_W b kept) with the Z mux {0, C, P}: first item of a segment loads 0, or
-// carry_in (the next PE's lead-in sum) at the first item of the lead-out segment, else P.  No LUT for shift, sign or add.
-// Pipeline from the cycle the item's popcount is on `pt`: ad (pre-adder) +1, m (product) +2, p (accumulator) +3; the segment sum is on
-// p one cycle after the last item's update and is captured into o_sum (normal segment, incl. lead-out after the merge) or into
-// part_sum (lead-in segment, part_vld until the previous PE acknowledges with part_ack).  carry_ack pulses in the cycle the carry
-// is used.  MERGE = 0 removes the carry path (PEs without a lead-out).
+// s = 0, so the sum over the executed items is the exact M x; a dummy item has w = 0.  The DSP does all of it: pre-adder D + A (A = -nn),
+// multiplier by the weight, accumulate with P, or load of the carry (C) at the first item of a lead-out segment.  No LUT for shift, sign,
+// accumulation or merge; the only fabric is the weight decode, the opmode and the capture registers.
+// Pipeline from the cycle c the item's popcount is on `pt` (see lpe_i8_dsp): the opmode and C of the item are presented in c + 2, P holds the
+// item's accumulated value in c + 4; the segment sum is on P in the cycle after the segment's last item has been accumulated and is captured
+// into o_sum (normal segment, incl. lead-out after the merge) or into part_sum (lead-in segment) with part_vld.
+// Carry handshake (one lead-in sum per pixel, see lpe_i8): part_vld is set by the capture and cleared by part_ack, which the consumer gives
+// when it ISSUES its lead-out item (not when it reads the sum), so the valid of a pixel can never be mistaken for the next pixel's.  The sum is
+// read (`carry_rd`, the cycle C is presented) DLY + 2 cycles after the issue and must not be overwritten before: the next capture is >= 3 cycles
+// after the read because every PE of a chain starts a pixel in the same cycle (lpe_i8_chain) and a start needs the last item of every PE issued.
+// MERGE = 0 removes the carry path (PEs without a lead-out).
 module lpe_i8_acc #(
     parameter int ACC_W = 19,
     parameter int PW    = 7,
@@ -23,7 +27,7 @@ module lpe_i8_acc #(
     input  logic [2:0]          plane,
     input  logic [PAW-1:0]      seg,
     input  logic [8*ACC_W-1:0]  carry_in,
-    output logic                carry_ack,
+    output logic                carry_rd,
     output logic                o_vld,
     output logic [PAW-1:0]      o_seg,
     output logic [8*ACC_W-1:0]  o_sum,
@@ -31,51 +35,59 @@ module lpe_i8_acc #(
     output logic                part_vld,
     output logic [8*ACC_W-1:0]  part_sum
 );
-    localparam int AW = (PW > NW ? PW : NW) + 1;       // pre-adder result width
-
-    function automatic logic signed [8:0] weight(input logic [2:0] k, input logic dmy);
-        weight = dmy ? 9'sd0 : (k == 3'd7 ? -9'sd128 : (9'sd1 << k));
+    function automatic logic signed [17:0] weight(input logic [2:0] k, input logic dmy);
+        weight = dmy ? 18'sd0 : (k == 3'd7 ? -18'sd128 : (18'sd1 << k));
     endfunction
 
-    logic signed [AW-1:0]       ad [8];
-    logic signed [AW+8:0]       m  [8];
-    logic signed [ACC_W-1:0]    p  [8];
-    logic signed [8:0]          w1;
-    logic                       v1, first1, last1, cm1, lead1, v2, first2, last2, cm2, lead2, f_v, f_lead;
-    logic [PAW-1:0]             seg1, seg2, f_seg;
+    localparam logic [2:0] Z_ZERO = 3'b000, Z_P = 3'b010, Z_C = 3'b011;
 
-    logic [8*ACC_W-1:0]         p_w;
-    always_comb for (int i = 0; i < 8; i++) p_w[ACC_W*i +: ACC_W] = p[i];
-    assign carry_ack = MERGE && v2 && first2 && cm2;
-
+    // ---- control, one register per DSP stage (stage 1 = c + 1, 2 = c + 2: opmode / C, 3 = c + 3: ALU)
+    logic           v1, v2, v3, first1, first2, last1, last2, last3, cm1, cm2, lead1, lead2, lead3, f_v, f_lead;
+    logic [PAW-1:0] seg1, seg2, seg3, f_seg;
     always_ff @(posedge clk) begin
-        // stage 1: pre-adder
-        for (int i = 0; i < 8; i++)
-            ad[i] <= $signed({1'b0, pt[PW*i +: PW]}) - $signed({1'b0, nn});
-        w1 <= weight(plane, dummy);
         first1 <= seg_first; last1 <= seg_last; cm1 <= cm; lead1 <= lead; seg1 <= seg;
-        // stage 2: multiplier
-        for (int i = 0; i < 8; i++) m[i] <= ad[i] * w1;
-        first2 <= first1; last2 <= last1; cm2 <= cm1; lead2 <= lead1; seg2 <= seg1;
-        // stage 3: accumulator
-        if (v2)
-            for (int i = 0; i < 8; i++)
-                p[i] <= (first2 ? (MERGE && cm2 ? $signed(carry_in[ACC_W*i +: ACC_W]) : '0) : p[i]) + ACC_W'(m[i]);
-        f_lead <= lead2;
-        f_seg  <= seg2;
-        // stage 4: segment sum on p
-        if (f_v && f_lead) part_sum <= p_w;
+        first2 <= first1;    last2 <= last1;    cm2 <= cm1; lead2 <= lead1; seg2 <= seg1;
+        last3  <= last2;     lead3 <= lead2;    seg3 <= seg2;
+        f_lead <= lead3;     f_seg <= seg3;
+        if (!rst_n) begin
+            v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0; f_v <= 1'b0;
+        end else begin
+            v1 <= v; v2 <= v1; v3 <= v2;
+            f_v <= v3 && last3;
+        end
+    end
+    assign carry_rd = MERGE && v2 && first2 && cm2;
+
+    logic [8:0] opmode;
+    always_comb begin
+        if (!v2)                      opmode = {2'b00, Z_P, 2'b00, 2'b00};         // hold
+        else if (first2 && carry_rd)  opmode = {2'b00, Z_C, 2'b01, 2'b01};         // P <= C + M
+        else if (first2)              opmode = {2'b00, Z_ZERO, 2'b01, 2'b01};      // P <= M
+        else                          opmode = {2'b00, Z_P, 2'b01, 2'b01};         // P <= P + M
+    end
+
+    // ---- datapath: 8 DSP48E2
+    logic [47:0]        p [8];
+    logic [8*ACC_W-1:0] p_w;
+    wire  [29:0]        a_neg = 30'(-$signed({1'b0, nn}));
+    wire  [17:0]        w0    = weight(plane, dummy);
+    for (genvar i = 0; i < 8; i++) begin : g_lane
+        lpe_i8_dsp u_dsp (
+            .clk, .d(27'(pt[PW*i +: PW])), .a(a_neg), .b(w0),
+            .c(48'($signed(carry_in[ACC_W*i +: ACC_W]))), .opmode, .p(p[i]));
+        assign p_w[ACC_W*i +: ACC_W] = p[i][ACC_W-1:0];
+    end
+
+    // ---- segment sum capture
+    always_ff @(posedge clk) begin
+        if (f_v && f_lead)  part_sum <= p_w;
         if (f_v && !f_lead) o_sum <= p_w;
         o_seg <= f_seg;
         if (!rst_n) begin
-            v1 <= 1'b0; v2 <= 1'b0; f_v <= 1'b0; o_vld <= 1'b0; part_vld <= 1'b0;
+            o_vld <= 1'b0; part_vld <= 1'b0;
         end else begin
-            v1       <= v;
-            v2       <= v1;
-            f_v      <= v2 && last2;
             o_vld    <= f_v && !f_lead;
             part_vld <= (f_v && f_lead) || (part_vld && !part_ack);
         end
     end
-
 endmodule
