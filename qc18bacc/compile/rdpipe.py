@@ -1,8 +1,8 @@
 """RD0 rate-matching model of the layer-pipeline architecture B (study, no RTL): per layer PEs, cycles per image, BRAM, LUT, DSP.
 
     CUDA_VISIBLE_DEVICES=0 python3 -m qc18bacc.compile.rdpipe CKPT [--t-ref 3628] [--t-lo 3600 --t-hi 4600 --step 20] [--ovh-row 2]
-        [--lut-pe 2309] [--int8-factor 1.00] [--size-q 100] [--elastic-k -1] [--order sequence|shuffle] [--lut-lane 220] [--stem-lanes 0]
-        [--no-c1-lanes] [--int8-sens 0.94 1.00 1.10] [--split test --images 256]
+        [--lut-pe 2309] [--int8-factor 0.89] [--size-q 100] [--elastic-k -1] [--order sequence|shuffle] [--lut-lane 220] [--stem-lanes 0]
+        [--no-c1-lanes] [--int8-sens 0.89 1.00 1.10] [--split test --images 10000] [--rate-cache FILE]
 
 Deterministic: the image set is split[:images] in file order (the test split by default, fixed; its sha256 and the plane-count hash are printed in the
 first line, i8rate.Rate.fingerprint), cuDNN runs in deterministic mode, the only random draw (the iid reference row of the policy table) is seeded.
@@ -17,7 +17,7 @@ a sustained run of slow images, so the service times are the measured images in 
 cycled; the cycle-to-cycle sustained interval is the result); --order shuffle draws them iid (optimistic, seeded, shown as a reference).  A buffer
 costs b36(map bits) block RAMs per int8 layer.  The policy table at the end shows both policies, with and without the bc1 requant lanes.
 Carry wait: the lockstep cycles of an int8 layer include the lead-out carry wait (i8rate: 0 on real images, modelled exactly otherwise).
-Labels: INT8_FACTOR [E] default 1.00 (pending the Vivado lpe_i8 measurement); the Yosys-to-Yosys ratio 0.94 is one of the printed sensitivities.
+Labels: INT8_FACTOR [M] default 0.89 = ~2,060 / 2,309 (Vivado in-context lpe_i8 vs lpe, results/rd2_i8_route.md incl. its checker note: untrimmed PEs 2,053-2,071 LUT; the 1,937.5 mean there has 108 partly trimmed accumulators); the Yosys-to-Yosys ratio 0.94 and 1.00 are printed sensitivities.
 
 
 Model.  One PE = one pixel x 8 output channels x one chunk per cycle (hw leaf `lpe`: 576 slots).  A layer has U = (cout / 8) x nchunk
@@ -49,7 +49,7 @@ CHAIN_PES = 5                # [M] rd1 harness: 5 PEs per lpe_chain
 LUT_PE_BIN = 2309            # [M] results/rd1_leaf_route.md: bit-exact binary lpe, mean per PE of 200 PEs in 40 chains of 5 (checker note)
 LUT_PE_END = 2244            # [M] rd1: last PE of the chain (MERGE 0, no carry adder), range 2,239-2,249
 LUT_MERGE = CHAIN_PES * (LUT_PE_BIN - LUT_PE_END) / (CHAIN_PES - 1)    # [M-derived] 81.25 per merge adder (chain mean = 2,309 exactly)
-INT8_FACTOR = 1.00           # [E] int8 PE (lpe_i8, 8 DSP48E2) LUT / binary leaf LUT, pending the Vivado lpe_i8 measurement; the Yosys-to-Yosys ratio (2,992 / 3,194 = 0.94, hw/rd/tb/synth_yosys.sh) is a sensitivity, not applied to the Vivado-calibrated lpe_pe
+INT8_FACTOR = 0.89           # [M] int8 PE (lpe_i8, 8 DSP48E2) LUT / binary leaf LUT = ~2,060 / 2,309: Vivado in-context, results/rd2_i8_route.md (full-function PEs 2,053 single, 2,066-2,071 in context; checker note: the 1,937.5 mean is trimmed, not used); Yosys ratio 0.94 (hw/rd/tb/synth_yosys.sh) is a sensitivity
 LUT_LANE_RQ = 220            # [E] rq_lane, Yosys xcup -nowidelut (hw/rd/tb/syn_rq.sh): 220 LUT + 1 DSP48E2; Vivado maps the 3-operand add tighter
 LUT_LANE_WIDE = 359          # [M, derived] m0: qbcw_lane 11,496 LUT / 32 lanes (b6.c1 / sc / c2, not rq_lane)
 LUT_STEM_PER_NZ = 16         # [E] hardwired int8 stem: 8 bit-adds per nonzero term x 2 for the accumulation tree
@@ -62,7 +62,7 @@ FF_LB_MAX = 16384            # [E] line buffers up to this many bits stay in FF 
 CAP = dict(B36=2112, URAM=352, DSP=1320, CLB=128700)   # [M] rd0 m48 rpt/route_util.rpt (xcvu23p)
 SKIP_ROWS = 5                # [E] rows of the residual stream held between block input and c2 output
 SIZE_Q = 100                 # block-6 headline policy: every int8 layer sized to the worst measured image (no buffering needed)
-SPLIT, IMAGES = "test", 256  # measured image set: the first IMAGES of the CIFAR-100 test split, file order
+SPLIT, IMAGES = "test", 10000  # measured image set: the first IMAGES of the CIFAR-100 test split, file order (default = the whole 10,000-image split)
 SEED = 0                     # iid reference draw of elastic_interval
 T_REF = 3628                 # the baseline interval (cycles per image of the current chip, 39,376 img/s at 142.857 MHz)
 
@@ -363,7 +363,7 @@ def main():
     ap.add_argument("--ovh-row", type=float, default=2.0)
     ap.add_argument("--stall", type=float, default=0.05, help="[E] pipeline stall / rate-jitter margin on the interval (FIFO imbalance)")
     ap.add_argument("--lut-pe", type=float, default=LUT_PE_BIN, help="[M] binary PE LUT, mean in a 5-PE chain (rd1)")
-    ap.add_argument("--int8-factor", type=float, default=INT8_FACTOR, help="[E] int8 PE LUT / binary PE LUT (pending the Vivado lpe_i8 measurement)")
+    ap.add_argument("--int8-factor", type=float, default=INT8_FACTOR, help="[M] int8 PE LUT / binary PE LUT (rd2 in-context Vivado)")
     ap.add_argument("--lut-lane", type=float, default=LUT_LANE_RQ, help="[E] rq_lane LUT (1 DSP each)")
     ap.add_argument("--stem-lanes", type=int, default=0, help="stem requant lanes (0: rate matched to the interval; 64: one per channel)")
     ap.add_argument("--no-c1-lanes", action="store_true", help="no requant lane for the bc1 passes (their compare is in the PE)")
@@ -372,14 +372,15 @@ def main():
     ap.add_argument("--order", default="sequence", choices=("sequence", "shuffle"), help="image order of the elastic simulation")
     ap.add_argument("--split", default=SPLIT, choices=PG.SPLITS, help="image set: the test set in file order (default) or the val split")
     ap.add_argument("--images", type=int, default=IMAGES, help="[M] images the block-6 plane counts are measured on (the first of the split)")
-    ap.add_argument("--int8-sens", type=float, nargs="*", default=[0.94, 1.00, 1.10], help="int8-factor sensitivity values")
+    ap.add_argument("--rate-cache", help="file of the measured plane counts (i8rate.measure cache): used if it matches the image set, written otherwise")
+    ap.add_argument("--int8-sens", type=float, nargs="*", default=[0.89, 1.00, 1.10], help="int8-factor sensitivity values")
     a = ap.parse_args()
     torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, False
     pol = Policy("headline", a.size_q or None, a.elastic_k if a.elastic_k >= 0 else None, a.order)
     cost = Cost(lut_pe=a.lut_pe, int8_factor=a.int8_factor, lut_lane=a.lut_lane, stem_lanes=a.stem_lanes, c1_lanes=not a.no_c1_lanes)
     prog, _, val = PG.build_program(a.ckpt, split=a.split)
-    rate = I8.measure(prog, val, a.images)
-    print(f"{a.split} split, {rate.fingerprint()}; int8 factor {cost.int8_factor} [E]; headline sizing q={pol.q or 'mean'}, buffers K={pol.k}, order {pol.order}")
+    rate = I8.measure(prog, val, a.images, cache=a.rate_cache)
+    print(f"{a.split} split, {rate.fingerprint()}; int8 factor {cost.int8_factor} [M]; headline sizing q={pol.q or 'mean'}, buffers K={pol.k}, order {pol.order}")
     layers = conv_layers(prog, rate, pol.q)
     work = sum(L.work() for L in layers)
     print(f"conv PE-cycles / image {work:,.0f} (sized statistic, stem hardwired excluded): ideal PEs at T={a.t_ref}: {work / a.t_ref:.1f}")

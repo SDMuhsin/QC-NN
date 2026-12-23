@@ -22,6 +22,7 @@ if [ "${1:-}" = "--directed" ]; then
     echo "DIRECTED PASS (carry-wait: nominal passes, nowait mutant fails; carry race: nominal passes, ackread mutant fails)"; exit 0
 fi
 HERE=$(cd "$(dirname "$0")" && pwd); RTL=$HERE/../rtl
+. "$HERE/win_src.sh"
 VL=${VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}
 DIR=$1; NPE=$2; MUT=${3:-}
 WORK=${QB_TB_WORK:-/tmp/${USER:-$(id -un)}/qc18bacc/rd}/lpe_i8_npe$NPE${MUT:+_$MUT}
@@ -43,8 +44,8 @@ if [ -n "$MUT" ]; then
     esac
     if diff -rq "$RTL" "$SRC" > /dev/null; then echo "mutant $MUT did not change the RTL"; exit 2; fi
 fi
-SIMSRC="$SRC/lpe_i8_seq.sv $SRC/lpe_mem.sv $SRC/lpe_sel.sv $SRC/lpe_i8_dsp.sv $SRC/lpe_i8_acc.sv $SRC/lpe_i8.sv $SRC/lpe_i8_chain.sv $HERE/dsp48e2_model.sv $HERE/tb_lpe_i8.sv"
-if [ ! -x "$WORK/obj/sim" ] || [ -n "$(find "$SRC" "$HERE/tb_lpe_i8.sv" "$HERE/dsp48e2_model.sv" -newer "$WORK/obj/sim" -print -quit)" ]; then
+SIMSRC="$SRC/lpe_i8_seq.sv $SRC/lpe_mem.sv $SRC/lpe_sel.sv $SRC/lpe_i8_dsp.sv $SRC/lpe_i8_acc.sv $SRC/lpe_i8.sv $SRC/lpe_i8_chain.sv $HERE/dsp48e2_model.sv $(win_src "$SRC" "$HERE") $HERE/tb_lpe_i8.sv"
+if [ ! -x "$WORK/obj/sim" ] || [ -n "$(find "$SRC" "$HERE/tb_lpe_i8.sv" "$HERE/tb_win_drv.sv" "$HERE/dsp48e2_model.sv" -newer "$WORK/obj/sim" -print -quit)" ]; then
     "$VL" --binary --timing -j 8 -O2 -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNOPTFLAT --Mdir "$WORK/obj" -o sim -GNPE="$NPE" \
         --top-module tb_lpe_i8 $SIMSRC > "$WORK/build.log" 2>&1 || { tail -40 "$WORK/build.log"; exit 1; }
 fi

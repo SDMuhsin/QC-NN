@@ -5,6 +5,7 @@
 # Environment: QB_TB_WORK (build dir root, default /tmp/$USER/qc18bacc/rd), VERILATOR, LPE_PLUSARGS (e.g. +gap=3).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); RTL=$HERE/../rtl
+. "$HERE/win_src.sh"
 if [ "${1:-}" = "--wrap" ]; then
     python3 "$HERE/export_lpe_wrap.py" "$2/wrap7" --npe 7
     exec "$0" "$2/wrap7" 7
@@ -13,9 +14,9 @@ VL=${VERILATOR:-/workspace/eda/opt/verilator/bin/verilator}
 DIR=$1; NPE=$2
 WORK=${QB_TB_WORK:-/tmp/${USER:-$(id -un)}/qc18bacc/rd}/lpe_npe$NPE
 mkdir -p "$WORK"
-if [ ! -x "$WORK/obj/sim" ] || [ -n "$(find "$RTL" "$HERE/tb_lpe.sv" -newer "$WORK/obj/sim" -print -quit)" ]; then
+if [ ! -x "$WORK/obj/sim" ] || [ -n "$(find "$RTL" "$HERE/tb_lpe.sv" "$HERE/tb_win_drv.sv" -newer "$WORK/obj/sim" -print -quit)" ]; then
     "$VL" --binary --timing -j 8 -O2 -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNOPTFLAT --Mdir "$WORK/obj" -o sim -GNPE="$NPE" \
-        --top-module tb_lpe "$RTL/lpe_seq.sv" "$RTL/lpe_mem.sv" "$RTL/lpe_sel.sv" "$RTL/lpe_acc.sv" "$RTL/lpe.sv" "$RTL/lpe_chain.sv" \
+        --top-module tb_lpe "$RTL/lpe_seq.sv" "$RTL/lpe_mem.sv" "$RTL/lpe_sel.sv" "$RTL/lpe_acc.sv" "$RTL/lpe.sv" "$RTL/lpe_chain.sv" $(win_src "$RTL" "$HERE") \
         "$HERE/tb_lpe.sv" > "$WORK/build.log" 2>&1 || { tail -40 "$WORK/build.log"; exit 1; }
 fi
 "$WORK/obj/sim" +dir="$DIR" ${LPE_PLUSARGS:-} | tee "$DIR/sim.log" | grep -E 'LPE_TB|COUNT|MISMATCH|EXTRA|Error|error|Fatal'

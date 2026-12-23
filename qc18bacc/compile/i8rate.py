@@ -8,11 +8,12 @@ lpe_i8_chain).  Cycles per image = sum over pixels.
 Carry wait.  The lead-out item of PE p (first row of its last, cut group) waits until the lead-in sum of PE p + 1 (its rows up to the end of the
 cut group) is valid, CARRY_LAT cycles after the last lead-in item: w_p = max(0, t_last_in(p + 1) + CARRY_LAT - t_out(p)), t_out = cycles of the
 rows of p before the lead-out row.  On real images w = 0 for every pixel (rate_i8.py prints the minimum slack, carry_slack); it is non-zero
-only for a skewed chunk cost (chunk 0 empty, the others dense), where it is modelled here and checked against the bench: the model gives 41,856 (b6.c2 skew, 63 PEs) and 37,838 (b6.c1 worst, 61 PEs), the bench's carry-wait counters.
+only for a skewed chunk cost (chunk 0 empty, the others dense), where it is modelled here and checked against the bench: the model gives 41,856 (b6.c2 skew, 63 PEs) and 38,021 (b6.c1 worst, 61 PEs), the bench's carry-wait counters.
 The cycles of an image differ (zero-plane skip depends on the image): the model value is a statistic over the measured images, `q` = None the
 mean, else the q-th percentile (100 = the worst image), see stat().
 """
 import hashlib
+import os
 
 import torch
 
@@ -128,8 +129,15 @@ class Rate:
 
 
 @torch.no_grad()
-def measure(prog, val, images=96, dev="cuda", batch=16, hook=None):
-    """Rate of every int8 pass on val[0][:images].  hook(p, planes, k), if given, sees each batch of planes (golden tile statistics)."""
+def measure(prog, val, images=96, dev="cuda", batch=16, hook=None, cache=None):
+    """Rate of every int8 pass on val[0][:images].  hook(p, planes, k), if given, sees each batch of planes (golden tile statistics).
+    cache: file of the measured plane counts (torch.save); used when it exists for the same image set (count and sha256 of the image bytes),
+    written otherwise - the measurement is deterministic, the cache only saves the 10,000-image pass."""
+    ident = (images, hashlib.sha256(val[0][:images].cpu().numpy().tobytes()).hexdigest())
+    if cache and not hook and os.path.exists(cache):
+        saved = torch.load(cache)
+        if saved["images"] == ident and set(saved["cnt"]) == {p.name for p in i8_passes(prog)}:
+            return Rate(saved["cnt"], ident)
     Ws = {q.name: D.PEWeights(q, dev) for q in prog.passes if q.k}
     cnt = {}
     for p in i8_passes(prog):
@@ -141,4 +149,6 @@ def measure(prog, val, images=96, dev="cuda", batch=16, hook=None):
             if hook:
                 hook(p, planes, len(x), Ws[p.name])
         cnt[p.name] = torch.cat(parts)
-    return Rate(cnt, (images, hashlib.sha256(val[0][:images].cpu().numpy().tobytes()).hexdigest()))
+    if cache and not hook:
+        torch.save(dict(images=ident, cnt=cnt), cache)
+    return Rate(cnt, ident)

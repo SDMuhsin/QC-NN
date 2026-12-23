@@ -1,4 +1,5 @@
 // tb_lpe_i8: bit-exact bench of lpe_i8_chain (NPE int8 leaf PEs + merge chain) on the vectors of export_lpe_i8.py (+dir=DIR).
+// WIN = 1 (run_win.sh): the window mux is replaced by the real window former `win` (rtl/win.sv) fed with the previous layer's stream; tb_win_drv checks every a_in patch.
 // Plays the engine: loads every PE's code rows and N_neg rows, writes the plane masks of each pixel (plane patch != 0, derived here from
 // the activation words) into the idle mask bank while the previous pixel runs, holds `start` until the chain is ready (zero bubble),
 // models the window mux (a_sel / a_plane of PE p -> that plane patch of the pixel on a_in AHEAD + 1 cycles later) and compares every output
@@ -13,7 +14,13 @@ module tb_lpe_i8 #(
     parameter int DEPTH  = 64,
     parameter int PAW    = 6,
     parameter int MAXACT = 1 << 17,
-    parameter int MAXEXP = 1 << 14
+    parameter int MAXEXP = 1 << 14,
+    parameter int WIN    = 0,                                           // 1: the window former (win, geometry WK WS WW WH WNB INB) feeds the PEs and writes the plane masks, vectors of export_win.py
+    parameter int WK     = 3,
+    parameter int WS     = 1,
+    parameter int WW     = 8,
+    parameter int WH     = 8,
+    parameter int WNB    = 8
 );
     localparam int AW  = $clog2(DEPTH);
     localparam int CHW = 5;
@@ -45,7 +52,11 @@ module tb_lpe_i8 #(
     logic [PAW-1:0]      o_seg    [NPE];
     logic [8*ACC_W-1:0]  o_sum    [NPE];
 
-    lpe_i8_chain #(.NPE(NPE), .KB(KB), .ACC_W(ACC_W), .DEPTH(DEPTH), .PAW(PAW), .AHEAD(AHEAD)) dut (.*);
+    logic                w_mk_we;
+    logic [CHW-1:0]      w_mk_addr;
+    logic [7:0]          w_mk_data;
+    lpe_i8_chain #(.NPE(NPE), .KB(KB), .ACC_W(ACC_W), .DEPTH(DEPTH), .PAW(PAW), .AHEAD(AHEAD)) dut (.*,
+        .mk_we(mk_we | w_mk_we), .mk_addr(w_mk_we ? w_mk_addr : mk_addr), .mk_data(w_mk_we ? w_mk_data : mk_data));
 
     logic [31:0]       cfgm  [0:2 + 5*NPE - 1];
     logic [KB*10-1:0]  codem [0:NPE*DEPTH - 1];
@@ -64,19 +75,61 @@ module tb_lpe_i8 #(
         return $sformatf("%s/%s%0d.mem", dir, base, p);
     endfunction
 
-    // window mux: the pixel of the item presented now, the (chunk, plane) patch delivered AHEAD + 1 cycles later
-    always @(posedge clk) begin
-        pixq[0] <= cur_pix;
-        for (int k = 1; k < AHEAD; k++) pixq[k] <= pixq[k-1];
-        for (int p = 0; p < NPE; p++) begin
-            sq[p][0] <= a_sel[p];
-            qp[p][0] <= a_plane[p];
-            for (int k = 1; k < AHEAD; k++) begin sq[p][k] <= sq[p][k-1]; qp[p][k] <= qp[p][k-1]; end
-            begin
-                integer idx;
-                idx = (pixq[AHEAD-1] * nch + int'(sq[p][AHEAD-1])) * 8 + int'(qp[p][AHEAD-1]);
-                a_in[p] <= (idx >= 0 && idx < MAXACT) ? actm[idx] : '0;
+    logic pix_rdy;
+    integer win_mism, win_wait = 0, win_delivered;
+    if (WIN == 0) begin : g_mux
+        // window mux model: the pixel of the item presented now, the (chunk, plane) patch delivered AHEAD + 1 cycles later
+        initial for (int p = 0; p < NPE; p++) a_in[p] = '0;
+        always @(posedge clk) begin
+            pixq[0] <= cur_pix;
+            for (int k = 1; k < AHEAD; k++) pixq[k] <= pixq[k-1];
+            for (int p = 0; p < NPE; p++) begin
+                sq[p][0] <= a_sel[p];
+                qp[p][0] <= a_plane[p];
+                for (int k = 1; k < AHEAD; k++) begin sq[p][k] <= sq[p][k-1]; qp[p][k] <= qp[p][k-1]; end
+                begin
+                    integer idx;
+                    idx = (pixq[AHEAD-1] * nch + int'(sq[p][AHEAD-1])) * 8 + int'(qp[p][AHEAD-1]);
+                    a_in[p] <= (idx >= 0 && idx < MAXACT) ? actm[idx] : '0;
+                end
             end
+        end
+        assign pix_rdy = 1'b1;
+        assign w_mk_we = 1'b0;
+        assign w_mk_addr = '0;
+        assign w_mk_data = '0;
+        assign win_mism = 0;
+        assign win_delivered = 0;
+    end else begin : g_win
+        // the window former under test (win) feeds the PEs from the slice stream of in.mem and writes the plane masks; tb_win_drv checks every patch
+        logic            in_vld, in_rdy;
+        logic [63:0]     in_data;
+        logic [4:0]      sel5 [NPE];
+        logic            pe_v [NPE];
+        wire             acc_start = start && ready;
+        for (genvar p = 0; p < NPE; p++) begin : g_p
+            assign sel5[p] = 5'(a_sel[p]);
+            assign pe_v[p] = dut.g_pe[p].u_pe.s_v;
+        end
+        win #(.K(WK), .S(WS), .W(WW), .H(WH), .NB(WNB), .INB(8), .NPE(NPE), .AHEAD(AHEAD)) u_win (
+            .clk, .rst_n, .in_vld, .in_data, .in_rdy, .start(acc_start), .pix_rdy, .mk_we(w_mk_we), .mk_addr(w_mk_addr), .mk_data(w_mk_data),
+            .a_sel(sel5), .a_plane, .a_in);
+        tb_win_drv #(.NPE(NPE), .INB(8), .IW(2), .NSLP(WNB * 4)) u_drv (
+            .clk, .rst_n, .in_vld, .in_data, .in_rdy, .acc_start, .a_sel(sel5), .a_plane, .a_in, .pe_v);
+        assign win_mism = u_drv.mism;
+        assign win_delivered = u_drv.delivered;
+    end
+
+    // stall cycles of the window former: the PEs are idle (chain ready) and the next pixel is not in place
+    always @(posedge clk) if (WIN != 0 && started > 0 && !done && ready && !pix_rdy) win_wait = win_wait + 1;
+
+    // watchdog: a deadlocked window former (seeded fault) must end the run as a FAIL
+    integer since_start = 0;
+    always @(posedge clk) begin
+        since_start <= (start && ready) ? 0 : since_start + 1;
+        if (since_start == 200000) begin
+            $display("LPE_I8_TB watchdog: no pixel start for %0d cycles FAIL", since_start);
+            $finish;
         end
     end
 
@@ -145,7 +198,7 @@ module tb_lpe_i8 #(
             nexp[p] = cfgm[5 + 5*p]; ei[p] = 0; total_exp += nexp[p];
             if (int'(cfgm[2 + 5*p]) > nrows_max) nrows_max = cfgm[2 + 5*p];
             ld_we[p] = 1'b0; nl_we[p] = 1'b0; ld_addr[p] = '0; nl_addr[p] = '0; ld_code[p] = '0; nl_nneg[p] = '0;
-            a_in[p] = '0;
+
         end
         $readmemh({dir, "/act.mem"}, actm);
         cfg_nch = CHW'(nch);
@@ -164,10 +217,12 @@ module tb_lpe_i8 #(
         for (int p = 0; p < NPE; p++) begin ld_we[p] <= 1'b0; nl_we[p] <= 1'b0; end
         repeat (4) @(posedge clk);
         for (int k = 0; k < npix; k++) begin
-            write_masks(k);
+            if (WIN == 0) write_masks(k);
+            while (!pix_rdy) @(posedge clk);                                           // window former: next pixel and its masks ready
             start <= 1'b1;
             forever begin @(posedge clk); if (ready) break; end                       // start high in this cycle, ready sampled at the edge
             start <= 1'b0;
+            if (WIN != 0) @(posedge clk);                                              // pix_rdy falls one cycle after an accepted start
             repeat (gap) @(posedge clk);
             if (k == 0) t_first = cyc;
             t_last = cyc;
@@ -182,8 +237,11 @@ module tb_lpe_i8 #(
         end
         $display("CYC pixels %0d cycles_per_pixel %0.2f (first start to last start, lockstep chain), carry-wait cycles (all PEs) %0d, all-idle cycles per pixel %0.2f", npix,
                  npix > 1 ? real'(t_last - t_first) / real'(npix - 1) : 0.0, wait_cyc, real'(idle_cyc) / real'(npix));
+        if (WIN != 0) $display("WIN_TB patches delivered %0d patch mismatches %0d window stall cycles (PEs ready, next pixel not in place, after the first pixel) %0d",
+                               win_delivered, win_mism, win_wait);
+        mism = mism + win_mism;
         $display("LPE_I8_TB npe %0d pixels %0d nch %0d outputs %0d of %0d mismatches %0d %s", NPE, npix, nch, total_out, total_exp, mism,
-                 (mism == 0 && total_out == total_exp && total_exp > 0) ? "PASS" : "FAIL");
+                 (mism == 0 && total_out == total_exp && total_exp > 0 && (WIN == 0 || win_delivered > 0)) ? "PASS" : "FAIL");
         $finish;
     end
 endmodule
