@@ -1,0 +1,48 @@
+// eng_res: residual (skip) store of a layer engine with a residual input (b6.c2: the sc-branch sum r).  The residual arrives as a word stream
+// (one word = the 8 channels of a group, RW b each, pixel raster order, groups ascending: the format of the group stream of a KIND 1 engine) and is
+// kept for the whole image (ring of NPIX pixels, one RAM word per (pixel, group)): the lane stage reads (pixel, group) when the group's requant
+// output is formed, some cycles after it issued the group.
+//   rs_rdy : the pixel being written is not an unconsumed pixel of the ring (written - consumed < NPIX)
+//   res_ok : the pixel the lane stage is about to start is completely written (written != issued)
+//   rd_done: pulse of the lane stage when it has read the last group of a pixel (the pixel's slots are free)
+module eng_res #(
+    parameter int NG   = 64,
+    parameter int NPIX = 16,
+    parameter int RW   = 19,
+    parameter int GW   = $clog2(NG),
+    parameter int PB   = $clog2(NPIX),
+    parameter int DW   = 8 * RW
+) (
+    input  logic            clk,
+    input  logic            rst_n,
+    input  logic            rs_vld,
+    input  logic [DW-1:0]   rs_data,
+    output logic            rs_rdy,
+    input  logic            lane_start,         // the lane stage issues a pixel: counts pixels issued
+    output logic            res_ok,
+    input  logic            rd_done,
+    input  logic [PB+GW-1:0] rd_addr,
+    output logic [DW-1:0]   rd_q
+);
+    logic [15:0]   wpix, rpix, ipix;
+    logic [GW-1:0] wg;
+    (* ram_style = "block" *) logic [DW-1:0] mem [0:NG*NPIX-1];
+
+    wire [15:0] fill = wpix - rpix;
+    assign rs_rdy = (fill < 16'(NPIX));
+    assign res_ok = (wpix != ipix);
+    always_ff @(posedge clk) begin
+        if (rs_vld && rs_rdy) mem[{wpix[PB-1:0], wg}] <= rs_data;
+        rd_q <= mem[rd_addr];
+        if (!rst_n) begin
+            wpix <= '0; rpix <= '0; ipix <= '0; wg <= '0;
+        end else begin
+            if (rs_vld && rs_rdy) begin
+                if (int'(wg) == NG - 1) begin wg <= '0; wpix <= wpix + 16'd1; end
+                else wg <= wg + 1'b1;
+            end
+            if (rd_done) rpix <= rpix + 16'd1;
+            if (lane_start) ipix <= ipix + 16'd1;
+        end
+    end
+endmodule

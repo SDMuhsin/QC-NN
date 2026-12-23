@@ -1,0 +1,136 @@
+// eng_i8: layer engine of the rate-matched layer pipeline for the int8 layers of block 6 (b6.c1, b6.sc, b6.c2; rd tree, level 1):
+//   in stream -> win (window former + line buffer) -> lpe_i8_chain (NPE leaf PEs, merge chain) -> eng_col (group buffers, arbiter, pixel RAM)
+//   -> eng_lane (NL wide requant lanes rqw_lane, parameters from block RAM) -> eng_out (stream assembly) -> out stream(s)
+// plus eng_pg (program loader: code rows, N_neg, PE configuration, lane parameters from a beat stream) and, for KIND 2, eng_res (residual store).
+// The engine runs image after image: pixels are started in raster order whenever the window former has the next pixel in place and its pixel-RAM bank
+// is free; the lane stage drains the banks in the same order.  Streams (valid / ready):
+//   in   : 64 b words, the window former's input stream (2 plane slices of 32 channels, win_lb contract: in_vld only while in_rdy) of the previous layer
+//   rs   : residual groups (KIND 2), 8 channels x RW b per word, pixel raster order, groups ascending
+//   ob   : KIND 0: 64 b plane-pair words (the next layer's win input); KIND 2: 32 b binary slices (low half)      or : KIND 1, 2: group words (RW b x 8)
+//   pg   : program image beats (eng_pg header), `run` rises with the END record
+// Layer parameters: KIND 0 b6.c1 (K 3 S 2 W 8 H 8 NB 8, COUT 512), KIND 1 b6.sc (K 1 S 2 W 8 H 8 NB 8), KIND 2 b6.c2 (K 3 S 1 W 4 H 4 NB 16); NPE, NL per layer.
+// `err` (sticky): a PE produced a third group while two were still waiting for the arbiter (eng_col): a limit of the two-entry group buffer, reachable
+// only in a layer with one chunk per group (b6.sc) when many PEs finish groups in a burst; 0 in every bench run (tb_eng reports it).
+module eng_i8 #(
+    parameter int KIND  = 2,
+    parameter int NPE   = 27,
+    parameter int K     = 3,
+    parameter int S     = 1,
+    parameter int W     = 4,
+    parameter int H     = 4,
+    parameter int NB    = 16,
+    parameter int COUT  = 512,
+    parameter int NL    = 3,
+    parameter int KB    = 36,
+    parameter int ACC_W = 19,
+    parameter int RW    = 19,
+    parameter int DEPTH = 64,
+    parameter int PAW   = 6,
+    parameter int AHEAD = 4,
+    parameter int NG    = COUT / 8,
+    parameter int NPIX  = (H / S) * (W / S),
+    parameter int NS    = (8 + NL - 1) / NL,
+    parameter int GW    = $clog2(NG),
+    parameter int SB    = (NS > 1) ? $clog2(NS) : 1,
+    parameter int PB    = $clog2(NPIX),
+    parameter int AW    = $clog2(DEPTH),
+    parameter int NW    = 7,
+    parameter int CHW   = 5
+) (
+    input  logic                clk,
+    input  logic                rst_n,
+    input  logic                pg_vld,
+    input  logic [31:0]         pg_data,
+    output logic                pg_rdy,
+    output logic                run,
+    input  logic                in_vld,
+    input  logic [63:0]         in_data,
+    output logic                in_rdy,
+    input  logic                rs_vld,
+    input  logic [8*RW-1:0]     rs_data,
+    output logic                rs_rdy,
+    output logic                ob_vld,
+    output logic [63:0]         ob_data,
+    input  logic                ob_rdy,
+    output logic                or_vld,
+    output logic [8*RW-1:0]     or_data,
+    input  logic                or_rdy,
+    output logic                err
+);
+    localparam int LAW = GW + SB;
+
+    // ---- program loader
+    logic                cw_we [NPE], nw_we [NPE];
+    logic [AW-1:0]       cw_addr, nw_addr;
+    logic [KB*10-1:0]    cw_data;
+    logic [NW-1:0]       nw_data;
+    logic [AW-1:0]       cfg_rows [NPE], cfg_mrow [NPE];
+    logic [4:0]          cfg_c0 [NPE], cfg_nch;
+    logic [5:0]          cfg_gbase [NPE], cfg_nout [NPE];
+    logic                lp_we, tp_we;
+    logic [LAW-1:0]      lp_addr, tp_addr;
+    logic [NL*58-1:0]    lp_data;
+    logic [NL*21-1:0]    tp_data;
+    eng_pg #(.NPE(NPE), .KB(KB), .AW(AW), .NW(NW), .NL(NL), .LAW(LAW)) u_pg (
+        .clk, .rst_n, .pg_vld, .pg_data, .pg_rdy, .run, .cw_we, .cw_addr, .cw_data, .nw_we, .nw_addr, .nw_data,
+        .cfg_rows, .cfg_c0, .cfg_mrow, .cfg_gbase, .cfg_nout, .cfg_nch, .lp_we, .lp_addr, .lp_data, .tp_we, .tp_addr, .tp_data);
+
+    // ---- window former and PE chain
+    logic            pix_rdy, start, ready, acc_start, nb_free;
+    logic            mk_we;
+    logic [CHW-1:0]  mk_addr;
+    logic [7:0]      mk_data;
+    logic [CHW-1:0]  a_sel   [NPE];
+    logic [2:0]      a_plane [NPE];
+    logic [KB*8-1:0] a_in    [NPE];
+    logic [4:0]      a_sel5  [NPE];
+    logic            ld_we [NPE], nl_we [NPE];
+    logic [AW-1:0]   ld_addr [NPE], nl_addr [NPE];
+    logic [KB*10-1:0] ld_code [NPE];
+    logic [NW-1:0]   nl_nneg [NPE];
+    logic            o_vld [NPE];
+    logic [PAW-1:0]  o_seg [NPE];
+    logic [8*ACC_W-1:0] o_sum [NPE];
+    for (genvar p = 0; p < NPE; p++) begin : g_ld
+        assign ld_we[p] = cw_we[p];   assign ld_addr[p] = cw_addr;  assign ld_code[p] = cw_data;
+        assign nl_we[p] = nw_we[p];   assign nl_addr[p] = nw_addr;  assign nl_nneg[p] = nw_data;
+        assign a_sel5[p] = 5'(a_sel[p]);
+    end
+    assign start     = run && pix_rdy && nb_free;
+    assign acc_start = start && ready;
+    win #(.K(K), .S(S), .W(W), .H(H), .NB(NB), .INB(8), .NPE(NPE), .AHEAD(AHEAD)) u_win (
+        .clk, .rst_n, .in_vld, .in_data, .in_rdy, .start(acc_start), .pix_rdy, .mk_we, .mk_addr, .mk_data,
+        .a_sel(a_sel5), .a_plane, .a_in);
+    lpe_i8_chain #(.NPE(NPE), .KB(KB), .ACC_W(ACC_W), .DEPTH(DEPTH), .PAW(PAW), .AHEAD(AHEAD)) u_chain (
+        .clk, .rst_n, .ld_we, .ld_addr, .ld_code, .nl_we, .nl_addr, .nl_nneg, .cfg_rows, .cfg_nch, .cfg_c0, .cfg_mrow,
+        .mk_we, .mk_addr, .mk_data, .start, .ready, .a_sel, .a_plane, .a_in, .o_vld, .o_seg, .o_sum);
+
+    // ---- group buffers, pixel RAM, lane stage, output stage
+    logic [1:0]          full;
+    logic [GW:0]         raw_addr;
+    logic [8*ACC_W-1:0]  raw_q;
+    logic                lane_done, lane_bank;
+    eng_col #(.NPE(NPE), .NG(NG), .ACC_W(ACC_W), .PAW(PAW)) u_col (
+        .clk, .rst_n, .o_vld, .o_seg, .o_sum, .cfg_gbase, .cfg_nout, .acc_start, .nb_free, .lane_done, .lane_bank, .full,
+        .rd_addr(raw_addr), .rd_q(raw_q), .err);
+
+    logic                res_ok, res_start, res_done, can_issue, iss, o_v, o_b [NL], o_lv [NL];
+    logic [PB+GW-1:0]    res_addr;
+    logic [8*RW-1:0]     res_q;
+    logic [GW-1:0]       iss_g, o_g;
+    logic [SB-1:0]       o_s;
+    logic signed [RW-1:0] o_y [NL];
+    if (KIND == 2) begin : g_res
+        eng_res #(.NG(NG), .NPIX(NPIX), .RW(RW)) u_res (
+            .clk, .rst_n, .rs_vld, .rs_data, .rs_rdy, .lane_start(res_start), .res_ok, .rd_done(res_done), .rd_addr(res_addr), .rd_q(res_q));
+    end else begin : g_nores
+        assign rs_rdy = 1'b0;
+        assign res_ok = 1'b1;
+        assign res_q  = '0;
+    end
+    eng_lane #(.KIND(KIND), .NL(NL), .NG(NG), .NPIX(NPIX), .ACC_W(ACC_W), .RW(RW)) u_lane (
+        .clk, .rst_n, .full, .raw_addr, .raw_q, .lane_done, .lane_bank, .lp_we, .lp_addr, .lp_data, .tp_we, .tp_addr, .tp_data,
+        .res_ok, .res_start, .res_addr, .res_q, .res_done, .can_issue, .iss, .iss_g, .o_v, .o_g, .o_s, .o_lv, .o_y, .o_b);
+    eng_out #(.KIND(KIND), .NL(NL), .NG(NG), .RW(RW)) u_out (
+        .clk, .rst_n, .iss, .iss_g, .can_issue, .o_v, .o_g, .o_s, .o_lv, .o_y, .o_b, .ob_vld, .ob_data, .ob_rdy, .or_vld, .or_data, .or_rdy);
+endmodule

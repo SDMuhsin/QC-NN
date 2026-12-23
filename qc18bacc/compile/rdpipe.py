@@ -29,8 +29,11 @@ interval actually reached, the PE total, LUT and FOM = f / interval / LUT (f = 1
 PE LUT.  The n PEs of a layer form one chain (lpe_chain: carry_in of PE p = part_sum of PE p + 1).  Measured in a 5-PE chain
 (results/rd1_leaf_route.md): mean 2,309 LUT per PE, of which the last PE (no merge adder) is 2,244.  The merge adder is therefore
 inside the 2,309 and is counted once: chain(n) = n x core + (n - 1) x merge with core = 2,309 - 4/5 merge (n = 5 gives exactly 5 x 2,309).
-Requant lanes.  rq_lane (hw/rd/rtl, measured by hw/rd/tb/syn_rq.sh) serves the stem, the binary sc / c2 passes and b6.hm; the
-int8 passes b6.c1 / sc / c2 stay on the wide lane (not rebuilt).  Stem / hm lanes = ceil(outputs per image / pipeline interval).
+Requant lanes.  rq_lane (hw/rd/rtl, measured by hw/rd/tb/syn_rq.sh) serves the stem, the binary sc / c2 passes and b6.hm; the int8
+passes b6.c1 / sc / c2 use the wide lane rqw_lane (2 DSP48E2, measured by hw/rd/tb/syn_eng.sh): wide_lanes() = smallest count whose group
+slots fit the cycles per pixel.  Stem / hm lanes = ceil(outputs per image / pipeline interval).
+Window former and int8 engine (level 0d / 1): win_lut / win_b36 per conv pass (RAM geometry of win, Yosys parts x Y2V) replace the old line-buffer
+and 1,000-LUT window estimates; an int8 engine adds the measured eng_i8 control (LUT_ENG_I8_*, B36_ENG_I8: pixel RAM, lane parameters, residual ring).
 Labels: [M] measured (file), [E] estimate / assumption, [A] assumption not measured.
 """
 import argparse
@@ -51,10 +54,20 @@ LUT_PE_END = 2244            # [M] rd1: last PE of the chain (MERGE 0, no carry 
 LUT_MERGE = CHAIN_PES * (LUT_PE_BIN - LUT_PE_END) / (CHAIN_PES - 1)    # [M-derived] 81.25 per merge adder (chain mean = 2,309 exactly)
 INT8_FACTOR = 0.89           # [M] int8 PE (lpe_i8, 8 DSP48E2) LUT / binary leaf LUT = ~2,060 / 2,309: Vivado in-context, results/rd2_i8_route.md (full-function PEs 2,053 single, 2,066-2,071 in context; checker note: the 1,937.5 mean is trimmed, not used); Yosys ratio 0.94 (hw/rd/tb/synth_yosys.sh) is a sensitivity
 LUT_LANE_RQ = 220            # [E] rq_lane, Yosys xcup -nowidelut (hw/rd/tb/syn_rq.sh): 220 LUT + 1 DSP48E2; Vivado maps the 3-operand add tighter
-LUT_LANE_WIDE = 359          # [M, derived] m0: qbcw_lane 11,496 LUT / 32 lanes (b6.c1 / sc / c2, not rq_lane)
+Y2V = 0.686                  # [M] Vivado / Yosys LUT of the int8 PE: 2,053 / 2,992 (lpe_i8, results/rd2_i8_route.md, hw/rd/tb/synth_yosys.sh); lpe 2,408 / 3,194 = 0.754
+LUT_LANE_WIDE = round(349 * Y2V)   # [E] rqw_lane (wide requant lane, 2 DSP48E2, bit-exact bench run_rqw.sh): Yosys 349 LUT / 494 FF (hw/rd/tb/syn_eng.sh rqw_lane) x Y2V
+DSP_LANE_WIDE = 2            # [M] DSP48E2 per wide lane (x 20 b x m 31 b: two 17 x 20 products)
+# [E] window former win per engine (hw/rd/tb/syn_win.sh, Yosys; x Y2V): LUT = win 25-30 + win_fmt (K 3: 116, K 1: 92) + win_lb (binary 40, int8 K 3: 142, K 1: 78) + win_mk (int8: 28)
+LUT_WIN_FMT = {3: 116, 1: 92}
+LUT_WIN_LB = {(3, False): 40, (1, False): 40, (3, True): 142, (1, True): 78}
+LUT_WIN_BASE, LUT_WIN_MK = 28, 28
+# [E] int8 layer engine eng_i8 (hw/rd/tb/syn_eng.sh b6.c2 27, Yosys x Y2V): fixed = eng_pg 964 + eng_lane 143 + eng_out 56 + eng_res 39 + fifos 8 + top 2; per PE = eng_col 5,788 / 27 (pixel RAM, 2-entry sum buffers, arbiter)
+LUT_ENG_I8_FIXED = round((964 + 143 + 56 + 39 + 8 + 2) * Y2V)
+LUT_ENG_I8_PER_PE = 5788 / 27 * Y2V
+B36_ENG_I8 = {"wc1": 6, "wsc": 6, "wc2": 11}   # [E] eng_i8 RAMs besides code and window: pixel RAM 2.5, lane parameters 3.5, residual ring (wc2) 4.5 B36 (Yosys: 19 RAMB18 + 1 RAMB36 in b6.c2)
 LUT_STEM_PER_NZ = 16         # [E] hardwired int8 stem: 8 bit-adds per nonzero term x 2 for the accumulation tree
-LUT_SEQ_LAYER = 1750         # [E] per layer engine: sequencer + code / param address 750, window former (padding gate, stride phase) 1,000
-LUT_PER_B36 = 30             # [E] address / enable logic per BRAM36 of FIFO, line buffer and skip stores
+LUT_SEQ_LAYER = 750          # [E] per binary layer engine: sequencer + code / param address (the window former is counted by win_lut; int8 engines: LUT_ENG_I8_*)
+LUT_PER_B36 = 30             # [E] address / enable logic per BRAM36 of FIFO and skip stores (the window and engine RAMs are in win_lut / LUT_ENG_I8_*)
 LUT_HEAD, LUT_GLUE = 11000, 6000   # [M m0 head 11,004] / [E] glue
 CODE_BITS = 360              # 36 bytes x 10-b decoded code per PE-cycle (leaf)
 B36_W, B36_D, B36_BITS = 72, 512, 36864
@@ -82,6 +95,31 @@ class Cost:
         """LUT of an n-PE chain (merge adder counted once: n x core + (n - 1) x merge, core = lut_pe - (CHAIN - 1) / CHAIN merge)."""
         core = self.lut_pe - (CHAIN_PES - 1) / CHAIN_PES * self.lut_merge
         return (n * core + (n - 1) * self.lut_merge) * (self.int8_factor if i8 else 1.0)
+
+
+def win_lut(p):
+    """LUT of the window former of pass p (rd tree level 0d): measured Yosys parts x Y2V."""
+    i8 = p.inb > 1
+    return round((LUT_WIN_BASE + LUT_WIN_FMT[p.k] + LUT_WIN_LB[(p.k, i8)] + (LUT_WIN_MK if i8 else 0)) * Y2V)
+
+
+def win_b36(p, n):
+    """block RAMs (B36 equivalents) of the window former for n PEs, from the RAM geometry of win (checked against syn_win.sh on 5 geometries incl. b6.c1 / sc / c2):
+    input ring = NCOPY (3 for 3 x 3, else 1) x IW (2 int8, 1 binary) RAMs of 32 b x 4 W NB NJ words (B18 = half a B36 up to 512 deep); per PE a patch buffer of 4 B36
+    (288-b read) per 512 words of 2 WO NC NP (two banks x WO pixels x NC chunks x NP planes)."""
+    nb, iw = p.cinp // 32, 2 if p.inb > 1 else 1
+    depth = 4 * p.Win * nb * (p.inb // iw)
+    ring = (3 if p.k == 3 else 1) * iw * math.ceil(2 * depth / 1024) / 2
+    wo = p.Win // p.stride
+    pbuf = 4 * math.ceil(2 * wo * (nb if p.k == 3 else 1) * p.inb / B36_D)
+    return math.ceil(ring) + n * pbuf
+
+
+def wide_lanes(p, cyc_px):
+    """wide requant lanes of an int8 pass: the output groups of a pixel (8 channels each) are issued in slots of the lanes, a group needs ceil(8 / NL) slots
+    (eng_lane schedule), so the smallest NL with groups x ceil(8 / NL) <= cycles per pixel."""
+    ng = p.cout // 8
+    return next(nl for nl in range(1, 9) if ng * math.ceil(8 / nl) <= cyc_px)
 
 
 def b36(width, depth):
@@ -166,13 +204,6 @@ def slot_b36(p):
     return math.ceil(p.Hout * p.Wout * p.cout * 8 / B36_BITS)
 
 
-def lb_b36(p):
-    """line buffer of the input map of a conv pass: (k - 1) rows + k px of cin x inb bits; BRAM when larger than FF_LB_MAX bits."""
-    width = p.cinp * p.inb
-    depth = (p.k - 1) * p.Win + p.k
-    return 0 if width * depth <= FF_LB_MAX else b36(width, depth)
-
-
 def skip_b36(p, cyc_px):
     """residual stream held SKIP_ROWS rows (17 b, 19 b block 6) between block input and c2 output; bandwidth: cout x bits per pixel
     over the cycles per pixel of the layer."""
@@ -198,22 +229,24 @@ def plan(prog, layers, T, ovh, cost, k=None, order="sequence"):
         i8 = p.inb > 1
         lut_pe = cost.chain(n, i8)
         outs = L.npix * p.cout
-        lanes = 0 if (p.ppu == "pecmp" and not cost.c1_lanes) else math.ceil(outs / cyc)
+        lanes = wide_lanes(p, cyc / L.npix) if i8 else (0 if (p.ppu == "pecmp" and not cost.c1_lanes) else math.ceil(outs / cyc))
         lut_l = lanes * (cost.lut_lane_wide if i8 else cost.lut_lane)
         depth_rows = math.ceil(L.units / n)                       # code rows per PE
         b_code = n * (CODE_BITS // B36_W) * math.ceil(depth_rows / B36_D)
-        b_lb = lb_b36(p)
+        b_lb = win_b36(p, n)                                       # window former: input ring + patch buffers (replaces the line-buffer estimate)
         b_fifo = b36(p.cout, p.Wout) if p.Wout * p.cout > FF_LB_MAX else 0   # one output row between engines: FF / SRL or BRAM
-        b_skip = skip_b36(p, cyc / L.npix) if p.kind in ("bc2", "wc2") else 0
-        lut = lut_pe + lut_l + LUT_SEQ_LAYER + LUT_PER_B36 * (b_lb + b_fifo + b_skip)
-        rows.append((p.name, L.units, L.planes, n, cyc, L.work() / n, lut, b_code, b_lb, b_fifo, b_skip, lanes))
+        b_skip = skip_b36(p, cyc / L.npix) if p.kind == "bc2" else 0
+        b_eng = B36_ENG_I8[p.kind] if i8 else 0
+        lut_ctl = LUT_ENG_I8_FIXED + LUT_ENG_I8_PER_PE * n if i8 else LUT_SEQ_LAYER
+        lut = lut_pe + lut_l + lut_ctl + win_lut(p) + LUT_PER_B36 * (b_fifo + b_skip)
+        rows.append((p.name, L.units, L.planes, n, cyc, L.work() / n, lut, b_code, b_lb, b_fifo, b_skip, lanes, b_eng))
         tot["pe"] += n
         tot["lut"] += lut
-        tot["b36"] += b_code + b_lb + b_fifo + b_skip
+        tot["b36"] += b_code + b_lb + b_fifo + b_skip + b_eng
         tot["lanes"] += lanes
         tot["lut_pe"] += lut_pe
         tot["lut_lane"] += lut_l
-        tot["dsp"] += lanes + (8 * n if i8 else 0)               # + the 8 DSP48E2 of every int8 PE
+        tot["dsp"] += lanes * (DSP_LANE_WIDE if i8 else 1) + (8 * n if i8 else 0)    # + the 8 DSP48E2 of every int8 PE
         tot["merge_in_pe"] += (n - 1) * cost.lut_merge * (cost.int8_factor if i8 else 1.0)
     stem = [p for p in prog.passes if p.kind == "stem"][0]
     hm = [p for p in prog.passes if p.kind == "hm"]
@@ -258,9 +291,9 @@ def report(prog, T, r, stall, cost):
     print(f"  = {F_MHZ * 1e6 / ivl:,.0f} img/s; PEs {tot['pe']}; LUT {tot['lut']:,.0f} "
           f"(stem {r['lut_stem']:,}); B36 {tot['b36']} of {CAP['B36']}; DSP {tot['dsp']} of {CAP['DSP']}{over} "
           f"(8 per int8 PE {tot['dsp'] - tot['lanes']}, requant lanes {tot['lanes']}: stem {r['lanes_stem']}, hm {r['lanes_hm']})")
-    print("layer  units planes n  cycles/img  util  LUT    B36code lb fifo skip lanes   (util = PE-cycles / (n x interval))")
-    for name, u, pl, n, cyc, busy, lut, bc, bl, bf, bs, ln in r["rows"]:
-        print(f"{name:<6} {u:5d} {pl:6.2f} {n:2d} {cyc:10.0f} {busy / ivl:5.2f} {lut:7.0f} {bc:5d} {bl:4d} {bf:3d} {bs:4d} {ln:4d}")
+    print("layer  units planes n  cycles/img  util  LUT    B36code win fifo skip eng lanes   (util = PE-cycles / (n x interval); win = window former RAMs)")
+    for name, u, pl, n, cyc, busy, lut, bc, bl, bf, bs, ln, be in r["rows"]:
+        print(f"{name:<6} {u:5d} {pl:6.2f} {n:2d} {cyc:10.0f} {busy / ivl:5.2f} {lut:7.0f} {bc:5d} {bl:4d} {bf:3d} {bs:4d} {be:3d} {ln:4d}")
     seq = tot["lut"] - tot["lut_pe"] - tot["lut_lane"] - r["lut_stem"] - LUT_HEAD - LUT_GLUE
     print(f"LUT split: PE {tot['lut_pe']:,.0f} (incl. {tot['merge_in_pe']:,.0f} merge adders, counted once), requant lanes "
           f"{tot['lut_lane']:,.0f}, sequencer + window + BRAM ctl {seq:,.0f}, stem {r['lut_stem']:,}, head {LUT_HEAD:,}, glue {LUT_GLUE:,}")
