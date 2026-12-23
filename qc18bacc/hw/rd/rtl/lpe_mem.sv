@@ -1,0 +1,45 @@
+// lpe_cmem: code memory of one leaf PE: DEPTH rows x KB 10-b PE codes, simple dual port, block RAM with both output
+// registers (array read register c_r + BRAM output register code_q): the code of `addr` is on code_q two cycles later.
+// Write port = program load (static during a run).
+module lpe_cmem #(
+    parameter int KB    = 36,
+    parameter int DEPTH = 512,
+    parameter int AW    = $clog2(DEPTH)
+) (
+    input  logic                clk,
+    input  logic                we,
+    input  logic [AW-1:0]       waddr,
+    input  logic [KB*10-1:0]    wdata,
+    input  logic [AW-1:0]       addr,
+    output logic [KB*10-1:0]    code_q
+);
+    (* ram_style = "block" *) logic [KB*10-1:0] mem [0:DEPTH-1];
+    logic [KB*10-1:0] c_r;
+    always_ff @(posedge clk) begin
+        if (we) mem[waddr] <= wdata;
+        c_r    <= mem[addr];
+        code_q <= c_r;
+    end
+endmodule
+
+// lpe_pmem: per-segment parameter table of one leaf PE (LUTRAM, registered read: pr_q = word of `addr` one cycle later).
+// Word = {ofs, inv[7:0], thr[7:0]}: thr[i] (ACC_W b signed, lane i at [ACC_W*i +: ACC_W]), inv[i], ofs (ACC_W b signed = -N_neg
+// of the group; used by segments that start at chunk 0).  Compare: bit_i = (sum_i >= thr_i) ^ inv_i.
+module lpe_pmem #(
+    parameter int PRW   = 116,
+    parameter int DEPTH = 64,
+    parameter int AW    = $clog2(DEPTH)
+) (
+    input  logic              clk,
+    input  logic              we,
+    input  logic [AW-1:0]     waddr,
+    input  logic [PRW-1:0]    wdata,
+    input  logic [AW-1:0]     addr,
+    output logic [PRW-1:0]    pr_q
+);
+    (* ram_style = "distributed" *) logic [PRW-1:0] mem [0:DEPTH-1];
+    always_ff @(posedge clk) begin
+        if (we) mem[waddr] <= wdata;
+        pr_q <= mem[addr];
+    end
+endmodule
