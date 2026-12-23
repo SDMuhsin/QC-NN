@@ -1,5 +1,5 @@
 // eng_lane: requant stage of the layer engine: NL wide lanes (rqw_lane) read the pixel RAM of eng_col group by group and requantise the raw sums.
-// Slot schedule: the lane stage handles one pixel at a time (bank lb alternates), group g = 0 .. NG - 1, NS = ceil(8 / NL) slots per group, one slot per
+// Slot schedule: the lane stage handles one pixel at a time (bank lb cycles through the NBK banks in pixel order), group g = 0 .. NG - 1, NS = ceil(8 / NL) slots per group, one slot per
 // cycle; slot s of lane l is channel 8 g + s NL + l of the group (absent when the index is >= 8).  Per slot the stage reads
 //   raw word   : pixel RAM {lb, g}  (8 lanes x ACC_W b)            -> acc of the lanes (NS:1 mux by slot)
 //   parameters : LP RAM {g, s} (NL x {sgn, bias, m0, k})            -> early fields of the lanes
@@ -20,16 +20,18 @@ module eng_lane
     parameter int GW    = $clog2(NG),
     parameter int SB    = (NS > 1) ? $clog2(NS) : 1,
     parameter int PB    = $clog2(NPIX),
-    parameter int LAW   = GW + SB
+    parameter int LAW   = GW + SB,
+    parameter int NBK   = 2,            // pixel RAM banks of eng_col
+    parameter int BW    = (NBK > 1) ? $clog2(NBK) : 1
 ) (
     input  logic                    clk,
     input  logic                    rst_n,
     // pixel RAM of eng_col
-    input  logic [1:0]              full,
-    output logic [GW:0]             raw_addr,
+    input  logic [NBK-1:0]          full,
+    output logic [GW+BW-1:0]        raw_addr,
     input  logic [8*ACC_W-1:0]      raw_q,
     output logic                    lane_done,
-    output logic                    lane_bank,
+    output logic [BW-1:0]           lane_bank,
     // lane parameter RAMs (loaded by eng_pg)
     input  logic                    lp_we,
     input  logic [LAW-1:0]          lp_addr,
@@ -55,7 +57,8 @@ module eng_lane
     output logic                    o_b  [NL]
 );
     localparam int LATE = RQW_LATE, TD = RQW_LAT + 1;     // tag stage of the late fields' addresses = LATE; of the results = 1 + RQW_LAT
-    logic             act, lb;
+    logic             act;
+    logic [BW-1:0]    lb;
     logic [GW-1:0]    g;
     logic [SB-1:0]    s;
     logic [PB-1:0]    px;
@@ -64,11 +67,11 @@ module eng_lane
     wire start_pix = !act && full[lb] && res_ok;
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            act <= 1'b0; lb <= 1'b0; g <= '0; s <= '0; px <= '0;
+            act <= 1'b0; lb <= '0; g <= '0; s <= '0; px <= '0;
         end else if (start_pix) begin
             act <= 1'b1; g <= '0; s <= '0;
         end else if (go) begin
-            if (last_slot) begin act <= 1'b0; lb <= ~lb; px <= px + 1'b1; end
+            if (last_slot) begin act <= 1'b0; lb <= (int'(lb) == NBK - 1) ? '0 : lb + 1'b1; px <= px + 1'b1; end
             else if (int'(s) == NS - 1) begin s <= '0; g <= g + 1'b1; end
             else s <= s + 1'b1;
         end

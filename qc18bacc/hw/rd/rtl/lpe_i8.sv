@@ -16,6 +16,8 @@
 //              a pixel in the same cycle and only after every PE issued its last item (lpe_i8_chain), so the next pixel's lead-in sum
 //              (>= DLY + 6 cycles after that start) arrives after the read (<= DLY + 2 after the last issue); the `carry_vld while a
 //              taken sum is unread` assertion below checks that margin.
+//   group slot: the last item of every output segment is issued only while `room` is high and pulses `resv` when it is (lpe_i8_seq): the engine's
+//              group buffer (eng_col) hands out one slot per resv, so a PE can never produce a group that has no place to go.
 // Interface timing: as lpe: t0 = cycle an item is presented on a_sel / a_plane (registered); a_in arrives t0 + AHEAD + 1.  Accumulated
 // segment sum on o_sum DLY + 5 cycles after the segment's last item (t0 of that item + DLY + 5).
 module lpe_i8 #(
@@ -52,6 +54,8 @@ module lpe_i8 #(
     input  logic [8*ACC_W-1:0]  carry_in,
     input  logic                carry_vld,
     output logic                carry_ack,
+    input  logic                room,
+    output logic                resv,
     output logic                o_vld,
     output logic [PAW-1:0]      o_seg,
     output logic [8*ACC_W-1:0]  o_sum,
@@ -67,7 +71,7 @@ module lpe_i8 #(
     logic [2:0]     s_plane;
     logic [PAW-1:0] s_seg;
     lpe_i8_seq #(.RW(AW), .CHW(CHW), .PAW(PAW)) u_seq (
-        .clk, .rst_n, .start, .ready, .cfg_rows, .cfg_nch, .cfg_c0, .cfg_mrow, .mk_we, .mk_addr, .mk_data, .carry_vld, .take(s_take),
+        .clk, .rst_n, .start, .ready, .cfg_rows, .cfg_nch, .cfg_c0, .cfg_mrow, .mk_we, .mk_addr, .mk_data, .carry_vld, .room, .take(s_take), .resv,
         .v(s_v), .row(s_row), .chunk(a_sel), .plane(s_plane), .dummy(s_dummy), .seg_first(s_first), .seg_last(s_last),
         .lead(s_lead), .cm(s_cm), .seg(s_seg));
     assign a_plane   = s_plane;

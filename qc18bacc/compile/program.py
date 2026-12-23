@@ -54,10 +54,10 @@ GOLDENS = ("p2", "intbin")   # p2 (default): qc18bacc.golden_p2.IntBin2 (power-o
 SPLITS = ("val", "test")     # image set val[:n] is taken from: the 5k validation split (default) or the CIFAR-100 test set
 
 
-def add_split_arg(ap):
+def add_split_arg(ap, default="val"):
     """the --split option of the exporters (one definition)."""
-    ap.add_argument("--split", default="val", choices=SPLITS, help="image set of --images / --n: val (default, the 5k "
-                    "validation split) or test (CIFAR-100 test set); calibration stays on the train split")
+    ap.add_argument("--split", default=default, choices=SPLITS, help="image set of --images / --n: val (the 5k "
+                    f"validation split) or test (CIFAR-100 test set); default {default}; calibration stays on the train split")
 
 
 RESULTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results")

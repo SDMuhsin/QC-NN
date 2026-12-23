@@ -6,11 +6,14 @@
 // is free; the lane stage drains the banks in the same order.  Streams (valid / ready):
 //   in   : 64 b words, the window former's input stream (2 plane slices of 32 channels, win_lb contract: in_vld only while in_rdy) of the previous layer
 //   rs   : residual groups (KIND 2), 8 channels x RW b per word, pixel raster order, groups ascending
-//   ob   : KIND 0: 64 b plane-pair words (the next layer's win input); KIND 2: 32 b binary slices (low half)      or : KIND 1, 2: group words (RW b x 8)
+//   ob   : KIND 0: 64 b plane-pair words (the next layer's win input); KIND 2: 32 b binary slices (upper half 0)      or : KIND 1, 2: group words (RW b x 8)
 //   pg   : program image beats (eng_pg header), `run` rises with the END record
 // Layer parameters: KIND 0 b6.c1 (K 3 S 2 W 8 H 8 NB 8, COUT 512), KIND 1 b6.sc (K 1 S 2 W 8 H 8 NB 8), KIND 2 b6.c2 (K 3 S 1 W 4 H 4 NB 16); NPE, NL per layer.
-// `err` (sticky): a PE produced a third group while two were still waiting for the arbiter (eng_col): a limit of the two-entry group buffer, reachable
-// only in a layer with one chunk per group (b6.sc) when many PEs finish groups in a burst; 0 in every bench run (tb_eng reports it).
+// Back-pressure of the result path: a PE issues the last item of a group only with a free slot in its DH-entry group buffer (eng_col credit, room / resv
+// of lpe_i8_chain), so a burst of finished groups (many PEs, one chunk per group: b6.sc) idles PEs instead of overflowing.  `err` (sticky) = that
+// invariant broke (also a fatal assertion in simulation): 0 in every run.  DH = 2 for b6.c1 / b6.c2 (a group takes >= 8 cycles, longer than the ~16-cycle slot round
+// trip allows two in flight), 4 for b6.sc (compile/i8rate.py GROUP_DEPTH); NBK = 3 pixel RAM banks (with 2 the lane stage drain of a pixel (NG x slots) delays the next but one pixel,
+// 5 - 10 % of the cycles of typical images; the third bank costs no block RAM).
 module eng_i8 #(
     parameter int KIND  = 2,
     parameter int NPE   = 27,
@@ -27,6 +30,8 @@ module eng_i8 #(
     parameter int DEPTH = 64,
     parameter int PAW   = 6,
     parameter int AHEAD = 4,
+    parameter int DH    = 2,
+    parameter int NBK   = 3,
     parameter int NG    = COUT / 8,
     parameter int NPIX  = (H / S) * (W / S),
     parameter int NS    = (8 + NL - 1) / NL,
@@ -58,6 +63,7 @@ module eng_i8 #(
     output logic                err
 );
     localparam int LAW = GW + SB;
+    localparam int BW  = (NBK > 1) ? $clog2(NBK) : 1;
 
     // ---- program loader
     logic                cw_we [NPE], nw_we [NPE];
@@ -88,7 +94,7 @@ module eng_i8 #(
     logic [AW-1:0]   ld_addr [NPE], nl_addr [NPE];
     logic [KB*10-1:0] ld_code [NPE];
     logic [NW-1:0]   nl_nneg [NPE];
-    logic            o_vld [NPE];
+    logic            o_vld [NPE], room [NPE], resv [NPE];
     logic [PAW-1:0]  o_seg [NPE];
     logic [8*ACC_W-1:0] o_sum [NPE];
     for (genvar p = 0; p < NPE; p++) begin : g_ld
@@ -103,15 +109,16 @@ module eng_i8 #(
         .a_sel(a_sel5), .a_plane, .a_in);
     lpe_i8_chain #(.NPE(NPE), .KB(KB), .ACC_W(ACC_W), .DEPTH(DEPTH), .PAW(PAW), .AHEAD(AHEAD)) u_chain (
         .clk, .rst_n, .ld_we, .ld_addr, .ld_code, .nl_we, .nl_addr, .nl_nneg, .cfg_rows, .cfg_nch, .cfg_c0, .cfg_mrow,
-        .mk_we, .mk_addr, .mk_data, .start, .ready, .a_sel, .a_plane, .a_in, .o_vld, .o_seg, .o_sum);
+        .mk_we, .mk_addr, .mk_data, .start, .room, .resv, .ready, .a_sel, .a_plane, .a_in, .o_vld, .o_seg, .o_sum);
 
     // ---- group buffers, pixel RAM, lane stage, output stage
-    logic [1:0]          full;
-    logic [GW:0]         raw_addr;
+    logic [NBK-1:0]      full;
+    logic [GW+BW-1:0]    raw_addr;
     logic [8*ACC_W-1:0]  raw_q;
-    logic                lane_done, lane_bank;
-    eng_col #(.NPE(NPE), .NG(NG), .ACC_W(ACC_W), .PAW(PAW)) u_col (
-        .clk, .rst_n, .o_vld, .o_seg, .o_sum, .cfg_gbase, .cfg_nout, .acc_start, .nb_free, .lane_done, .lane_bank, .full,
+    logic                lane_done;
+    logic [BW-1:0]       lane_bank;
+    eng_col #(.NPE(NPE), .NG(NG), .ACC_W(ACC_W), .PAW(PAW), .DH(DH), .NBK(NBK)) u_col (
+        .clk, .rst_n, .o_vld, .o_seg, .o_sum, .cfg_gbase, .cfg_nout, .room, .resv, .acc_start, .nb_free, .lane_done, .lane_bank, .full,
         .rd_addr(raw_addr), .rd_q(raw_q), .err);
 
     logic                res_ok, res_start, res_done, can_issue, iss, o_v, o_b [NL], o_lv [NL];
@@ -128,7 +135,7 @@ module eng_i8 #(
         assign res_ok = 1'b1;
         assign res_q  = '0;
     end
-    eng_lane #(.KIND(KIND), .NL(NL), .NG(NG), .NPIX(NPIX), .ACC_W(ACC_W), .RW(RW)) u_lane (
+    eng_lane #(.KIND(KIND), .NL(NL), .NG(NG), .NPIX(NPIX), .ACC_W(ACC_W), .RW(RW), .NBK(NBK)) u_lane (
         .clk, .rst_n, .full, .raw_addr, .raw_q, .lane_done, .lane_bank, .lp_we, .lp_addr, .lp_data, .tp_we, .tp_addr, .tp_data,
         .res_ok, .res_start, .res_addr, .res_q, .res_done, .can_issue, .iss, .iss_g, .o_v, .o_g, .o_s, .o_lv, .o_y, .o_b);
     eng_out #(.KIND(KIND), .NL(NL), .NG(NG), .RW(RW)) u_out (

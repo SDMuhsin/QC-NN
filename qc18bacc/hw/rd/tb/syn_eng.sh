@@ -33,6 +33,6 @@ awk '$1 ~ /^[0-9]+$/ && $2 ~ /^(LUT|FD|RAM|SRL|CARRY|DSP|MUXF)/ {c[$2] += $1} EN
 if [ "$TOP" = eng_i8 ]; then
     "$Y/yosys" -q -l "$D/hier.log" -p "$RD; $RS --keep-hierarchy; synth_xilinx -family xcup -top $TOP -noiopad; tee -o $D/hier.stat stat" > /dev/null 2>&1 \
         || { tail -20 "$D/hier.log"; exit 1; }
-    echo "LUT1-6 / DSP48E2 / RAMB36 per module (not flattened, one instance each):"
-    awk '/^=== / {name = $2} NF == 2 && $1 ~ /^[0-9]+$/ && $2 ~ /^LUT[1-6]$/ {l[name] += $1} NF == 2 && $1 ~ /^[0-9]+$/ && $2 == "DSP48E2" {d[name] += $1} NF == 2 && $1 ~ /^[0-9]+$/ && $2 == "RAMB36E2" {b[name] += $1} /design hierarchy/ {exit} END {for (k in l) print "  " k, "LUT", l[k], "DSP", d[k] + 0, "B36", b[k] + 0}' "$D/hier.stat" | sort
+    echo "LUT1-6 / FF / DSP48E2 / RAMB36 per module (not flattened, one instance each):"
+    awk '/^=== / {name = $2} NF == 2 && $1 ~ /^[0-9]+$/ && $2 ~ /^LUT[1-6]$/ {l[name] += $1} NF == 2 && $1 ~ /^[0-9]+$/ && $2 ~ /^FD/ {f[name] += $1} NF == 2 && $1 ~ /^[0-9]+$/ && $2 == "DSP48E2" {d[name] += $1} NF == 2 && $1 ~ /^[0-9]+$/ && $2 == "RAMB36E2" {b[name] += $1} /design hierarchy/ {exit} END {for (k in l) print "  " k, "LUT", l[k], "FF", f[k] + 0, "DSP", d[k] + 0, "B36", b[k] + 0}' "$D/hier.stat" | sort
 fi

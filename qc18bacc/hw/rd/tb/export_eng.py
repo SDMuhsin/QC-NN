@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Vectors of the layer-engine bench (hw/rd/tb/tb_eng.sv, run_eng.sh): the program image and the stream words of one block-6 layer engine (eng_i8).
 
-    CUDA_VISIBLE_DEVICES=0 python3 qc18bacc/hw/rd/tb/export_eng.py RUN/best.pt OUTDIR --layer b6.c2 --npe 27 [--images 8] [--fault lane_row]
+    CUDA_VISIBLE_DEVICES=0 python3 qc18bacc/hw/rd/tb/export_eng.py RUN/best.pt OUTDIR --layer b6.c2 --npe 27 [--fault lane_row]
+        [--images N | --images-idx i,j,... | --worst N --rate-cache FILE] [--split test|val]
 
-Layer = b6.c1 (KIND 0), b6.sc (KIND 1) or b6.c2 (KIND 2).  Every golden number comes from the compile path (dataflow.do_pass on the real val images, all
-earlier passes run; PE codes from export_lpe.code_rows, window input words from export_win.slice_words), nothing is re-derived.  Files in OUTDIR:
+Layer = b6.c1 (KIND 0), b6.sc (KIND 1) or b6.c2 (KIND 2).  Every golden number comes from the compile path (dataflow.do_pass on the real images of the
+split, the test split by default = the set rdpipe sizes on; all earlier passes run; PE codes from export_lpe.code_rows, window input words from
+export_win.slice_words), nothing is re-derived.  Image selection: --images N = the first N images of the split in file order (default 8),
+--images-idx = those split indices in the given order, --worst N = the N images the cycle model (i8rate.Rate.worst_images) ranks slowest for this layer
+at --npe PEs, slowest first (the plane counts come from --rate-cache FILE, measured over the whole split and written when the file is missing).  Files in OUTDIR:
   pg.mem     program image, one 32-b beat per line (eng_pg): ENGCFG, PECFG + CODE + NNEG per PE, LANEP / LANET per (group, slot), END
   in.mem     the layer's input stream (window former words, 64 b), all images back to back
   rs.mem     residual stream (KIND 2: the b6.sc output r, one word per group: 8 x 19 b, pixel raster order, groups ascending)
   outb.mem   expected `ob` words (KIND 0: plane-pair words = the input stream of b6.c2; KIND 2: 32-b binary slices = the input stream of b7.c1)
   outr.mem   expected `or` words (KIND 1: r groups; KIND 2: the saturated stream y, 19 b sign-extended, groups of 8)
   meta.txt   "images npix_per_image n_in n_rs n_ob n_or n_pg" (n_pg = program beats)
+  idx.txt    split index of every exported image, one per line
 --fault lane_row corrupts one lane parameter row (m0 bit 20 of channel 100) in the program image only; the expected words stay golden.
 """
 import argparse
@@ -27,10 +32,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..", "..", "..")))
 import export_lpe as E  # noqa: E402
 import export_win as W  # noqa: E402
 from qc18bacc.compile import dataflow as D  # noqa: E402
+from qc18bacc.compile import i8rate as I8  # noqa: E402
 from qc18bacc.compile import program as P  # noqa: E402
 
 KIND = {"wc1": 0, "wsc": 1, "wc2": 2}
-NL = {0: 3, 1: 4, 2: 3}                     # wide lanes per layer: smallest NL with NG ceil(8 / NL) slots <= cycles per pixel at the rdpipe interval
+NL = {KIND[k]: v for k, v in I8.NL_ENGINE.items()}   # wide lanes per layer (i8rate: smallest NL whose NG ceil(8 / NL) slots fit the cycles per pixel at the rdpipe interval)
 RW, AW = P.RW_W, 6
 T_CODE, T_NNEG, T_PECFG, T_ENGCFG, T_LANEP, T_LANET, T_END = 0, 1, 2, 3, 4, 5, 15
 
@@ -103,12 +109,26 @@ def program_image(p, W8, blk, nl, kind, fault):
     return out + rec(T_END, 0, 0)
 
 
+def select_images(a, prog, p, val):
+    """split indices of the exported images (see the module header): --images-idx, --worst, else the first --images."""
+    if a.images_idx:
+        idx = [int(v) for v in a.images_idx.split(",")]
+        assert all(0 <= i < len(val[0]) for i in idx), f"--images-idx outside the {len(val[0])} images of the split"
+        return idx
+    if a.worst:
+        assert a.rate_cache, "--worst needs --rate-cache FILE"
+        rate = I8.measure(prog, val, len(val[0]), cache=a.rate_cache)
+        return rate.worst_images(p, a.npe, a.worst)
+    return list(range(a.images))
+
+
 @torch.no_grad()
 def export(a, prog, val, dev):
     p = next(q for q in prog.passes if q.name == a.layer)
     kind = KIND[p.kind]
     Ws = {q.name: D.PEWeights(q, dev) for q in prog.passes if q.k}
-    x = val[0][:a.images]
+    idx = select_images(a, prog, p, val)
+    x = val[0][idx]
     N, L, Li = len(x), p.Hout * p.Wout, p.Hin * p.Win
     bf = D.Bufs(N, dev)
     D.load_image(prog, bf, x, dev)
@@ -155,6 +175,7 @@ def export(a, prog, val, dev):
     img = program_image(p, Ws[p.name], blk, NL[kind], kind, a.fault)
     w("pg.mem", [format(v, "08x") for v in img])
     w("meta.txt", [f"{N} {L} {len(inw)} {n_rs} {n_ob} {n_or} {len(img)}"])
+    w("idx.txt", [str(i) for i in idx])
     print(f"ENG_EXPORT {p.name}: kind {kind} npe {n} nl {NL[kind]} images {N} pixels/image {L} words in {len(inw)} rs {n_rs} ob {n_ob} or {n_or} "
           f"program beats {len(img)}{' fault ' + a.fault if a.fault else ''}")
     return 0
@@ -166,10 +187,14 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--layer", required=True, choices=("b6.c1", "b6.sc", "b6.c2"))
     ap.add_argument("--npe", type=int, required=True)
-    ap.add_argument("--images", type=int, default=8)
+    ap.add_argument("--images", type=int, default=8, help="the first N images of the split (default 8)")
+    ap.add_argument("--images-idx", help="comma-separated split indices of the images, in this order")
+    ap.add_argument("--worst", type=int, help="the N images the cycle model ranks slowest for this layer at --npe PEs (needs --rate-cache)")
+    ap.add_argument("--rate-cache", help="file of the plane counts of the whole split (i8rate.measure cache; written when missing)")
+    P.add_split_arg(ap, "test")
     ap.add_argument("--fault", choices=("lane_row",))
     a = ap.parse_args()
-    prog, _, val = P.build_program(a.ckpt)
+    prog, _, val = P.build_program(a.ckpt, split=a.split)
     return export(a, prog, val, "cuda")
 
 

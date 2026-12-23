@@ -13,6 +13,9 @@
 //                 The guard is needed: the carry is read DLY + 2 cycles after the item is issued, the next PE's lead-in sum is valid
 //                 DLY + 5 cycles after its last lead-in item, so a lead-in that ends within a few cycles of the lead-out start
 //                 (e.g. chunk 0 empty, the other chunks dense) would be read before it is written; directed test: run_lpe_i8.sh --directed.
+//   group slot  : the last item of every segment that the PE outputs (not a lead-in segment, which goes to the previous PE) is issued only while `room`
+//                 is high (a free slot in the engine's group buffer, eng_col); `resv` pulses in the cycle it is issued and takes the slot.  Without
+//                 room the PE idles (the accumulator holds on a cycle without an item), so a buffer can never overflow, whatever the PE count.
 //   mask write  : mk_we writes the bank that the next `start` will read; the read is asynchronous and does not see a write of the same
 //                 cycle, so the last mask write must be at least one cycle before the cycle `start` is applied (asserted).
 //   start       : a one-cycle pulse while idle (`ready` = !busy; asserted); row 0 is presented in the next cycle.  The chain
@@ -34,7 +37,9 @@ module lpe_i8_seq #(
     input  logic [CHW-1:0]  mk_addr,
     input  logic [7:0]      mk_data,
     input  logic            carry_vld,
+    input  logic            room,
     output logic            take,
+    output logic            resv,
     output logic            v,
     output logic [RW-1:0]   row,
     output logic [CHW-1:0]  chunk,
@@ -52,9 +57,11 @@ module lpe_i8_seq #(
     wire             last_chk = (cc == cfg_nch - 1'b1);
     wire             at_mrow  = rf && (j == cfg_mrow);                     // first item of the lead-out segment
     wire             wait_c   = at_mrow && !carry_vld;                     // next PE's sum not there yet
-    wire             iss      = busy && !wait_c;
     wire [7:0]       mrem_n   = mrem & (mrem - 8'd1);                      // mask without its lowest plane
     wire             last_it  = (mrem_n == 8'd0);
+    wire             need     = last_it && (last_row || last_chk) && !lead_r;   // the item completes a group that this PE outputs: needs a group-buffer slot
+    wire             iss      = busy && !wait_c && (room || !need);
+    assign           resv     = iss && need;
     wire             go       = start;
     wire [CHW-1:0]   ccn      = last_chk ? '0 : cc + 1'b1;
     logic [7:0]      mk_q;

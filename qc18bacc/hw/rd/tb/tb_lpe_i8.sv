@@ -51,6 +51,11 @@ module tb_lpe_i8 #(
     logic                o_vld    [NPE];
     logic [PAW-1:0]      o_seg    [NPE];
     logic [8*ACC_W-1:0]  o_sum    [NPE];
+    logic                room     [NPE];
+    logic                resv     [NPE];
+    for (genvar p = 0; p < NPE; p++) begin : g_room
+        assign room[p] = 1'b1;                                  // no group buffer: the bench takes every group
+    end
 
     logic                w_mk_we;
     logic [CHW-1:0]      w_mk_addr;
