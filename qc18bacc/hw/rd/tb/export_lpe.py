@@ -78,7 +78,7 @@ def layer_split(p, npe=None, rate=None):
     if npe:                                                              # explicit PE count: the split needs no rate model
         units = I8.units_of(p)
         return units, npe, split(units, npe)
-    L = RP.Layer(p, rate)
+    L = RP.Layer(p, rate, RP.SIZE_Q)
     n = L.n_for(T_TARGET, OVH)
     return L.units, n, split(L.units, n)
 

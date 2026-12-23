@@ -40,8 +40,10 @@ def main():
         hist = torch.bincount(rate.cnt[p.name].flatten().long(), minlength=9)
         hs = " ".join(f"{100 * h / hist.sum():.0f}" for h in hist.tolist())
         print(f"{p.name:6s}{n:3d}{max(b - a_ for a_, b in blk):5d}{L:7d}{rate.planes(p):18.3f}{np.mean(tile[p.name]):26.3f} |"
-              f"{lk.float().mean():24.1f}{mn.mean():9.1f}{RP.Layer(p, rate).cycles(n, E.OVH):14.1f} |{lk.max():8d}{lk.float().mean() / L:14.2f}  | {hs}")
-        print(f"       per image (lockstep + start bubble): mean / p50 / p95 / p99 / max = " + " / ".join(f"{v:.0f}" for v in rate.dist(p, n)))
+              f"{lk.float().mean():24.1f}{mn.mean():9.1f}{RP.Layer(p, rate, RP.SIZE_Q).cycles(n, E.OVH):14.1f} |{lk.max():8d}{lk.float().mean() / L:14.2f}  | {hs}")
+        sl = rate.carry_slack(p, n)
+        print(f"       carry wait over {len(lk)} images: {int(rate.carry_wait(p, n).sum())} cycles, minimum slack {'-' if sl.min() >= I8.NO_CARRY else int(sl.min())} cycles (wait if < 0)")
+        print("       per image (lockstep + carry wait + start bubble): mean / p50 / p95 / p99 / max = " + " / ".join(f"{v:.0f}" for v in rate.dist(p, n)))
     return 0
 
 
