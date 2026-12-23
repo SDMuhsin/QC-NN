@@ -37,7 +37,7 @@ if [ -n "$MUT" ]; then
 fi
 PE="$SRC/lpe_i8_seq.sv $SRC/lpe_mem.sv $SRC/lpe_sel.sv $SRC/lpe_i8_dsp.sv $SRC/lpe_i8_acc.sv $SRC/lpe_i8.sv $SRC/lpe_i8_chain.sv $HERE/dsp48e2_model.sv"
 RQ="$SRC/rqw_pkg.sv $SRC/rqw_mac.sv $SRC/rqw_rnd.sv $SRC/rqw_fin.sv $SRC/rqw_lane.sv"
-ENG="$SRC/eng_pg.sv $SRC/eng_col.sv $SRC/eng_res.sv $SRC/eng_fifo.sv $SRC/eng_lane.sv $SRC/eng_out.sv $SRC/eng_i8.sv"
+ENG="$SRC/eng_bcast.sv $SRC/eng_pg.sv $SRC/eng_col.sv $SRC/eng_res.sv $SRC/eng_fifo.sv $SRC/eng_lane.sv $SRC/eng_out.sv $SRC/eng_i8.sv"
 WIN=$(win_src "$SRC" "$HERE" | sed "s# $HERE/tb_win_drv.sv##")
 if [ ! -x "$WORK/obj/sim" ] || [ -n "$(find "$SRC" "$HERE/tb_eng.sv" "$HERE/dsp48e2_model.sv" -newer "$WORK/obj/sim" -print -quit)" ]; then
     "$VL" --binary --timing -j 8 -O2 -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNOPTFLAT -Wno-MULTIDRIVEN --Mdir "$WORK/obj" -o sim $G -GNPE="$NPE" -GDH="$DH" -GNBK="$NBK" $DEFS \

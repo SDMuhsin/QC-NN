@@ -107,9 +107,11 @@ module eng_col #(
     end
 
     (* ram_style = "block" *) logic [SW-1:0] mem [0:(1 << BW) * NG - 1];
+    logic [SW-1:0] mem_q;
     always_ff @(posedge clk) begin
         if (cwv) mem[{cgb, cgg}] <= cws;
-        rd_q <= mem[rd_addr];
+        mem_q <= mem[rd_addr];
+        rd_q  <= mem_q;                                  // block RAM output register: the word of rd_addr is on rd_q two cycles later
     end
 
     logic [GW-1:0] wc [NBK];

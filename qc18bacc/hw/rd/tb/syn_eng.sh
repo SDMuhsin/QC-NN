@@ -21,7 +21,7 @@ D=${QB_TB_WORK:-/tmp/${USER:-$(id -un)}/qc18bacc/rd}/syn_${L}_${2:-1}
 mkdir -p "$D"
 PE="$RTL/lpe_i8_seq.sv $RTL/lpe_mem.sv $RTL/lpe_sel.sv $RTL/lpe_i8_dsp.sv $RTL/lpe_i8_acc.sv $RTL/lpe_i8.sv $RTL/lpe_i8_chain.sv"
 RQ="$RTL/rqw_pkg.sv $RTL/rqw_mac.sv $RTL/rqw_rnd.sv $RTL/rqw_fin.sv $RTL/rqw_lane.sv"
-ENG="$RTL/eng_pg.sv $RTL/eng_col.sv $RTL/eng_res.sv $RTL/eng_fifo.sv $RTL/eng_lane.sv $RTL/eng_out.sv $RTL/eng_i8.sv"
+ENG="$RTL/eng_bcast.sv $RTL/eng_pg.sv $RTL/eng_col.sv $RTL/eng_res.sv $RTL/eng_fifo.sv $RTL/eng_lane.sv $RTL/eng_out.sv $RTL/eng_i8.sv"
 WIN=$(win_src "$RTL" "$HERE" | sed "s# $HERE/tb_win_drv.sv##")
 if [ "$TOP" = rqw_lane ]; then SRC="$RQ"; else SRC="$PE $RQ $WIN $ENG"; fi
 RD="plugin -i slang; read_verilog -lib $Y/../share/yosys/xilinx/cells_xtra.v"

@@ -25,6 +25,7 @@ module eng_res #(
     output logic [DW-1:0]   rd_q
 );
     logic [15:0]   wpix, rpix, ipix;
+    logic [DW-1:0] mem_q;
     logic [GW-1:0] wg;
     (* ram_style = "block" *) logic [DW-1:0] mem [0:NG*NPIX-1];
 
@@ -33,7 +34,8 @@ module eng_res #(
     assign res_ok = (wpix != ipix);
     always_ff @(posedge clk) begin
         if (rs_vld && rs_rdy) mem[{wpix[PB-1:0], wg}] <= rs_data;
-        rd_q <= mem[rd_addr];
+        mem_q <= mem[rd_addr];
+        rd_q  <= mem_q;                                  // block RAM output register: the word of rd_addr is on rd_q two cycles later
         if (!rst_n) begin
             wpix <= '0; rpix <= '0; ipix <= '0; wg <= '0;
         end else begin

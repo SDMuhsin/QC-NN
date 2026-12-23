@@ -56,7 +56,7 @@ module eng_lane
     output logic signed [RW-1:0]    o_y  [NL],
     output logic                    o_b  [NL]
 );
-    localparam int LATE = RQW_LATE, TD = RQW_LAT + 1;     // tag stage of the late fields' addresses = LATE; of the results = 1 + RQW_LAT
+    localparam int LATE = RQW_LATE, ED = 3, TD = RQW_LAT + ED;   // tag stage of the late fields' addresses = LATE; of the lane inputs (RAM address + ED cycles) = ED; of the results = ED + RQW_LAT
     logic             act;
     logic [BW-1:0]    lb;
     logic [GW-1:0]    g;
@@ -98,19 +98,25 @@ module eng_lane
         end
     end
 
-    // parameter RAMs (synchronous read: the data belongs to the slot of the address); the threshold RAM exists for KIND 2 only
+    // RAM reads (pixel RAM, parameter RAMs, residual store): array read, block RAM output register, then the lane input register (absorbed by the lane DSPs):
+    // the word of an address is at the lanes ED = 3 cycles later; the threshold RAM exists for KIND 2 only
     (* ram_style = "block" *) logic [NL*58-1:0] lp_mem [0:(1 << LAW)-1];
-    logic [NL*58-1:0] pq;
+    logic [NL*58-1:0] pq, pq_a, pq_b;
     logic [NL*21-1:0] tq;
     always_ff @(posedge clk) begin
         if (lp_we) lp_mem[lp_addr] <= lp_data;
-        pq <= lp_mem[{g, s}];
+        pq_a <= lp_mem[{g, s}];
+        pq_b <= pq_a;
+        pq   <= pq_b;
     end
     if (KIND == 2) begin : g_t
         (* ram_style = "block" *) logic [NL*21-1:0] tp_mem [0:(1 << LAW)-1];
+        logic [NL*21-1:0] tq_a, tq_b;
         always_ff @(posedge clk) begin
             if (tp_we) tp_mem[tp_addr] <= tp_data;
-            tq <= tp_mem[{tg[LATE], ts[LATE]}];
+            tq_a <= tp_mem[{tg[LATE], ts[LATE]}];
+            tq_b <= tq_a;
+            tq   <= tq_b;
         end
     end else begin : g_nt
         assign tq = '0;
@@ -119,6 +125,9 @@ module eng_lane
     assign res_done = tv[LATE] && tl[LATE];
 
     // lanes
+    logic [8*ACC_W-1:0] raw_r;
+    logic [8*RW-1:0]    res_r;
+    always_ff @(posedge clk) begin raw_r <= raw_q; res_r <= res_q; end
     logic signed [ACC_W-1:0] acc_l [NL];
     logic                    lv    [NL];
     logic signed [RW-1:0]    r_l   [NL];
@@ -126,11 +135,11 @@ module eng_lane
         for (int l = 0; l < NL; l++) begin
             acc_l[l] = '0; lv[l] = 1'b0; r_l[l] = '0;
             for (int k = 0; k < NS; k++) begin
-                if (int'(ts[1]) == k && k * NL + l < 8) begin
-                    acc_l[l] = raw_q[(k * NL + l) * ACC_W +: ACC_W];
-                    lv[l]    = tv[1];
+                if (int'(ts[ED]) == k && k * NL + l < 8) begin
+                    acc_l[l] = raw_r[(k * NL + l) * ACC_W +: ACC_W];
+                    lv[l]    = tv[ED];
                 end
-                if (KIND == 2 && int'(ts[LATE + 1]) == k && k * NL + l < 8) r_l[l] = res_q[(k * NL + l) * RW +: RW];
+                if (KIND == 2 && int'(ts[LATE + ED]) == k && k * NL + l < 8) r_l[l] = res_r[(k * NL + l) * RW +: RW];
             end
         end
     end
