@@ -5,6 +5,10 @@
 // (argmax over classes of logit x fscale in fp64, first maximum, as torch) against the golden class.  Reports the image interval at the output
 // (steady state: the mean over the second half of the images), the latency (first pixel in -> last logit out) and, per FIFO, the most words held
 // (tb_fmon).  PASS = every tap PASS (run_chip.sh), every logit and class equal, every image out, `err` low.
+// +define+RD_GLS: ports only (no taps, no FIFO monitors), for the functional netlist of the routed design (impl/saif.sh).
+// +define+RD_VSAIF (VCS): toggle counts of the whole DUT over the steady-state window [logits of image K done, logits of image K + N done)
+// -> SAIF +vsaif=FILE (+vsaif_from=K, default 8; +vsaif_n=N, default 8), line CHIP_VSAIF; the run goes on to the last image (CHIP_TB checks
+// the class of every image).  +images=M: only the first M images of DIR (shorter runs; with RD_GLS only, the taps expect every image).
 module tb_chip;
     logic clk = 1'b0, rst_n = 1'b0;
     always #5 clk = ~clk;
@@ -13,7 +17,18 @@ module tb_chip;
     logic [23:0] px_data;
     logic [39:0] lo_data;
     rd_chip dut (.*);
+`ifndef RD_GLS
     bind rd_fifo tb_fmon #(.N(AW + 3), .D(D)) u_mon (.clk, .lvl);
+`endif
+`ifdef RD_VSAIF
+    string  vsaif_fn;
+    integer vsaif_k, vsaif_n, vsaif_c0;
+    initial begin
+        if (!$value$plusargs("vsaif=%s", vsaif_fn)) vsaif_fn = "rd_chip_win.saif";
+        if (!$value$plusargs("vsaif_from=%d", vsaif_k)) vsaif_k = 8;
+        if (!$value$plusargs("vsaif_n=%d", vsaif_n)) vsaif_n = 8;
+    end
+`endif
 
     localparam int MAXPG = 1 << 20, MAXPX = 1 << 18, NCLS = 100;
     logic [31:0] pgm [0:MAXPG-1];
@@ -32,6 +47,7 @@ module tb_chip;
         f = $fopen({dir, "/meta.txt"}, "r");
         d = $fscanf(f, "%d %d %d\n", images, n_pg, n_px);
         $fclose(f);
+        if ($value$plusargs("images=%d", d) && d > 0 && d < images) begin n_px = n_px / images * d; images = d; end
         f = $fopen({dir, "/cls.txt"}, "r");
         for (int i = 0; i < images; i++) d = $fscanf(f, "%d %d\n", gcls[i], glab[i]);
         $fclose(f);
@@ -67,6 +83,7 @@ module tb_chip;
         end
     end
 
+`ifndef RD_GLS
     // ---- streams
     tb_tap #("stem_ob", 32) t_so (.clk, .vld(dut.u_stem.ob_vld), .rdy(dut.u_stem.ob_rdy), .data(dut.u_stem.ob_data));
     for (genvar g = 0; g < 8; g++) begin : g_sy
@@ -118,6 +135,8 @@ module tb_chip;
         tb_tap #("b7c2_or", 136, p) t (.clk, .vld(dut.u_b7.u_c2.or_vld[p]), .rdy(dut.u_b7.u_c2.or_rdy[p]), .data(dut.u_b7.u_c2.or_data[p]));
     end
 
+`endif
+
     // ---- logits: class per image
     real    best;
     integer bj, last_prog = 0, idle = 0;
@@ -134,6 +153,15 @@ module tb_chip;
                 else $display("CLASS MISMATCH image %0d: %0d exp %0d", nlo, bj, gcls[nlo]);
                 if (bj == glab[nlo]) nacc = nacc + 1;
                 nlo = nlo + 1;
+`ifdef RD_VSAIF
+                if (nlo == vsaif_k + 1) begin $set_toggle_region(tb_chip.dut); $toggle_start; vsaif_c0 = cyc; end
+                if (nlo == vsaif_k + vsaif_n + 1) begin
+                    $toggle_stop;
+                    $toggle_report(vsaif_fn, 1.0e-12, "tb_chip.dut");
+                    $display("CHIP_VSAIF %0s images %0d .. %0d cycles %0d .. %0d (%0d, %0.1f per image) class equal %0d of %0d, err %b", vsaif_fn,
+                             vsaif_k, vsaif_k + vsaif_n, vsaif_c0, cyc, cyc - vsaif_c0, real'(cyc - vsaif_c0) / vsaif_n, ncls_ok, nlo, err);
+                end
+`endif
             end
         end
         if (nlo + ip != last_prog) begin last_prog = nlo + ip; idle = 0; end else idle = idle + 1;
