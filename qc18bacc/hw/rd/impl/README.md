@@ -14,7 +14,10 @@
 Launch (two strategies on two hosts; run names `<RUN>_<strategy>`):
 
     qc18bacc/hw/rd/impl/launch.sh -c <commit> -r <RUN> -H 09:dflt,10:explore -t <top> -f "<repo patterns> gen/<top>.sv" \
-        -x <xdc> -F '*/u_eng/*' -g <local generated top.sv> [-S gen/<file>.saif:<scope>]
+        -x <xdc> -F '*/u_eng/*' -g <local generated top.sv> [-S gen/<file>.saif:<scope>] [-p <period ns>]
+
+Clock period: `chip_ooc.xdc` (full chip `rd_chip`, OOC) takes its period from the Tcl variable `::RD_PERIOD` (default 7.000; I/O budget = half a
+period); `-p <ns>` sets it (run.cfg `CFG(period)`, a `clock period` line in VERSION, `period` in status.txt = the constrained clock's PERIOD).
 
 Resume after a crash, reboot or dropped session: `qc18bacc/hw/rd/impl/launch.sh -R -r <run> -H NN`.  Reports only (e.g. new report code on an existing routed run): `launch.sh -c <commit> -r <new run> -H NN:<strategy> -D <TAU_ROOT>/<run>/postroute.dcp -F <focus>`.
 Watch: `qc18bacc/hw/rd/impl/status.sh NN:<run> ...`.  Mirror: `qc18bacc/hw/rd/impl/fetch.sh NN <run> [-d]`.

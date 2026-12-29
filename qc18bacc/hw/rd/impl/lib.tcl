@@ -15,7 +15,7 @@ proc cfg_files {} {
 }
 
 # ---- status
-set ST_KEYS {run host version strategy top step state verdict updated wns whs unrouted route_errors w35_447 hardblock_warn clb_pct lut ff b36 dsp power_w power_src}
+set ST_KEYS {run host version strategy top period step state verdict updated wns whs unrouted route_errors w35_447 hardblock_warn clb_pct lut ff b36 dsp power_w power_src}
 proc st_load {} {
     global ST CFG
     array set ST {}
@@ -78,6 +78,7 @@ proc route_counts {} {
 }
 proc st_metrics {step} {
     global ST
+    if {![catch {get_property PERIOD [lindex [get_clocks] 0]} p] && $p ne ""} { st_set period $p }   ;# constrained period (launch.sh -p / xdc default)
     if {$step in {synth opt}} { return }
     st_set wns [timing_wns] whs [timing_whs]
     if {$step in {place postroute}} { st_util }

@@ -1,5 +1,5 @@
 # Resumable Vivado implementation flow (batch):  vivado -mode batch -source src/qc18bacc/hw/rd/impl/flow.tcl -tclargs <run dir>
-# The run dir holds run.cfg (CFG array: top part files xdc mode strategy jobs focus saif saif_strip), VERSION, src/ (the shipped tree) and gen/
+# The run dir holds run.cfg (CFG array: top part files xdc mode strategy jobs focus saif saif_strip period), VERSION, src/ (the shipped tree) and gen/
 # (generated inputs).  Steps synth opt place physopt route postroute each end with <step>.dcp and then the marker
 # done/<step> (written after write_checkpoint returns, holding the dcp size); reports and power add only markers.  A relaunch skips every step with a valid marker and opens the newest checkpoint,
 # so a crash, reboot or kill costs at most the step that was running.  status.txt is rewritten after every step (impl/lib.tcl).
@@ -10,6 +10,8 @@ cd $RUN
 set IMPL [file dirname [file normalize [info script]]]
 source run.cfg
 if {![info exists CFG(from_dcp)]} { set CFG(from_dcp) "" }
+# CFG(period) non-empty (launch.sh -p): clock period in ns for xdc files that read ::RD_PERIOD (e.g. impl/chip_ooc.xdc; their default otherwise)
+if {[info exists CFG(period)] && $CFG(period) ne ""} { set ::RD_PERIOD $CFG(period) }
 source $IMPL/lib.tcl
 source $IMPL/strat/$CFG(strategy).tcl
 set_param general.maxThreads $CFG(jobs)

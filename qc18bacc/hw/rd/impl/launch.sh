@@ -1,7 +1,7 @@
 #!/bin/bash
 # Ships committed code to build hosts and starts detached implementation runs (impl/run.sh -> impl/flow.tcl), or resumes them.
 #   new:     launch.sh -c COMMIT -r RUN -H HOSTS -t TOP -f "PATTERNS" -x "XDC" [-m ooc|default] [-F FOCUS] [-S SAIF:STRIP] [-j JOBS]
-#                      [-a "DIRS"] [-g LOCAL_FILE]... [-o REPO_PATH]... [-X STEP] [-T TRIES] [-y]
+#                      [-a "DIRS"] [-g LOCAL_FILE]... [-o REPO_PATH]... [-p PERIOD_NS] [-X STEP] [-T TRIES] [-y]
 #   reports: launch.sh -c COMMIT -r RUN -H NN:STRATEGY -D DCP [-F FOCUS] [-S SAIF:STRIP] [-g ..] [-o ..]   (reports + power from a routed dcp
 #                      on that host, e.g. $TAU_ROOT/<run>/postroute.dcp; no implementation step)
 #   resume:  launch.sh -R -r RUN -H NN [-X STEP] [-T TRIES]   (relaunches the runner on an existing run dir: it continues from the newest valid checkpoint)
@@ -10,22 +10,24 @@
 # (commit, md5 of every generated / overlay file).  -o REPO_PATH overlays a working-tree file that is not committed yet: marked UNCOMMITTED in
 # VERSION (development only).  PATTERNS / XDC paths: repo-relative or gen/<name>.  FOCUS = cell pattern of the in-design worst-200 report
 # (e.g. */u_eng/*).  -X STEP: the session ends after STEP.  -T TRIES: Vivado sessions per runner start (run.sh RD_TRIES, default 3).
+# -p PERIOD_NS: clock period for xdc files that read ::RD_PERIOD (impl/chip_ooc.xdc; default 7.000 there), in run.cfg, VERSION and status.
 # Host checks: MemAvailable >= 16 GB and /tmp free >= 15 GB unless -y.  Account, hosts, paths: site.cfg.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/tau.sh"
 REPO=$(git -C "$HERE" rev-parse --show-toplevel)
-STOP= TRIES=3 COMMIT= RUN= HOSTS= TOP=- FILES= XDC= MODE=ooc FOCUS= SAIF= JOBS=8 DIRS=qc18bacc/hw/rd FORCE=0 RESUME=0 DCP=
+STOP= TRIES=3 COMMIT= RUN= HOSTS= TOP=- FILES= XDC= MODE=ooc FOCUS= SAIF= JOBS=8 DIRS=qc18bacc/hw/rd FORCE=0 RESUME=0 DCP= PERIOD=
 GENS=() OVL=()
-usage() { sed -n 2,14p "$0"; exit 2; }
-while getopts "c:r:H:t:f:x:m:F:S:j:a:g:o:X:T:D:yR" o; do
+usage() { sed -n 2,15p "$0"; exit 2; }
+while getopts "c:r:H:t:f:x:m:F:S:j:a:g:o:p:X:T:D:yR" o; do
     case $o in
         c) COMMIT=$OPTARG ;; r) RUN=$OPTARG ;; H) HOSTS=$OPTARG ;; t) TOP=$OPTARG ;; f) FILES=$OPTARG ;; x) XDC=$OPTARG ;; m) MODE=$OPTARG ;;
-        F) FOCUS=$OPTARG ;; S) SAIF=$OPTARG ;; j) JOBS=$OPTARG ;; a) DIRS=$OPTARG ;; g) GENS+=("$OPTARG") ;; o) OVL+=("$OPTARG") ;;
+        F) FOCUS=$OPTARG ;; S) SAIF=$OPTARG ;; j) JOBS=$OPTARG ;; a) DIRS=$OPTARG ;; g) GENS+=("$OPTARG") ;; o) OVL+=("$OPTARG") ;; p) PERIOD=$OPTARG ;;
         X) STOP=$OPTARG ;; T) TRIES=$OPTARG ;; D) DCP=$OPTARG ;; y) FORCE=1 ;; R) RESUME=1 ;; *) usage ;;
     esac
 done
 [ -n "$RUN" ] && [ -n "$HOSTS" ] || usage
+if [ -n "$PERIOD" ] && ! [[ $PERIOD =~ ^[0-9]+(\.[0-9]+)?$ ]]; then echo "-p $PERIOD: give the clock period in ns, e.g. 6.300"; exit 2; fi
 start() {   # host, run dir: detached runner
     tssh "$1" "cd $2 && (RD_STOP_AFTER=$STOP RD_TRIES=$TRIES setsid nohup bash src/qc18bacc/hw/rd/impl/run.sh $2 >> runner.out 2>&1 < /dev/null &); sleep 5; tail -n 2 $2/runner.log" \
         || echo "tau$1: ssh returned $? (the runner may still be up: status.sh)"
@@ -57,6 +59,7 @@ for hs in "${HL[@]}"; do
         echo "commit $HASH run $R strategy $s top $TOP mode $MODE ($(git -C "$REPO" log -1 --format=%s "$HASH" | cut -c1-80))"
         echo "launched $(date -u '+%F %T') UTC from $(hostname)"
         if [ -n "$DCP" ]; then echo "reports only from $DCP"; fi
+        if [ -n "$PERIOD" ]; then echo "clock period $PERIOD ns (-p)"; fi
         for g in "${GENS[@]}"; do echo "gen/$(basename "$g") md5 $(md5sum "$g" | cut -c1-32)"; done
         for v in "${OVL[@]}"; do echo "UNCOMMITTED overlay $v md5 $(md5sum "$REPO/$v" | cut -c1-32)"; done
     } > "$P/VERSION"
@@ -75,6 +78,7 @@ for hs in "${HL[@]}"; do
         echo "set CFG(saif) {${SAIF%%:*}}"
         echo "set CFG(saif_strip) {$STRIP}"
         echo "set CFG(from_dcp) {$DCP}"
+        echo "set CFG(period) {$PERIOD}"
     } > "$P/run.cfg"
     D=$TAU_ROOT/$R
     chk=$(tssh "$h" "awk '/MemAvailable/{print int(\$2/1048576)}' /proc/meminfo; df -BG --output=avail /tmp | tail -1 | tr -dc 0-9; echo; pgrep -c vivado || true")
