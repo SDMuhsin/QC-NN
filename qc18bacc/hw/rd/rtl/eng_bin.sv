@@ -43,6 +43,7 @@ module eng_bin #(
     parameter int NG      = COUT / 8,
     parameter int GWG     = $clog2(NG),
     parameter int GWK     = 4,
+    parameter bit LP_DIST = rq_pkg::RQ_LP_DIST,
     parameter int NS      = (8 + NL - 1) / NL,
     parameter int SB      = (NS > 1) ? $clog2(NS) : 1,
     parameter int LAW     = GWK + SB,
@@ -185,7 +186,7 @@ module eng_bin #(
             assign perr[p]    = 1'b0;
         end else begin : g_r
         eng_bl #(.NL(NL), .ACC_W(ACC_W), .RW(RW), .DH(DH), .GWK(GWK), .GWG(GWG), .PXT(XT), .HAS_RES(HAS_RES), .HAS_B(HAS_B),
-                 .RMODE(RMODE), .OMODE(OMODE), .DG(DG)) u_bl (
+                 .RMODE(RMODE), .OMODE(OMODE), .DG(DG), .LP_DIST(LP_DIST)) u_bl (
             .clk, .rst_n, .cfg_g0(GWG'(cfg_gbase[p])), .cfg_nout(cfg_nout[p]), .pix_start(start), .ok_start(ok_s[p]), .o_vld(o_vld[p]), .o_sum(o_sum[p]),
             .lp_we(we_q[0][2 * NPE + p]), .lp_addr, .lp_data, .tp_we(we_q[0][3 * NPE + p]), .tp_addr, .tp_data,
             .rs_vld(rs_vld[p]), .rs_data(rs_data[p]), .rs_rdy(rs_rdy[p]), .or_vld(or_vld[p]), .or_data(or_data[p]), .or_rdy(or_rdy[p]), .ob_vld(), .ob_data(), .ob_rdy(1'b1), .in_room(),

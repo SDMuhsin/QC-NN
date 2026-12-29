@@ -24,6 +24,7 @@ module eng_bl #(
     parameter int RMODE   = 0,
     parameter int OMODE   = 0,
     parameter int DG      = 16,
+    parameter bit LP_DIST = rq_pkg::RQ_LP_DIST, // lane parameter RAMs: 1 distributed, 0 block RAM
     parameter int NS      = (8 + NL - 1) / NL,
     parameter int SB      = (NS > 1) ? $clog2(NS) : 1,
     parameter int LAW     = GWK + SB,
@@ -109,7 +110,7 @@ module eng_bl #(
     logic signed [RW-1:0] o_y [NL];
     logic [PXT+GWK-1:0]   res_addr;
     logic [8*RW-1:0]      res_q;
-    eng_lq #(.LANE(1), .OMODE(OMODE), .RMODE(RMODE), .NL(NL), .GW(GWK), .PB(PXT), .ACC_W(ACC_W), .RW(RW), .DIST(LAW <= 6)) u_lq (
+    eng_lq #(.LANE(1), .OMODE(OMODE), .RMODE(RMODE), .NL(NL), .GW(GWK), .PB(PXT), .ACC_W(ACC_W), .RW(RW), .DIST(LP_DIST)) u_lq (
         .clk, .rst_n, .go, .g(ek[rp]), .s, .x(ex[rp]), .last(last_slot && int'(ek[rp]) == int'(cfg_nout) - 1), .raw_q, .lp_we, .lp_addr, .lp_data, .tp_we, .tp_addr, .tp_data,
         .res_addr, .res_q, .res_done, .o_v, .o_g, .o_s, .o_x, .o_lv, .o_y, .o_b);
 
