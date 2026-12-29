@@ -9,7 +9,7 @@
 //   y, b = rq_lane(acc, sgn, bias, m, sel, T), omode 0: y = sat16, b = y > T
 // Schedule: a 3 x 3 window column step every PP cycles (33 steps per output row: column 0 preload + 32 pixels), so a pixel every PP cycles and
 // 33 PP cycles per row; NLG = ceil(8 / PP) rq_lanes per group take a pixel's 64 sums in PP slots (24 lanes at PP 3).  The ring holds rows O - 1 .. O + 2
-// of output row O: a new input row is written only when its ring row is free (input back-pressure px_rdy), an output row starts when its rows are in.
+// of output row O: a new input row is written only when its ring row is free (input back-pressure px_rdy, registered), an output row starts when its rows are in.
 // A pixel is started only with a free slot (credit) in every output FIFO, so the lane results never wait.  Reset: counters, credits, valid bits only.
 module rd_stem #(
     parameter int                 PP   = 3,
@@ -45,23 +45,25 @@ module rd_stem #(
     logic [23:0] q_w;
     logic [6:0]  a_w;
     logic        we_w;
+    logic [2:0]  ahead;                          // rw - ro (0 .. 3: a row is written only while ahead <= 2, read only once written)
     (* ram_style = "distributed" *) logic [23:0] ring [128];
-    wire  [15:0] ahead = rw - ro;
-    assign px_rdy = rst_n && !ahead[15] && ahead <= 16'd2;
+    wire         row_w   = px_vld && px_rdy && wx == 5'd31;
+    wire         row_r;                          // output row ro done (reader below)
+    wire  [2:0]  ahead_n = ahead + 3'(row_w) - 3'(row_r);
     always_ff @(posedge clk) begin
         for (int c = 0; c < 3; c++) q_w[8 * c +: 8] <= LUT[8 * (256 * c + int'(px_data[8 * c +: 8])) +: 8];
         a_w <= {rw[1:0], wx};
         if (we_w) ring[a_w] <= q_w;
     end
     always_ff @(posedge clk) begin
-        if (!rst_n) begin rw <= '0; wx <= '0; we_w <= 1'b0; rwd <= '0; end
+        if (!rst_n) begin rw <= '0; wx <= '0; we_w <= 1'b0; rwd <= '0; ahead <= '0; px_rdy <= 1'b0; end
         else begin
-            we_w <= px_vld && px_rdy;
-            rwd  <= rw;
-            if (px_vld && px_rdy) begin
-                wx <= wx + 5'd1;
-                if (wx == 5'd31) rw <= rw + 16'd1;
-            end
+            we_w   <= px_vld && px_rdy;
+            rwd    <= rw;
+            ahead  <= ahead_n;
+            px_rdy <= ahead_n <= 3'd2;               // registered output: the condition of the next cycle's (rw, ro)
+            if (px_vld && px_rdy) wx <= wx + 5'd1;
+            if (row_w) rw <= rw + 16'd1;
         end
     end
 
@@ -73,6 +75,7 @@ module rd_stem #(
     wire  [15:0] need = rwd - ro;                // input rows complete beyond ro
     wire         row_in = !need[15] && (ry == 5'd31 ? need >= 16'd1 : need >= 16'd2);
     wire         go   = (ph == '0) && (st == '0 ? row_in : cred_ok);
+    assign row_r = go && st == 6'd32;
     logic [23:0] win [3][3];                     // [window row][column: 0 = x - 1, 1 = x, 2 = x + 1]
     logic [23:0] col [3];
     always_comb
@@ -96,10 +99,8 @@ module rd_stem #(
         else begin
             e1 <= go && st != '0;
             if (go || ph != '0) ph <= (int'(ph) == PP - 1) ? '0 : ph + 1'b1;
-            if (go) begin
-                if (st == 6'd32) begin st <= '0; ro <= ro + 16'd1; end
-                else st <= st + 6'd1;
-            end
+            if (go) st <= (st == 6'd32) ? '0 : st + 6'd1;
+            if (row_r) ro <= ro + 16'd1;
         end
     end
 
@@ -123,9 +124,14 @@ module rd_stem #(
         if (e2) for (int c = 0; c < 64; c++) acc[c] <= 13'(part[c][0]) + 13'(part[c][1]) + 13'(part[c][2]);
     end
 
-    // ---------------------------------------------------------------- lanes: NLG per group, slot s takes channel 8 g + NLG s + l
-    logic [PP-1:0] sv;                           // one-hot slot of the pixel at the lane inputs
-    logic [$clog2(PP)-1:0] sl, sd [RQ_LAT + 1];
+    // ---------------------------------------------------------------- lanes: NLG per group, slot s takes channel lch(g, l, s)
+    // Lane inputs are registered from per-lane constant tables indexed by the one-hot slot sv (one LUT level, constant indices only), one cycle
+    // before the lane: the rq_mac DSP then takes A (m) from a register (AREG) and B (x = bias +- acc) after one adder.
+    function automatic int lch(int g, int l, int s);   // channel of lane l of group g in slot s (beyond 8 g + 7: repeats 8 g + 7, not assembled)
+        return (NLG * s + l > 7) ? 8 * g + 7 : 8 * g + NLG * s + l;
+    endfunction
+    (* max_fanout = 64 *) logic [PP-1:0] sv;     // one-hot slot of the pixel registered into the lane inputs this cycle (replicated per lane group)
+    logic [$clog2(PP)-1:0] sl, sd [RQ_LAT + 1];  // sd[0], vd[0]: slot / valid at the lane inputs
     logic          vd [RQ_LAT + 1];
     always_comb begin
         sl = '0;
@@ -138,8 +144,10 @@ module rd_stem #(
             sv <= PP'({sv, e2});
         end
     end
-    assign sd[0] = sl;
-    assign vd[0] = |sv;
+    always_ff @(posedge clk) begin
+        sd[0] <= sl;
+        vd[0] <= rst_n && |sv;
+    end
     for (genvar k = 0; k < RQ_LAT; k++) begin : g_sd
         always_ff @(posedge clk) begin
             sd[k + 1] <= sd[k];
@@ -150,25 +158,29 @@ module rd_stem #(
     logic               lb [8][NLG];
     for (genvar g = 0; g < 8; g++) begin : g_g
         for (genvar l = 0; l < NLG; l++) begin : g_l
-            logic signed [12:0] a;
+            logic signed [12:0] a;                       // early fields, registered
             logic               sg;
             logic signed [15:0] bi, tt;
             logic [27:0]        mm;
             logic [3:0]         se;
-            always_comb begin
-                int c, cl;
-                c  = 8 * g + NLG * int'(sl) + l;
-                cl = 8 * g + NLG * int'(sd[RQ_LATE]) + l;
-                if (c > 8 * g + 7) c = 8 * g + 7;
-                if (cl > 8 * g + 7) cl = 8 * g + 7;
-                a  = acc[c];
-                sg = SGN[c];
-                bi = BIAS[16 * c +: 16];
-                mm = M[28 * c +: 28];
-                se = SEL[4 * cl +: 4];
-                tt = T[16 * cl +: 16];
+            always_ff @(posedge clk)
+                for (int s = 0; s < PP; s++)
+                    if (sv[s]) begin
+                        a  <= acc[lch(g, l, s)];
+                        sg <= SGN[lch(g, l, s)];
+                        bi <= BIAS[16 * lch(g, l, s) +: 16];
+                        mm <= M[28 * lch(g, l, s) +: 28];
+                    end
+            always_comb begin                            // late fields, from the slot RQ_LATE cycles after the lane inputs
+                se = '0;
+                tt = '0;
+                for (int s = 0; s < PP; s++)
+                    if (int'(sd[RQ_LATE]) == s) begin
+                        se = SEL[4 * lch(g, l, s) +: 4];
+                        tt = T[16 * lch(g, l, s) +: 16];
+                    end
             end
-            rq_lane u_lane (.clk, .rst_n, .vld(|sv), .acc(20'(a)), .sgn(sg), .bias(bi), .m(mm), .sel(se), .h(16'sd0), .sv(17'sd0), .rmode(2'd0), .omode(2'd0),
+            rq_lane u_lane (.clk, .rst_n, .vld(vd[0]), .acc(20'(a)), .sgn(sg), .bias(bi), .m(mm), .sel(se), .h(16'sd0), .sv(17'sd0), .rmode(2'd0), .omode(2'd0),
                             .t(tt), .vld_o(), .y_o(ly[g][l]), .b_o(lb[g][l]));
         end
     end
@@ -180,12 +192,14 @@ module rd_stem #(
     wire  [$clog2(PP)-1:0] so = sd[RQ_LAT];
     always_ff @(posedge clk) begin
         if (vd[RQ_LAT])
-            for (int g = 0; g < 8; g++)
-                for (int l = 0; l < NLG; l++)
-                    if (NLG * int'(so) + l < 8) begin
-                        yw[g][17 * (NLG * int'(so) + l) +: 17] <= ly[g][l];
-                        bw[8 * g + NLG * int'(so) + l] <= lb[g][l];
-                    end
+            for (int s = 0; s < PP; s++)
+                if (int'(so) == s)
+                    for (int g = 0; g < 8; g++)
+                        for (int l = 0; l < NLG; l++)
+                            if (NLG * s + l < 8) begin
+                                yw[g][17 * (NLG * s + l) +: 17] <= ly[g][l];
+                                bw[8 * g + NLG * s + l] <= lb[g][l];
+                            end
     end
     always_ff @(posedge clk) wr_px <= rst_n && vd[RQ_LAT] && int'(so) == PP - 1;
     logic [CW-1:0] cy [8], cb;

@@ -44,6 +44,7 @@ module win
     localparam int LAW   = 2 + lg(W) + lg(NB) + lg(INB / IW);
     localparam int OXB   = lg1(WO);
     localparam int PAW   = 1 + lg(WO) + lg(NC) + lg(NP);
+    localparam int PW    = (K == 3) ? 288 : 32 * NB;      // stored patch bits: 1x1 patches hold NB slices, the rest is zero (win_fmt)
     localparam int NG    = (NPE + GRP - 1) / GRP;
 
     // ---- input ring and patch former
@@ -124,7 +125,7 @@ module win
     // ---- per-PE patch buffers
     for (genvar p = 0; p < NPE; p++) begin : g_pe
         localparam int G = p / GRP;
-        win_pbuf #(.WO(WO), .NC(NC), .NP(NP), .AHEAD(AHEAD)) u_pb (
+        win_pbuf #(.WO(WO), .NC(NC), .NP(NP), .AHEAD(AHEAD), .PW(PW)) u_pb (
             .clk, .we(wg_we[G]), .waddr(wg_addr[G]), .wdata(wg_data[G]), .bank(rp_bank[G]), .ox(rp_ox[G]),
             .a_sel(a_sel[p]), .a_plane(a_plane[p]), .a_in(a_in[p]));
     end
