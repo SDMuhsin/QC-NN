@@ -180,15 +180,15 @@ module rd_cls #(
         w2 <= w1;
         x2 <= pqr;
     end
-    logic signed [14:0] pr [32];
-    logic signed [19:0] ps;
+    logic signed [SW-1:0] pr [32];                  // products at the full sum width (no sign extension between the stages)
+    logic signed [SW-1:0] ps;
     logic signed [31:0] fac;
     always_ff @(posedge clk) begin
-        for (int n = 0; n < 32; n++) pr[n] <= $signed(w2[8 * n +: 8]) * $signed({1'b0, x2[n]});
+        for (int n = 0; n < 32; n++) pr[n] <= SW'($signed(w2[8 * n +: 8])) * SW'($signed({1'b0, x2[n]}));
         begin
-            logic signed [19:0] s;
+            logic signed [SW-1:0] s;
             s = '0;
-            for (int n = 0; n < 32; n++) s = s + 20'(pr[n]);
+            for (int n = 0; n < 32; n++) s = s + pr[n];
             ps <= s;
         end
     end

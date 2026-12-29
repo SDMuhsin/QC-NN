@@ -35,9 +35,18 @@ module rd_chip
     logic        ev [NE], er [NE], eru [NE];
     logic [31:0] ed [NE];
     rd_pgd #(.NE(NE)) u_pgd (.clk, .rst_n(rs[0]), .pg_vld, .pg_data, .pg_rdy, .e_vld(ev), .e_data(ed), .e_rdy(er));
-    always_comb begin
-        run = 1'b1;
-        for (int e = 0; e < NE; e++) run &= eru[e];
+    // run: every engine's flag registered where it leaves the engine, then the AND registered (load-time only: latency is free); run and px_rdy see
+    // registers only
+    logic eru_r [NE];
+    always_ff @(posedge clk) begin
+        if (!rs[0]) begin
+            run <= 1'b0;
+            for (int e = 0; e < NE; e++) eru_r[e] <= 1'b0;
+        end else begin
+            for (int e = 0; e < NE; e++) eru_r[e] <= eru[e];
+            run <= 1'b1;
+            for (int e = 0; e < NE; e++) if (!eru_r[e]) run <= 1'b0;
+        end
     end
 
     // ---------------------------------------------------------------- stem
@@ -125,9 +134,15 @@ module rd_chip
     rd_cls #(.NPX(B7C2.h * B7C2.w), .NC(B7C2.cout)) u_cls (.clk, .rst_n(rs[2 + rd_cfg::E_CLS]), .pg_vld(ev[rd_cfg::E_CLS]), .pg_data(ed[rd_cfg::E_CLS]),
         .pg_rdy(er[rd_cfg::E_CLS]), .run(eru[rd_cfg::E_CLS]), .in_vld(c_vld[0]), .in_data(c_data[0]), .in_rdy(c_rdy[0]), .lo_vld, .lo_data, .lo_rdy);
 
-    // ---------------------------------------------------------------- error flag (sticky)
+    // ---------------------------------------------------------------- error flag (sticky): each block's flag registered at the block, then the OR
+    logic eb_r [8];
     always_ff @(posedge clk) begin
-        if (!rs[0]) err <= 1'b0;
-        else err <= err | (|{eb[0], eb[1], eb[2], eb[3], eb[4], eb[5], eb[6], eb[7]});
+        if (!rs[0]) begin
+            err <= 1'b0;
+            for (int k = 0; k < 8; k++) eb_r[k] <= 1'b0;
+        end else begin
+            for (int k = 0; k < 8; k++) eb_r[k] <= eb[k];
+            for (int k = 0; k < 8; k++) if (eb_r[k]) err <= 1'b1;
+        end
     end
 endmodule

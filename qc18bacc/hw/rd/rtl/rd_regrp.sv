@@ -17,7 +17,7 @@ module rd_regrp #(
     parameter int              DL = 4,
     parameter int              DQ = 16,
     parameter int              LQ = 1,
-    parameter string           SQ = "distributed",
+    parameter int              SQ = rd_pkg::RS_DIST,          // RAM style code of the output FIFOs (rd_pkg::fstyle)
     parameter int              QAW = $clog2(DQ)
 ) (
     input  logic          clk,

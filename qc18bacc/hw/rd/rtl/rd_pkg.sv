@@ -17,12 +17,14 @@ package rd_pkg;
 
     // RAM of a link FIFO of d words of w b: LUTRAM up to 64 deep; block RAM for narrow words up to 1,024 deep (one or two B36); else ultra RAM
     // (unused by the engines; 72 b x 4,096 per URAM), read latency 2 with the RAM output register
-    function automatic string fstyle(int w, int d);
-        if (d <= 64) return "distributed";
-        if (d <= 1024 && w <= 72) return "block";
-        return "ultra";
+    // (integer codes, not strings: rd_fifo selects a RAM declaration with a literal ram_style attribute per code)
+    localparam int RS_DIST = 0, RS_BLOCK = 1, RS_ULTRA = 2;
+    function automatic int fstyle(int w, int d);
+        if (d <= 64) return RS_DIST;
+        if (d <= 1024 && w <= 72) return RS_BLOCK;
+        return RS_ULTRA;
     endfunction
     function automatic int flat(int w, int d);
-        return fstyle(w, d) == "distributed" ? 1 : 2;
+        return fstyle(w, d) == RS_DIST ? 1 : 2;
     endfunction
 endpackage
