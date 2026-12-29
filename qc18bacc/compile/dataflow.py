@@ -278,12 +278,17 @@ def run(prog, x, dev="cuda", Ws=None):
     return head(prog, bf, dev), stats
 
 
-def head(prog, bf, dev):
+def head_int(prog, bf, dev):
+    """integer logits of the head (pool, FC int32 + bias), before the per-class fp64 scale."""
     h = prog.head
     last = prog.passes[-1]
     s = bf.read("S", last.Hout * last.Wout, last.cout)
     pq, _ = P.lane_w(s.clamp(min=0).sum(1), col(h["pool_m0"]).to(dev), col(h["pool_sh"]).to(dev), mode="u8")
-    return (igemm(F.linear, pq, h["fW8"]) + h["fbq"]).double() * h["fscale"]
+    return igemm(F.linear, pq, h["fW8"]) + h["fbq"]
+
+
+def head(prog, bf, dev):
+    return head_int(prog, bf, dev).double() * prog.head["fscale"]
 
 
 def load_image(prog, bf, x, dev):

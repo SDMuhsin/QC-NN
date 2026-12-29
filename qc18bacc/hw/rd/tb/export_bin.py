@@ -109,94 +109,102 @@ def gen_words(v):
     return EE.group_words(v, RWB)
 
 
-@torch.no_grad()
-def export(a, prog, val, dev):
-    p = next(q for q in prog.passes if q.name == a.layer)
-    assert p.k and p.inb == 1 and p.kind in OMODE, "binary conv pass expected"
+def pe_words(v, info, rw=RWB):
+    """per PE (info: (g0, nout) of every PE) the group words of the map v [N, L, C] the PE owns: pixel raster order, the PE's groups ascending."""
+    words = EE.group_words(v, rw)
+    ng, npx = v.shape[2] // 8, v.shape[0] * v.shape[1]
+    return [[words[i * ng + g0 + k] for i in range(npx) for k in range(nout)] for g0, nout in info]
+
+
+def kinds(p):
+    """(has_res, has_y, has_b) of the binary pass p: residual input (c2), integer output stream (sc, c2), binary output map (c1, c2 with a threshold)."""
+    return p.kind == "bc2", p.kind in ("bsc", "bc2"), p.kind == "bc1" or (p.kind == "bc2" and p.p["T"] is not None)
+
+
+def engine(p, W8, npe=None, nl=None, fault=None):
+    """eng_bin of the binary pass p: (generics, program image, per-PE (g0, nout), binrate plan); PE count = rdpipe's at T 3,628 unless npe, lanes per PE = the plan's unless nl."""
+    _, n, blk = E.layer_split(p, npe)
+    pl = B.plan_of(p, n, nl)
+    lanes = None if p.kind == "bc1" else lane_rows(p)
+    if fault == "lane_row":
+        c = p.cout // 2
+        lanes[c] = lanes[c + 1]
+    img, info = program_image(p, W8, blk, pl.period, pl.nl, lanes, fault)
+    assert max(i[1] for i in info) == pl.nout
+    has_res, has_y, has_b = kinds(p)
+    gens = dict(NPE=n, K=p.k, S=p.stride, W=p.Win, H=p.Hin, NB=p.cin // 32, COUT=p.cout, NL=max(pl.nl, 1), DH=pl.dh, DG=pl.dg, NOB=pl.nob, PXT=pl.nob.bit_length() - 1,
+                GWK=pl.gwk, HAS_RES=int(has_res), HAS_Y=int(has_y), HAS_B=int(has_b), OMODE=OMODE[p.kind], RMODE=rmode(p))
+    return gens, img, info, pl
+
+
+def ob_words(p, bf):
+    """golden `ob` words of the binary pass p after it ran on the buffers bf (None: the pass has no binary output map)."""
+    return EE.plane_words(bf.read("B2" if p.kind == "bc1" else "B1", p.Hout * p.Wout, p.cout)[:, None]) if kinds(p)[2] else None
+
+
+def run_to(prog, p, x, dev):
+    """(buffers after every pass before p ran on the images x, PEWeights of every pass)."""
     Ws = {q.name: D.PEWeights(q, dev) for q in prog.passes if q.k}
-    idx = [int(v) for v in a.images_idx.split(",")] if a.images_idx else list(range(a.images))
-    assert all(0 <= i < len(val[0]) for i in idx), f"--images-idx outside the {len(val[0])} images of the split"
-    x = val[0][idx]
-    N, L, Li = len(x), p.Hout * p.Wout, p.Hin * p.Win
-    bf = D.Bufs(N, dev)
+    bf = D.Bufs(len(x), dev)
     D.load_image(prog, bf, x, dev)
     for q in prog.passes:
         if q is p:
             break
         D.do_pass(prog, q, bf, Ws, dev, {})
+    return bf, Ws
+
+
+def image_idx(a, val):
+    idx = [int(v) for v in a.images_idx.split(",")] if a.images_idx else list(range(a.images))
+    assert all(0 <= i < len(val[0]) for i in idx), f"--images-idx outside the {len(val[0])} images of the split"
+    return idx
+
+
+@torch.no_grad()
+def export(a, prog, val, dev):
+    p = next(q for q in prog.passes if q.name == a.layer)
+    assert p.k and p.inb == 1 and p.kind in OMODE, "binary conv pass expected"
+    idx = image_idx(a, val)
+    N, L, Li = len(idx), p.Hout * p.Wout, p.Hin * p.Win
+    bf, Ws = run_to(prog, p, val[0][idx], dev)
     planes = D.nchw(bf.read(p.src, Li, p.cin), p.Hin, p.Win).to(torch.uint8)[:, None].cpu().numpy()
     res = bf.read("S", L, p.cout).clone() if p.kind == "bc2" else None
     D.do_pass(prog, p, bf, Ws, dev, {})
-    U, n, blk = E.layer_split(p, a.npe)
-    pl = B.plan_of(p, n, a.nl)
-    period, nl, dh = pl.period, pl.nl, pl.dh
-    lanes = None if p.kind == "bc1" else lane_rows(p)
-    if a.fault == "lane_row":
-        c = p.cout // 2
-        lanes[c] = lanes[c + 1]
-    img, info = program_image(p, Ws[p.name], blk, period, nl, lanes, a.fault)
-    has_b = p.kind == "bc1" or (p.kind == "bc2" and p.p["T"] is not None)
-    has_y = p.kind in ("bsc", "bc2")
-    assert max(i[1] for i in info) == pl.nout
+    gens, img, info, pl = engine(p, Ws[p.name], a.npe, a.nl, a.fault)
+    _, has_y, _ = kinds(p)
     w = lambda name, lines: open(os.path.join(a.out, name), "w").write("\n".join(lines) + "\n")
     os.makedirs(a.out, exist_ok=True)
     inw = W.slice_words(planes)
     w("in.mem", inw)
     cnt = []
-    if has_y:
-        y = bf.read("S", L, p.cout)
-        yw = gen_words(y)
-        rw = gen_words(res) if res is not None else []
-        ng = p.cout // 8
-        for pi, (g0, nout) in enumerate(info):
-            sel = [i * ng + g0 + k for i in range(N * L) for k in range(nout)]
-            w(f"or{pi}.mem", [yw[i] for i in sel] if sel else ["0"])
-            w(f"rs{pi}.mem", [rw[i] for i in sel] if (sel and rw) else ["0"])
-            cnt.append(f"{len(sel) if rw else 0} {len(sel)}")
-    else:
-        cnt = ["0 0"] * n
-        for pi in range(n):
-            w(f"or{pi}.mem", ["0"])
-            w(f"rs{pi}.mem", ["0"])
-    n_ob = 0
-    if has_b:
-        ob = EE.plane_words(bf.read("B2" if p.kind == "bc1" else "B1", L, p.cout)[:, None])
+    ow = pe_words(bf.read("S", L, p.cout), info) if has_y else [[] for _ in info]
+    rw = pe_words(res, info) if res is not None else [[] for _ in info]
+    for pi in range(len(info)):
+        w(f"or{pi}.mem", ow[pi] or ["0"])
+        w(f"rs{pi}.mem", rw[pi] or ["0"])
+        cnt.append(f"{len(rw[pi])} {len(ow[pi])}")
+    ob = ob_words(p, bf)
+    n_ob = len(ob) if ob else 0
+    if ob:
         w("outb.mem", ob)
-        n_ob = len(ob)
     w("cnt.txt", cnt)
     w("pg.mem", [format(v, "08x") for v in img])
     w("meta.txt", [f"{N} {L} {len(inw)} {n_ob} {len(img)}"])
     w("idx.txt", [str(i) for i in idx])
-    gens = dict(NPE=n, K=p.k, S=p.stride, W=p.Win, H=p.Hin, NB=p.cin // 32, COUT=p.cout, NL=max(nl, 1), DH=dh, DG=pl.dg, NOB=pl.nob, PXT=pl.nob.bit_length() - 1, GWK=pl.gwk,
-                HAS_RES=int(res is not None), HAS_Y=int(has_y), HAS_B=int(has_b), OMODE=OMODE[p.kind], RMODE=rmode(p))
     w("gen.txt", [" ".join(f"-G{k}={v}" for k, v in gens.items())])
     w("top.txt", ["tb_bin"])
-    print(f"BIN_EXPORT {p.name}: kind {p.kind} npe {n} rows/PE {period} nl {nl} dh {dh} dg {pl.dg} nob {pl.nob} groups/PE <= {pl.nout} images {N} pixels/image {L} "
-          f"words in {len(inw)} ob {n_ob} program beats {len(img)}{' fault ' + a.fault if a.fault else ''}")
+    print(f"BIN_EXPORT {p.name}: kind {p.kind} npe {gens['NPE']} rows/PE {pl.period} nl {pl.nl} dh {pl.dh} dg {pl.dg} nob {pl.nob} groups/PE <= {pl.nout} images {N} "
+          f"pixels/image {L} words in {len(inw)} ob {n_ob} program beats {len(img)}{' fault ' + a.fault if a.fault else ''}")
     return 0
 
 
-@torch.no_grad()
-def export_hm(a, prog, val, dev):
-    """b6.hm (eng_hm, tb_hm): the group stream of b5.c2 (S buffer) in, the 8 bit planes of the int8 map HQ out as plane-pair words (the input of b6.c1 / b6.sc)."""
-    p = next(q for q in prog.passes if q.name == a.layer)
+def hm_engine(p, nl=None):
+    """eng_hm of the head stage b6.hm: (generics, program image); lanes = the fewest meeting T 3,628 unless nl."""
     assert p.kind == "hm" and "f" in p.p, "fused hm pass expected"
     f = p.p["f"]
-    Ws = {q.name: D.PEWeights(q, dev) for q in prog.passes if q.k}
-    idx = [int(v) for v in a.images_idx.split(",")] if a.images_idx else list(range(a.images))
-    x = val[0][idx]
-    N, L = len(x), p.Hout * p.Wout
-    bf = D.Bufs(N, dev)
-    D.load_image(prog, bf, x, dev)
-    for q in prog.passes:
-        if q is p:
-            break
-        D.do_pass(prog, q, bf, Ws, dev, {})
-    s_in = bf.read("S", L, p.cin).clone()
-    D.do_pass(prog, p, bf, Ws, dev, {})
     m, sel = (torch.as_tensor(f[k]).long().expand(p.cin).tolist() for k in ("m", "sel"))
     assert all(v < 1 << 28 for v in m) and not torch.as_tensor(f["bias"]).any(), "hm lane row outside the rq_lane fields"
-    ng, nl = p.cin // 8, a.nl or B.hm_lanes(p, E.T_TARGET)
+    ng, nl = p.cin // 8, nl or B.hm_lanes(p, E.T_TARGET)
     ns = -(-8 // nl)
     sb = max(1, (ns - 1).bit_length())
     img = []
@@ -210,8 +218,26 @@ def export_hm(a, prog, val, dev):
                     tp |= sel[8 * g + j] << (32 + 36 * l)
             img += EE.rec(EE.T_LANEP, 0, (g << sb) | s, lp, 45 * nl) + EE.rec(EE.T_LANET, 0, (g << sb) | s, tp, 36 * nl)
     img += EE.rec(EE.T_END, 0, 0)
-    zb = torch.stack([bf.read("HQ", L, p.cout, plane=b) for b in range(8)], 1)
-    ob = EE.plane_words(zb)
+    return dict(NG=ng, NL=nl, DH=B.DH_MAX), img
+
+
+def hm_ob_words(p, bf):
+    """golden `ob` words of b6.hm after it ran on bf: the 8 bit planes of HQ as plane-pair words."""
+    L = p.Hout * p.Wout
+    return EE.plane_words(torch.stack([bf.read("HQ", L, p.cout, plane=b) for b in range(8)], 1))
+
+
+@torch.no_grad()
+def export_hm(a, prog, val, dev):
+    """b6.hm (eng_hm, tb_hm): the group stream of b5.c2 (S buffer) in, the 8 bit planes of the int8 map HQ out as plane-pair words (the input of b6.c1 / b6.sc)."""
+    p = next(q for q in prog.passes if q.name == a.layer)
+    idx = image_idx(a, val)
+    N, L = len(idx), p.Hout * p.Wout
+    bf, Ws = run_to(prog, p, val[0][idx], dev)
+    s_in = bf.read("S", L, p.cin).clone()
+    D.do_pass(prog, p, bf, Ws, dev, {})
+    gens, img = hm_engine(p, a.nl)
+    ob = hm_ob_words(p, bf)
     inw = gen_words(s_in)
     os.makedirs(a.out, exist_ok=True)
     w = lambda name, lines: open(os.path.join(a.out, name), "w").write("\n".join(lines) + "\n")
@@ -220,9 +246,9 @@ def export_hm(a, prog, val, dev):
     w("pg.mem", [format(v, "08x") for v in img])
     w("meta.txt", [f"{N} {L} {len(inw)} {len(ob)} {len(img)}"])
     w("idx.txt", [str(i) for i in idx])
-    w("gen.txt", [f"-GNG={ng} -GNL={nl} -GDH={B.DH_MAX}"])
+    w("gen.txt", [" ".join(f"-G{k}={v}" for k, v in gens.items())])
     w("top.txt", ["tb_hm"])
-    print(f"BIN_EXPORT {p.name}: kind hm nl {nl} images {N} pixels/image {L} groups/pixel {ng} words in {len(inw)} ob {len(ob)} program beats {len(img)}")
+    print(f"BIN_EXPORT {p.name}: kind hm nl {gens['NL']} images {N} pixels/image {L} groups/pixel {gens['NG']} words in {len(inw)} ob {len(ob)} program beats {len(img)}")
     return 0
 
 

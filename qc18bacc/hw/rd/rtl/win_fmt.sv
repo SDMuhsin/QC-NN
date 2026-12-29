@@ -142,12 +142,9 @@ module win_fmt
     always_ff @(posedge clk) begin
         for (int k = 0; k < NCOPY; k++) ra[k] <= i_ra[k];
         rsel <= i_b[0];
-        if (!rst_n) begin
-            for (int k = 0; k < 4; k++) ctl[k] <= '0;
-        end else begin
-            ctl[0] <= {act, i_z, i_emit && act, i_last, O[0], i_ox, i_c, i_b};
-            for (int k = 1; k < 4; k++) ctl[k] <= ctl[k-1];
-        end
+        ctl[0] <= {act, i_z, i_emit && act, i_last, O[0], i_ox, i_c, i_b};
+        for (int k = 1; k < 4; k++) ctl[k] <= ctl[k-1];
+        if (!rst_n) for (int k = 0; k < 4; k++) ctl[k][F_V] <= 1'b0;          // reset: the valid bit only (every field is used under F_V)
     end
 
     // ---- window registers (3 x 3 columns of 32-b slices, or the 1x1 slice chain) and the patch

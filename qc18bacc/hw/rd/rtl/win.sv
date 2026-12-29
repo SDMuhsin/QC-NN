@@ -94,13 +94,12 @@ module win
         end else begin
             start_d1 <= start;
             if (start) begin
-                st_ox   <= nx_ox;
-                st_bank <= nx_row[0];
                 pcnt    <= pcnt + 16'd1;
                 if (nx_ox == WO - 1) begin nx_ox <= '0; nx_row <= nx_row + 16'd1; end
                 else nx_ox <= nx_ox + 1'b1;
             end
         end
+        if (start) begin st_ox <= nx_ox; st_bank <= nx_row[0]; end
         for (int g = 0; g < NG; g++)
             if (start_d1) begin rp_ox[g] <= st_ox; rp_bank[g] <= st_bank; end
     end

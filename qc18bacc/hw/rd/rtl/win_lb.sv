@@ -46,14 +46,14 @@ module win_lb
     logic [LAW-1:0]  wa_r;
     logic [32*IW-1:0] wd_r;
     always_ff @(posedge clk) begin
+        wa_r <= LAW'(pack4(int'(rowg[1:0]), int'(wx), int'(wc), int'(wj), lg(W), lg(NB), lg(NJ)));      // address / data registers: no reset
+        wd_r <= in_data;
         if (!rst_n) begin
             wx <= '0; wc <= '0; wj <= '0; rowg <= '0; done <= '0; we_r <= 1'b0; last_r <= 1'b0; in_rdy <= 1'b0;
         end else begin
             in_rdy <= !ahead[15];
             we_r   <= acc;
             last_r <= row_end;
-            wa_r   <= LAW'(pack4(int'(rowg[1:0]), int'(wx), int'(wc), int'(wj), lg(W), lg(NB), lg(NJ)));
-            wd_r   <= in_data;
             if (acc) begin
                 if (wj == NJ - 1) begin
                     wj <= '0;

@@ -1,0 +1,208 @@
+// rd_cls: classifier engine of the rate-matched layer pipeline (rd_chip): the group stream of the last pass (b7.c2 sum y, 8 channels x 17 b per word, pixel
+// raster order, groups ascending, NPX pixels x NC / 8 groups per image) -> global pool -> int8 FC -> the logit stream.  Exact integer semantics of the golden
+// head (dataflow.head):
+//   pq[c]  = lane_w(sum over the NPX pixels of relu(y[px, c]), pool_m0, pool_sh, u8)   (one wide lane rqw_lane, omode 0: clamp [0, 127])
+//   lg[j]  = sum_c pq[c] W8[j, c] + fbq[j]                                              (int32; the per-class fp64 scale fscale is outside the integer datapath)
+// Pool: per group a LUTRAM accumulator row (8 x 20 b) is read, added and written per word; the last pixel's sums go to a hold RAM that the lane converts
+// one channel per cycle (NC cycles per image) into one of two pq banks (32 LUTRAMs, channel c in RAM c mod 32 at {bank, c / 32}).
+// FC: NMAC = 32 int8 MACs per cycle, one weight row (32 x 8 b) per cycle from the weight RAM (ultra RAM, row j NM + k = W8[j, 32 k .. 32 k + 31]),
+// NM = NC / 32 rows per class; the bank of pq is free again after its last class.  Logit stream lo: {last, class[6:0], lg[31:0]}, valid / ready, from an
+// output FIFO the FC starts an image only when it has room for all NCLS logits.
+// Program (pg, 32 b beats, then `run`): pool m0, pool sh - 1, the NCLS NM weight rows (8 beats each, little endian), the NCLS biases.
+// Reset: counters, flags, valid bits only.
+module rd_cls #(
+    parameter int NPX  = 16,
+    parameter int NC   = 512,
+    parameter int NCLS = 100,
+    parameter int RW   = 17,
+    parameter int DO   = 128
+) (
+    input  logic            clk,
+    input  logic            rst_n,
+    input  logic            pg_vld,
+    input  logic [31:0]     pg_data,
+    output logic            pg_rdy,
+    output logic            run,
+    input  logic            in_vld,
+    input  logic [8*RW-1:0] in_data,
+    output logic            in_rdy,
+    output logic            lo_vld,
+    output logic [39:0]     lo_data,
+    input  logic            lo_rdy
+);
+    localparam int NG  = NC / 8;
+    localparam int GW  = $clog2(NG);
+    localparam int PXW = $clog2(NPX);
+    localparam int NM  = NC / 32;
+    localparam int MW  = $clog2(NM);
+    localparam int NR  = NCLS * NM;
+    localparam int RAW = $clog2(NR);
+    localparam int JW  = $clog2(NCLS);
+    localparam int NPG = 2 + 8 * NR + NCLS;
+    localparam int SW  = 20;
+
+    // ---------------------------------------------------------------- program
+    logic [30:0]  m0;
+    logic [5:0]   kk;
+    logic [$clog2(NPG):0] pc;
+    logic [2:0]   wb;
+    logic [255:0] wrow;
+    logic [RAW-1:0] wa;
+    logic         wwe;
+    logic [JW-1:0] ba;
+    (* ram_style = "ultra" *) logic [255:0] wmem [NR];
+    (* ram_style = "distributed" *) logic [31:0] bmem [NCLS];
+    assign pg_rdy = !run;
+    wire pacc = pg_vld && pg_rdy;
+    always_ff @(posedge clk) begin
+        if (pacc && pc == '0) m0 <= pg_data[30:0];
+        if (pacc && pc == 1)  kk <= pg_data[5:0];
+        if (pacc) wrow <= {pg_data, wrow[255:32]};
+        if (wwe) wmem[wa] <= wrow;
+        if (pacc && pc >= 2 + 8 * NR) bmem[ba] <= pg_data;
+    end
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin pc <= '0; wb <= '0; wa <= '0; wwe <= 1'b0; ba <= '0; run <= 1'b0; end
+        else begin
+            wwe <= pacc && pc >= 2 && pc < 2 + 8 * NR && wb == 3'd7;
+            if (wwe) wa <= wa + 1'b1;
+            if (pacc) begin
+                pc <= pc + 1'b1;
+                if (pc >= 2 && pc < 2 + 8 * NR) wb <= wb + 3'd1;
+                if (pc >= 2 + 8 * NR) ba <= ba + 1'b1;
+                if (pc == NPG - 1) run <= 1'b1;
+            end
+        end
+    end
+
+    // ---------------------------------------------------------------- pool: accumulator rows, hold RAM of the last pixel
+    (* ram_style = "distributed" *) logic [8*SW-1:0] pacc_m [NG];
+    (* ram_style = "distributed" *) logic [8*SW-1:0] hold [NG];
+    logic [GW-1:0]  gi;
+    logic [PXW-1:0] pxi;
+    logic           cv_busy;                       // the lane is converting the hold RAM
+    logic [8*SW-1:0] sum;
+    assign in_rdy = run && !(pxi == PXW'(NPX - 1) && cv_busy);
+    wire  iacc = in_vld && in_rdy;
+    always_comb
+        for (int i = 0; i < 8; i++) begin
+            logic signed [RW-1:0] v;
+            v = in_data[RW * i +: RW];
+            sum[SW * i +: SW] = (pxi == '0 ? SW'(0) : pacc_m[gi][SW * i +: SW]) + (v[RW-1] ? SW'(0) : SW'(v));
+        end
+    always_ff @(posedge clk) begin
+        if (iacc) pacc_m[gi] <= sum;
+        if (iacc && pxi == PXW'(NPX - 1)) hold[gi] <= sum;
+    end
+    logic          cv_go;
+    logic [GW+2:0] cc;                             // channel being converted
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin gi <= '0; pxi <= '0; cv_go <= 1'b0; end
+        else begin
+            cv_go <= iacc && pxi == PXW'(NPX - 1) && gi == GW'(NG - 1);
+            if (iacc) begin
+                gi <= gi + 1'b1;
+                if (gi == GW'(NG - 1)) pxi <= pxi + 1'b1;
+            end
+        end
+    end
+
+    // ---------------------------------------------------------------- pool requant lane -> pq banks
+    logic          pfull [2];                      // bank holds a complete pq of an image not yet consumed by the FC
+    logic          cb, fb;                         // bank the lane writes, bank the FC reads
+
+    wire           cv_v = cv_busy && !pfull[cb];
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin cv_busy <= 1'b0; cc <= '0; end
+        else begin
+            if (cv_go) cv_busy <= 1'b1;
+            if (cv_v) begin
+                cc <= cc + 1'b1;
+                if (cc == (GW + 3)'(NC - 1)) cv_busy <= 1'b0;
+            end
+        end
+    end
+    logic [8*SW-1:0] hrow;
+    assign hrow = hold[cc[GW+2:3]];
+    logic                     qv;
+    logic signed [18:0]       qy;
+    logic [GW+2:0]            qc [rqw_pkg::RQW_LAT + 1];
+    logic                     qb [rqw_pkg::RQW_LAT + 1];
+    assign qc[0] = cc;
+    assign qb[0] = cb;
+    for (genvar k = 0; k < rqw_pkg::RQW_LAT; k++) begin : g_qc
+        always_ff @(posedge clk) begin qc[k + 1] <= qc[k]; qb[k + 1] <= qb[k]; end
+    end
+    rqw_lane #(.AW(SW + 1)) u_lane (.clk, .rst_n, .vld(cv_v), .acc((SW + 1)'(hrow[SW * cc[2:0] +: SW])), .sgn(1'b0), .bias(20'sd0), .m(m0), .k(kk),
+                                    .omode(2'd0), .r(19'sd0), .t(21'sd0), .vld_o(qv), .y_o(qy), .b_o());
+    wire [GW+2:0] qcc = qc[rqw_pkg::RQW_LAT];
+    wire          qbb = qb[rqw_pkg::RQW_LAT];
+    logic [6:0]   pqr [32];                         // pq chunk read by the FC (one 7-b column RAM per MAC)
+    logic [MW-1:0] fk;                              // FC row within the class: chunk index
+    for (genvar n = 0; n < 32; n++) begin : g_pq
+        (* ram_style = "distributed" *) logic [6:0] pq [2 * NM];
+        always_ff @(posedge clk) begin
+            if (qv && qcc[4:0] == 5'(n)) pq[{qbb, qcc[GW+2:5]}] <= qy[6:0];
+            pqr[n] <= pq[{fb, fk}];
+        end
+    end
+
+    // ---------------------------------------------------------------- FC sequencer: row j NM + k per cycle
+    logic           f_run;
+    logic [JW-1:0]  fj;
+    logic [RAW-1:0] fa;
+    wire  [$clog2(DO)+2:0] olvl_w;
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            f_run <= 1'b0; fj <= '0; fk <= '0; fa <= '0; cb <= 1'b0; fb <= 1'b0; pfull[0] <= 1'b0; pfull[1] <= 1'b0;
+        end else begin
+            if (qv && qcc == (GW + 3)'(NC - 1)) begin pfull[qbb] <= 1'b1; cb <= !cb; end
+            if (!f_run && pfull[fb] && olvl_w <= ($clog2(DO) + 3)'(DO - NCLS - 8)) begin f_run <= 1'b1; fj <= '0; fk <= '0; fa <= '0; end
+            if (f_run) begin
+                fa <= fa + 1'b1;
+                fk <= fk + 1'b1;
+                if (fk == MW'(NM - 1)) begin
+                    fk <= '0;
+                    fj <= fj + 1'b1;
+                    if (fj == JW'(NCLS - 1)) begin f_run <= 1'b0; pfull[fb] <= 1'b0; fb <= !fb; end
+                end
+            end
+        end
+    end
+    // pipeline: cycle 0 address (fa, fk, fj), 1 RAM, 2 RAM output register (weights) / pq column registered at 1 and delayed, 3 products, 4 sum, 5 accumulate
+    logic [255:0] w1, w2;
+    logic [6:0]   x2 [32];
+    typedef struct packed { logic v; logic first; logic last; logic [JW-1:0] j; } fm_t;
+    fm_t          f0, f1, f2, f3, f4;
+    assign f0 = '{v: f_run, first: fk == '0, last: fk == MW'(NM - 1), j: fj};
+    always_ff @(posedge clk) begin
+        if (f_run) w1 <= wmem[fa];
+        w2 <= w1;
+        x2 <= pqr;
+    end
+    logic signed [14:0] pr [32];
+    logic signed [19:0] ps;
+    logic signed [31:0] fac;
+    always_ff @(posedge clk) begin
+        for (int n = 0; n < 32; n++) pr[n] <= $signed(w2[8 * n +: 8]) * $signed({1'b0, x2[n]});
+        begin
+            logic signed [19:0] s;
+            s = '0;
+            for (int n = 0; n < 32; n++) s = s + 20'(pr[n]);
+            ps <= s;
+        end
+    end
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin f1 <= '0; f2 <= '0; f3 <= '0; f4 <= '0; end
+        else begin f1 <= f0; f2 <= f1; f3 <= f2; f4 <= f3; end
+    end
+    // f2: weights in w2, pq in x2; f3: products; f4: ps valid
+    logic         lo_v;
+    logic [39:0]  lo_d;
+    always_ff @(posedge clk) begin
+        if (f4.v) fac <= (f4.first ? $signed(bmem[f4.j]) : fac) + 32'(ps);
+        lo_d <= {f4.j == JW'(NCLS - 1), 7'(f4.j), (f4.first ? $signed(bmem[f4.j]) : fac) + 32'(ps)};
+    end
+    always_ff @(posedge clk) lo_v <= rst_n && f4.v && f4.last;
+    rd_fifo #(.W(40), .D(DO), .L(1)) u_lo (.clk, .rst_n, .i_vld(lo_v), .i_data(lo_d), .i_rdy(), .o_vld(lo_vld), .o_data(lo_data), .o_rdy(lo_rdy), .lvl(olvl_w));
+endmodule

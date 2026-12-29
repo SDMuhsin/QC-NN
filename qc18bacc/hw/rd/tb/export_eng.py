@@ -122,6 +122,29 @@ def select_images(a, prog, p, val):
     return list(range(a.images))
 
 
+def engine(p, W8, npe, fault=None):
+    """eng_i8 of the block-6 pass p on npe PEs: (generics, program image)."""
+    kind = KIND[p.kind]
+    _, n, blk = E.layer_split(p, npe)
+    assert min(b - a_ for a_, b in blk) >= p.nchunk or n == 1, "merge rule ROWS >= NCH violated"
+    gens = dict(KIND=kind, NPE=n, K=p.k, S=p.stride, W=p.Win, H=p.Hin, NB=p.cin // 32, COUT=p.cout, NL=NL[kind], DH=I8.GROUP_DEPTH[p.kind])
+    return gens, program_image(p, W8, blk, NL[kind], kind, fault)
+
+
+def out_words(p, bf):
+    """golden (ob, or) words of the block-6 pass p after it ran on the buffers bf ([] where the engine has no such stream)."""
+    kind, L = KIND[p.kind], p.Hout * p.Wout
+    ob = orr = []
+    if kind == 0:
+        ob = plane_words(torch.stack([bf.read("Z", L, p.cout, plane=b) for b in range(8)], 1))
+    if kind == 1:
+        orr = group_words(read_r(bf, p, L))
+    if kind == 2:
+        ob = plane_words(bf.read("B1", L, p.cout)[:, None])
+        orr = group_words(bf.read("S", L, p.cout))
+    return ob, orr
+
+
 @torch.no_grad()
 def export(a, prog, val, dev):
     p = next(q for q in prog.passes if q.name == a.layer)
@@ -151,28 +174,15 @@ def export(a, prog, val, dev):
         rs = group_words(res)
         w("rs.mem", rs)
         n_rs = len(rs)
-    if kind == 0:
-        zb = torch.stack([bf.read("Z", L, p.cout, plane=b) for b in range(8)], 1)
-        ob = plane_words(zb)
-    elif kind == 2:
-        ob = plane_words(bf.read("B1", L, p.cout)[:, None])
-    else:
-        ob = []
+    ob, orr = out_words(p, bf)
     if ob:
         w("outb.mem", ob)
         n_ob = len(ob)
-    if kind == 1:
-        orr = group_words(read_r(bf, p, L))
-    elif kind == 2:
-        orr = group_words(bf.read("S", L, p.cout))
-    else:
-        orr = []
     if orr:
         w("outr.mem", orr)
         n_or = len(orr)
-    _, n, blk = E.layer_split(p, a.npe)
-    assert min(b - a_ for a_, b in blk) >= p.nchunk or n == 1, "merge rule ROWS >= NCH violated"
-    img = program_image(p, Ws[p.name], blk, NL[kind], kind, a.fault)
+    gens, img = engine(p, Ws[p.name], a.npe, a.fault)
+    n = gens["NPE"]
     w("pg.mem", [format(v, "08x") for v in img])
     w("meta.txt", [f"{N} {L} {len(inw)} {n_rs} {n_ob} {n_or} {len(img)}"])
     w("idx.txt", [str(i) for i in idx])

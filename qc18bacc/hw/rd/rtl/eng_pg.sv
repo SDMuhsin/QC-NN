@@ -82,24 +82,29 @@ module eng_pg #(
     wire [3:0]      hty = pg_data[31:28];
 
     assign pg_rdy = (st != S_WR);
+    // control state (reset): record state, beat count, run
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            st <= S_HDR; run <= 1'b0;
+            st <= S_HDR; run <= 1'b0; bc <= '0;
         end else begin
             case (st)
                 S_HDR: if (pg_vld) begin
-                    ty <= hty; pe <= pg_data[27:20]; ad <= pg_data[19:0]; bc <= '0;
+                    bc <= '0;
                     if (hty == T_END) run <= 1'b1;
                     else st <= S_PAY;
                 end
                 S_PAY: if (pg_vld) begin
-                    pl[32*bc +: 32] <= pg_data;
                     bc <= bc + 1'b1;
                     if (int'(bc) == nbeats(ty) - 1) st <= S_WR;
                 end
                 default: st <= S_HDR;
             endcase
         end
+    end
+    // record fields and payload (no reset)
+    always_ff @(posedge clk) begin
+        if (st == S_HDR && pg_vld) begin ty <= hty; pe <= pg_data[27:20]; ad <= pg_data[19:0]; end
+        if (st == S_PAY && pg_vld) pl[32*bc +: 32] <= pg_data;
     end
 
     wire wr = (st == S_WR);
