@@ -7,6 +7,7 @@ module eng_hm #(
     parameter int NL  = 8,
     parameter int RW  = 17,
     parameter int DH  = 2,
+    parameter bit LP_DIST = rq_pkg::RQ_LP_DIST,     // lane parameter RAMs: 1 distributed, 0 block RAM
     parameter int GWK = (NG > 2) ? $clog2(NG) : 1,
     parameter int NS  = (8 + NL - 1) / NL,
     parameter int SB  = (NS > 1) ? $clog2(NS) : 1,
@@ -35,7 +36,7 @@ module eng_hm #(
         .cfg_nout(), .cfg_nch(), .cfg_period(), .sw_we(), .sw_addr(), .sw_data(), .lp_we, .lp_addr, .lp_data, .tp_we, .tp_addr, .tp_data);
     logic room;
     assign in_rdy = run && room;
-    eng_bl #(.NL(NL), .ACC_W(RW), .RW(RW), .DH(DH), .GWK(GWK), .GWG(GWK), .PXT(1), .OUT(2), .OMODE(2)) u_bl (
+    eng_bl #(.NL(NL), .ACC_W(RW), .RW(RW), .DH(DH), .GWK(GWK), .GWG(GWK), .PXT(1), .OUT(2), .OMODE(2), .LP_DIST(LP_DIST)) u_bl (
         .clk, .rst_n, .cfg_g0('0), .cfg_nout(6'(NG)), .pix_start(1'b0), .ok_start(), .o_vld(in_vld && in_rdy), .o_sum(in_data),
         .lp_we(lp_we[0]), .lp_addr, .lp_data, .tp_we(tp_we[0]), .tp_addr, .tp_data, .rs_vld(1'b0), .rs_data('0), .rs_rdy(), .or_vld(), .or_data(), .or_rdy(1'b1),
         .ob_vld, .ob_data, .ob_rdy, .in_room(room), .by_v(), .by_g(), .by_x(), .by_d(), .err);

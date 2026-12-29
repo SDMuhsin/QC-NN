@@ -6,7 +6,7 @@
 //   parameters : LP RAM {g, s} (NL x LPW b, early fields), read at `go`;  TP RAM {g, s} (NL x TPW b, late fields), read LATE - 1 cycles later
 //   residual   : `res_q` (8 channels x RW b), valid 2 cycles after the address `res_addr` = {x, g} of the slot, presented LATE cycles after `go`
 // Results appear LAT cycles after the lane's early fields, tagged (o_g, o_s) of their slot.  `res_done` pulses at the slot flagged `last`, when its residual has been read.
-// DIST: the parameter RAMs are distributed RAM (binary engines: a few entries of a wide word; the int8 engines use block RAM).
+// DIST: the parameter RAMs are distributed RAM (a few entries of a wide word), else block RAM (the int8 engines; the binary engines per rq_pkg::RQ_LP_DIST).
 // LANE 0: rqw_lane (2 DSP48E2, int8 layers; OMODE = omode 0 c1 / 1 sc / 2 c2; LPW 58 {sgn, bias, m, k}, TPW 21 {t}, TP RAM only for OMODE 2)
 // LANE 1: rq_lane  (1 DSP48E2, binary layers; OMODE, RMODE fixed per layer; LPW 45 {sgn, bias 16 b, m 28 b}, TPW 36 {sel 4 b, h 16 b, t 16 b}, residual `sv` RW = 17 b)
 module eng_lq
@@ -75,8 +75,8 @@ module eng_lq
     end
 
     // parameter RAMs: the early fields of a slot are at the lanes ED cycles after its `go`, in line with the raw word, the late fields LATE cycles after them.
-    // DIST (binary engines, distributed RAM, a few entries of a wide word): the read address is the tag of the slot ED - 1 cycles after `go`: one register after the RAM, no
-    // delay line of data.  Block RAM (int8 engines): read at `go`, then the RAM output register and the lane input register (absorbed by the RAM / the lane DSPs).
+    // DIST (distributed RAM, a few entries of a wide word): the read address is the tag of the slot ED - 1 cycles after `go`: one register after the RAM, no
+    // delay line of data.  Block RAM: read at `go`, then the RAM output register and the lane input register (absorbed by the RAM / the lane DSPs).
     logic [NL*LPW-1:0] pq;
     logic [NL*TPW-1:0] tq;
     if (DIST) begin : g_lpd
