@@ -146,14 +146,18 @@ module win_fmt
         for (int k = 1; k < 4; k++) ctl[k] <= ctl[k-1];
         if (!rst_n) for (int k = 0; k < 4; k++) ctl[k][F_V] <= 1'b0;          // reset: the valid bit only (every field is used under F_V)
     end
+    // window load enable = ctl[2][F_V], one DONT_TOUCH copy per window row (3x3: 96 loads) or slice register (1x1: 32 loads)
+    localparam int NWE = (K == 3) ? 3 : NB;
+    (* dont_touch = "true" *) logic [NWE-1:0] wen;
+    always_ff @(posedge clk) wen <= {NWE{rst_n && ctl[1][F_V]}};
 
     // ---- window registers (3 x 3 columns of 32-b slices, or the 1x1 slice chain) and the patch
     logic [287:0] patch;
     if (K == 3) begin : g_win3
         logic [31:0] wr [3][3];
         always_ff @(posedge clk) begin
-            if (ctl[2][F_V])
-                for (int dy = 0; dy < 3; dy++) begin
+            for (int dy = 0; dy < 3; dy++)
+                if (wen[dy]) begin
                     wr[dy][0] <= wr[dy][1];
                     wr[dy][1] <= wr[dy][2];
                     wr[dy][2] <= ctl[2][F_Z + dy] ? 32'd0 : rq[dy];
@@ -165,10 +169,8 @@ module win_fmt
     end else begin : g_win1
         logic [31:0] sl [NB];
         always_ff @(posedge clk) begin
-            if (ctl[2][F_V]) begin
-                sl[0] <= rq[0];
-                for (int t = 1; t < NB; t++) sl[t] <= sl[t-1];
-            end
+            if (wen[0]) sl[0] <= rq[0];
+            for (int t = 1; t < NB; t++) if (wen[t]) sl[t] <= sl[t-1];
         end
         always_comb begin
             patch = '0;

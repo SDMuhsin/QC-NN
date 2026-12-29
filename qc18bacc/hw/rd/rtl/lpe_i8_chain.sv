@@ -2,7 +2,7 @@
 // p + 1, carry_vld / carry_ack / part_ack the matching handshake (the last PE has no carry).  PE p owns the units
 // [p ROWS, (p + 1) ROWS) of the layer, group-major, chunk-minor.
 // Start handshake (valid / ready, `ready` is a register): the engine holds `start` until `start && ready`; one cycle later every PE gets its
-// own registered start pulse (go_q[p], local fanout only), so all PEs begin a pixel in the same cycle.  `ready` is raised from the idle
+// own registered start pulse (go_q of g_pe, local fanout only), so all PEs begin a pixel in the same cycle.  `ready` is raised from the idle
 // flags of the PEs through a registered tree (groups of up to GRP PEs: two LUT levels, then one AND), no chain-wide combinational path:
 // the cost is a start bubble per pixel (last item issued -> ready: busy falls, tree, ready register; ready -> row 0 presented: go_q, seq),
 // 4 cycles per pixel in which every PE is idle (bench CYC line "all-idle cycles per pixel" 3.97; i8rate.PIX_BUBBLE, charged by rdpipe).
@@ -54,18 +54,11 @@ module lpe_i8_chain #(
     logic               part_vld [NPE + 1];
     logic               ack      [NPE];
     logic               rdy      [NPE];
-    logic               go_q     [NPE];
     assign part[NPE]     = '0;
     assign part_vld[NPE] = 1'b0;
 
-    // ---- mask write port, registered once like go_q: a write issued in cycle t reaches the PEs in t + 1, a start accepted in t reaches them
-    // in t + 1 too, so a write issued in the cycle of an accepted start would land in the go cycle (asserted: it is not allowed)
-    logic          mk_we_q;
-    logic [CHW-1:0] mk_addr_q;
-    logic [7:0]    mk_data_q;
-    always_ff @(posedge clk) begin
-        mk_we_q <= rst_n && mk_we; mk_addr_q <= mk_addr; mk_data_q <= mk_data;
-    end
+    // ---- mask write port, registered once per PE like go_q (g_pe): a write issued in cycle t reaches the PEs in t + 1, a start accepted in t
+    // reaches them in t + 1 too, so a write issued in the cycle of an accepted start would land in the go cycle (asserted: it is not allowed)
 
     // ---- ready tree: group idle flags (registered), all-idle, armed
     logic [NG-1:0] idle_g;
@@ -86,7 +79,6 @@ module lpe_i8_chain #(
             ready <= all_idle && armed && !acc_start;
             armed <= acc_start ? 1'b0 : (armed || !all_idle);
         end
-        for (int p = 0; p < NPE; p++) go_q[p] <= rst_n && acc_start;
     end
 
 `ifndef SYNTHESIS
@@ -94,13 +86,21 @@ module lpe_i8_chain #(
 `endif
 
     for (genvar p = 0; p < NPE; p++) begin : g_pe
+        // the PE's own start pulse and mask write port registers, DONT_TOUCH so implementation keeps one copy per PE
+        (* dont_touch = "true" *) logic           go_q, mk_we_q;
+        (* dont_touch = "true" *) logic [CHW-1:0] mk_addr_q;
+        (* dont_touch = "true" *) logic [7:0]     mk_data_q;
+        always_ff @(posedge clk) begin
+            go_q    <= rst_n && acc_start;
+            mk_we_q <= rst_n && mk_we; mk_addr_q <= mk_addr; mk_data_q <= mk_data;
+        end
         lpe_i8 #(.KB(KB), .ACC_W(ACC_W), .DEPTH(DEPTH), .PAW(PAW), .AHEAD(AHEAD), .MERGE(p != NPE - 1)) u_pe (
             .clk, .rst_n,
             .ld_we(ld_we[p]), .ld_addr(ld_addr[p]), .ld_code(ld_code[p]),
             .nl_we(nl_we[p]), .nl_addr(nl_addr[p]), .nl_nneg(nl_nneg[p]),
             .cfg_rows(cfg_rows[p]), .cfg_nch, .cfg_c0(cfg_c0[p]), .cfg_mrow(cfg_mrow[p]),
             .mk_we(mk_we_q), .mk_addr(mk_addr_q), .mk_data(mk_data_q),
-            .start(go_q[p]), .ready(rdy[p]),
+            .start(go_q), .ready(rdy[p]),
             .a_sel(a_sel[p]), .a_plane(a_plane[p]), .a_in(a_in[p]),
             .carry_in(part[p + 1]), .carry_vld(part_vld[p + 1]), .carry_ack(ack[p]), .room(room[p]), .resv(resv[p]),
             .o_vld(o_vld[p]), .o_seg(o_seg[p]), .o_sum(o_sum[p]),

@@ -42,19 +42,25 @@ module lpe_i8_acc #(
     localparam logic [2:0] Z_ZERO = 3'b000, Z_P = 3'b010, Z_C = 3'b011;
 
     // ---- control, one register per DSP stage (stage 1 = c + 1, 2 = c + 2: opmode / C, 3 = c + 3: ALU)
-    logic           v1, v2, v3, first1, first2, last1, last2, last3, cm1, cm2, lead1, lead2, lead3, f_v, f_lead;
+    logic           v1, v2, v3, first1, first2, last1, last2, last3, cm1, cm2, lead1, lead2, lead3;
     logic [PAW-1:0] seg1, seg2, seg3, f_seg;
     always_ff @(posedge clk) begin
         first1 <= seg_first; last1 <= seg_last; cm1 <= cm; lead1 <= lead; seg1 <= seg;
         first2 <= first1;    last2 <= last1;    cm2 <= cm1; lead2 <= lead1; seg2 <= seg1;
         last3  <= last2;     lead3 <= lead2;    seg3 <= seg2;
-        f_lead <= lead3;     f_seg <= seg3;
+        f_seg  <= seg3;
         if (!rst_n) begin
-            v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0; f_v <= 1'b0;
+            v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0;
         end else begin
             v1 <= v; v2 <= v1; v3 <= v2;
-            f_v <= v3 && last3;
         end
+    end
+    // capture enables of the segment sum on P (lead-in -> part_sum, else o_sum), registered from stage 3, one DONT_TOUCH copy per DSP lane
+    // (ACC_W capture registers each)
+    (* dont_touch = "true" *) logic [7:0] cap_p, cap_o;
+    always_ff @(posedge clk) begin
+        cap_p <= {8{rst_n && v3 && last3 && lead3}};
+        cap_o <= {8{rst_n && v3 && last3 && !lead3}};
     end
     assign carry_rd = MERGE && v2 && first2 && cm2;
 
@@ -80,14 +86,16 @@ module lpe_i8_acc #(
 
     // ---- segment sum capture
     always_ff @(posedge clk) begin
-        if (f_v && f_lead)  part_sum <= p_w;
-        if (f_v && !f_lead) o_sum <= p_w;
+        for (int i = 0; i < 8; i++) begin
+            if (cap_p[i]) part_sum[ACC_W*i +: ACC_W] <= p_w[ACC_W*i +: ACC_W];
+            if (cap_o[i]) o_sum[ACC_W*i +: ACC_W]    <= p_w[ACC_W*i +: ACC_W];
+        end
         o_seg <= f_seg;
         if (!rst_n) begin
             o_vld <= 1'b0; part_vld <= 1'b0;
         end else begin
-            o_vld    <= f_v && !f_lead;
-            part_vld <= (f_v && f_lead) || (part_vld && !part_ack);
+            o_vld    <= cap_o[0];
+            part_vld <= cap_p[0] || (part_vld && !part_ack);
         end
     end
 endmodule

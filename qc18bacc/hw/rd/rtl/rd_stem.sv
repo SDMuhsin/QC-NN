@@ -105,8 +105,11 @@ module rd_stem #(
     end
 
     // ---------------------------------------------------------------- constant adder trees: per channel, per window row, then the row sum
+    // acc load enable = e2, one DONT_TOUCH copy per group of 8 channels (104 loads each)
     logic signed [11:0] part [64][3];
     logic signed [12:0] acc [64];
+    (* dont_touch = "true" *) logic [7:0] e2g;
+    always_ff @(posedge clk) e2g <= {8{rst_n && e1}};
     always_ff @(posedge clk) begin
         for (int c = 0; c < 64; c++)
             for (int r = 0; r < 3; r++) begin
@@ -121,7 +124,7 @@ module rd_stem #(
                     end
                 part[c][r] <= s;
             end
-        if (e2) for (int c = 0; c < 64; c++) acc[c] <= 13'(part[c][0]) + 13'(part[c][1]) + 13'(part[c][2]);
+        for (int c = 0; c < 64; c++) if (e2g[c / 8]) acc[c] <= 13'(part[c][0]) + 13'(part[c][1]) + 13'(part[c][2]);
     end
 
     // ---------------------------------------------------------------- lanes: NLG per group, slot s takes channel lch(g, l, s)
@@ -163,14 +166,19 @@ module rd_stem #(
             logic signed [15:0] bi, tt;
             logic [27:0]        mm;
             logic [3:0]         se;
+            // load enable = |sv (registered from sv's next value, one DONT_TOUCH copy per lane: 58 loads); sv only selects the slot (one-hot
+            // while ce is high: the lowest set slot, the last slot as the default)
+            (* dont_touch = "true" *) logic ce;
+            always_ff @(posedge clk) ce <= rst_n && |PP'({sv, e2});
             always_ff @(posedge clk)
-                for (int s = 0; s < PP; s++)
-                    if (sv[s]) begin
-                        a  <= acc[lch(g, l, s)];
-                        sg <= SGN[lch(g, l, s)];
-                        bi <= BIAS[16 * lch(g, l, s) +: 16];
-                        mm <= M[28 * lch(g, l, s) +: 28];
-                    end
+                if (ce)
+                    for (int s = PP - 1; s >= 0; s--)
+                        if (sv[s] || s == PP - 1) begin
+                            a  <= acc[lch(g, l, s)];
+                            sg <= SGN[lch(g, l, s)];
+                            bi <= BIAS[16 * lch(g, l, s) +: 16];
+                            mm <= M[28 * lch(g, l, s) +: 28];
+                        end
             always_comb begin                            // late fields, from the slot RQ_LATE cycles after the lane inputs
                 se = '0;
                 tt = '0;
@@ -186,20 +194,26 @@ module rd_stem #(
     end
 
     // ---------------------------------------------------------------- pixel assembly, output FIFOs, credits
+    // per group g: the lane results of slot s go to channels NLG s + l; write enables ye[s] = vd[RQ_LAT] && so == s, registered one stage early,
+    // one DONT_TOUCH copy per group (NLG x 18 loads per slot)
     logic [135:0] yw [8];
-    logic [63:0]  bw;
+    logic [7:0]   bw [8];
+    logic [63:0]  bwv;
     logic         wr_px;
     wire  [$clog2(PP)-1:0] so = sd[RQ_LAT];
-    always_ff @(posedge clk) begin
-        if (vd[RQ_LAT])
+    for (genvar g = 0; g < 8; g++) begin : g_a
+        (* dont_touch = "true" *) logic [PP-1:0] ye;
+        always_ff @(posedge clk) begin
+            for (int s = 0; s < PP; s++) ye[s] <= rst_n && vd[RQ_LAT - 1] && int'(sd[RQ_LAT - 1]) == s;
             for (int s = 0; s < PP; s++)
-                if (int'(so) == s)
-                    for (int g = 0; g < 8; g++)
-                        for (int l = 0; l < NLG; l++)
-                            if (NLG * s + l < 8) begin
-                                yw[g][17 * (NLG * s + l) +: 17] <= ly[g][l];
-                                bw[8 * g + NLG * s + l] <= lb[g][l];
-                            end
+                if (ye[s])
+                    for (int l = 0; l < NLG; l++)
+                        if (NLG * s + l < 8) begin
+                            yw[g][17 * (NLG * s + l) +: 17] <= ly[g][l];
+                            bw[g][NLG * s + l] <= lb[g][l];
+                        end
+        end
+        assign bwv[8 * g +: 8] = bw[g];
     end
     always_ff @(posedge clk) wr_px <= rst_n && vd[RQ_LAT] && int'(so) == PP - 1;
     logic [CW-1:0] cy [8], cb;
@@ -211,7 +225,7 @@ module rd_stem #(
                                              .o_vld(y_vld[g]), .o_data(y_data[g]), .o_rdy(y_rdy[g]), .lvl());
         assign yp[g] = y_vld[g] && y_rdy[g];
     end
-    rd_fifo #(.W(64), .D(DS), .L(1)) u_b (.clk, .rst_n, .i_vld(wr_px), .i_data(bw), .i_rdy(bi_rdy),
+    rd_fifo #(.W(64), .D(DS), .L(1)) u_b (.clk, .rst_n, .i_vld(wr_px), .i_data(bwv), .i_rdy(bi_rdy),
                                         .o_vld(bo_vld), .o_data(bo_data), .o_rdy(bo_rdy), .lvl());
     assign ob_vld  = bo_vld;
     assign ob_data = half ? bo_data[63:32] : bo_data[31:0];

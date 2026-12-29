@@ -163,7 +163,7 @@ module tb_lpe_i8 #(
     for (genvar g = 0; g < NPE; g++) begin : g_mon
         if (g > 0) begin : g_cap
             always @(posedge clk)
-                if (dut.g_pe[g].u_pe.u_acc.f_v && dut.g_pe[g].u_pe.u_acc.f_lead && dut.g_pe[g-1].u_pe.carry_pend) begin
+                if (dut.g_pe[g].u_pe.u_acc.cap_p[0] && dut.g_pe[g-1].u_pe.carry_pend) begin
                     mism = mism + 1;
                     $display("OVERWRITE lead-in sum of pe %0d captured before pe %0d read the previous one", g, g - 1);
                 end
@@ -177,7 +177,7 @@ module tb_lpe_i8 #(
         if (all_idle && started > 0 && !done) idle_cyc = idle_cyc + 1;
     end
     // the pixel of the window mux changes in the cycle the PEs start it (go_q, the cycle before row 0 is presented)
-    always @(posedge clk) if (dut.go_q[0]) begin cur_pix <= started; started <= started + 1; end
+    always @(posedge clk) if (dut.g_pe[0].go_q) begin cur_pix <= started; started <= started + 1; end
 
     task automatic write_masks(input int pix);
         for (int c = 0; c < nch; c++) begin

@@ -66,8 +66,9 @@ module eng_i8 #(
     localparam int BW  = (NBK > 1) ? $clog2(NBK) : 1;
 
     // ---- program loader; its write strobes and buses (suffix _p) reach the consumers PGST cycles later through registered broadcast trees
-    // (eng_bcast): the code row and N_neg buses get one copy per group of PGRP PEs, strobes and the lane parameter buses one chain; `run` is delayed
-    // the same, so the last write has landed before the engine starts.  Load time is not throughput: the program image is written once.
+    // (eng_bcast): the code row address one copy per PE (it reaches every block RAM of the PE code memory), the code row and N_neg buses one copy per
+    // group of PGRP PEs, strobes and the lane parameter buses one chain; `run` is delayed the same, so the last write has landed before the engine
+    // starts.  Load time is not throughput: the program image is written once.
     localparam int PGRP = 6;
     localparam int PGST = 2;
     localparam int NGR  = (NPE + PGRP - 1) / PGRP;
@@ -88,18 +89,20 @@ module eng_i8 #(
         .nw_addr(nw_addr_p), .nw_data(nw_data_p), .cfg_rows, .cfg_c0, .cfg_mrow, .cfg_gbase, .cfg_nout, .cfg_nch,
         .cfg_period(), .sw_we(), .sw_addr(), .sw_data(), .lp_we(lp_wa), .lp_addr(lp_addr_p), .lp_data(lp_data_p), .tp_we(tp_wa), .tp_addr(tp_addr_p), .tp_data(tp_data_p));
 
-    localparam int BUSW = KB * 10 + AW + NW + AW;
+    localparam int BUSW = KB * 10 + NW + AW;
     localparam int LPW  = 2 + LAW + NL * 58 + LAW + NL * 21;
     logic [2*NPE-1:0]    we_d, we_q [1];
     logic [BUSW-1:0]     bus_d, bus_q [NGR];
+    logic [AW-1:0]       cwa_q [NPE];
     logic [LPW:0]        lp_d, lp_q [1];
     always_comb begin
         for (int p = 0; p < NPE; p++) begin we_d[p] = cw_we_p[p]; we_d[NPE + p] = nw_we_p[p]; end
-        bus_d = {cw_data_p, cw_addr_p, nw_data_p, nw_addr_p};
+        bus_d = {cw_data_p, nw_data_p, nw_addr_p};
         lp_d  = {run_p, lp_we_p, lp_addr_p, lp_data_p, tp_we_p, tp_addr_p, tp_data_p};
     end
     eng_bcast #(.W(2 * NPE), .NC(1),   .ST(PGST)) u_bc_we  (.clk, .d(we_d),  .q(we_q));
     eng_bcast #(.W(BUSW),    .NC(NGR), .ST(PGST)) u_bc_bus (.clk, .d(bus_d), .q(bus_q));
+    eng_bcast #(.W(AW),      .NC(NPE), .ST(PGST)) u_bc_cwa (.clk, .d(cw_addr_p), .q(cwa_q));
     eng_bcast #(.W(LPW + 1), .NC(1),   .ST(PGST)) u_bc_lp  (.clk, .d(lp_d),  .q(lp_q));
     logic                lp_we, tp_we;
     logic [LAW-1:0]      lp_addr, tp_addr;
@@ -125,7 +128,8 @@ module eng_i8 #(
     logic [8*ACC_W-1:0] o_sum [NPE];
     for (genvar p = 0; p < NPE; p++) begin : g_ld
         assign ld_we[p] = we_q[0][p]; assign nl_we[p] = we_q[0][NPE + p];
-        assign {ld_code[p], ld_addr[p], nl_nneg[p], nl_addr[p]} = bus_q[p / PGRP];
+        assign {ld_code[p], nl_nneg[p], nl_addr[p]} = bus_q[p / PGRP];
+        assign ld_addr[p] = cwa_q[p];
         assign a_sel5[p] = 5'(a_sel[p]);
     end
     assign start     = run && pix_rdy && nb_free;

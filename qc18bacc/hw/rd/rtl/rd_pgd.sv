@@ -35,17 +35,12 @@ module rd_pgd #(
             if (!(pg_vld && pg_rdy && hdr)) cred <= cred - CW'(beat) + CW'(ret[eid]);
         end
     end
-    // registered broadcast of {strobe vector, data}
-    logic [NE+31:0] bd, bq [NE];
-    always_comb begin
-        bd = '0;
-        bd[31:0] = pg_data;
-        if (beat) bd[32 + int'(eid)] = 1'b1;
-    end
-    eng_bcast #(.W(NE + 32), .NC(NE), .ST(ST)) u_bc (.clk, .d(bd), .q(bq));
+    // registered broadcast: per engine {its strobe, data}
     for (genvar e = 0; e < NE; e++) begin : g_e
-        logic f_vld, pop, p1, p2;
-        rd_fifo #(.W(32), .D(DF), .L(1)) u_f (.clk, .rst_n, .i_vld(bq[e][32 + e]), .i_data(bq[e][31:0]), .i_rdy(),
+        logic        f_vld, pop, p1, p2;
+        logic [32:0] bq [1];
+        eng_bcast #(.W(33), .NC(1), .ST(ST)) u_bc (.clk, .d({beat && int'(eid) == e, pg_data}), .q(bq));
+        rd_fifo #(.W(32), .D(DF), .L(1)) u_f (.clk, .rst_n, .i_vld(bq[0][32]), .i_data(bq[0][31:0]), .i_rdy(),
                                             .o_vld(f_vld), .o_data(e_data[e]), .o_rdy(e_rdy[e]), .lvl());
         assign e_vld[e] = f_vld;
         assign pop = f_vld && e_rdy[e];
