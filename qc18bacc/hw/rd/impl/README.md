@@ -26,9 +26,12 @@ Watch: `qc18bacc/hw/rd/impl/status.sh NN:<run> ...`.  Mirror: `qc18bacc/hw/rd/im
 
 SAIF (vector-based) power of a routed chip: `saif_launch.sh -c <commit> -r <RUN> -H NN -v <gen_chip.py vector dir> -d <host dcp>` runs `saif.sh`
 (routed dcp -> functional netlist (`funcsim.tcl`) -> VCS netlist sim of `tb/tb_chip.sv` (`RD_GLS`, `RD_VSAIF`) over a steady-state window, every
-image's class checked -> `saif_scale.py`: SAIF rescaled to the 7 ns clock + `win.saif.xnets`); after `RD_SAIF PASS` in `saif_status.txt`,
-`saif_launch.sh -P -r <RUN> -H NN` starts the reports + power run `<RUN>_pwr` (`rpt/power_saif`, `rpt/power_saif_xnets`; status `power_matched`,
-`power_xnets` = nets X over the whole window that are driven and loaded design nets: must be ~0).  VCS install and licence: `site.cfg`.
+image's class checked -> `saif_scale.py`: SAIF rescaled to the clock period given with `-p` + `win.saif.xnets`, every net X for more than half
+the window with its X fraction, and the mean activity); after `RD_SAIF PASS` in `saif_status.txt`, `saif_launch.sh -P -r <RUN> -H NN` starts the
+reports + power run `<RUN>_pwr` (`rpt/power_saif`, `rpt/power_saif_xnets`). `saif_check.tcl` matches the X names exactly against an index of the
+design's hierarchical net names (no wildcard lookup) and classifies them (absent, driverless/loadless, real); status `power_matched`, `power_xnets`
+(real X nets: must be ~0), `power_rst_asserted` (high-fanout reset nets asserted for more than half the window, pin polarity taken into account)
+and `power_xbound` (extra power with real partly-X nets set to the mean activity: an upper bound of the X error).  VCS install and licence: `site.cfg`.
 
 Run dir: `VERSION`, `run.cfg`, `src/` (shipped tree), `gen/`, `<step>.dcp`, `done/`, `status.txt`, `runner.log`, `viv_a<N>.log`,
 `rpt/` (`route_util`, `route_util_hier`, `timing_summary`, `route_status`, `paths200` + `fam_paths200.txt`, `focus200` + `fam_focus200.txt`,

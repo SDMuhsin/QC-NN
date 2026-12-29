@@ -15,7 +15,7 @@ proc cfg_files {} {
 }
 
 # ---- status
-set ST_KEYS {run host version strategy top period step state verdict updated wns whs unrouted route_errors w35_447 hardblock_warn clb_pct lut ff b36 dsp power_w power_src power_matched power_xnets}
+set ST_KEYS {run host version strategy top period step state verdict updated wns whs unrouted route_errors w35_447 hardblock_warn clb_pct lut ff b36 dsp power_w power_src power_matched power_xnets power_xbound power_rst_asserted}
 proc st_load {} {
     global ST CFG
     array set ST {}
@@ -149,27 +149,8 @@ proc rpt_power {} {
     regexp {Total On-Chip Power \(W\)\s*\|\s*([\d.]+)} $r -> w
     regexp {Design Nets Matched\s*\|[^(|]*\((\d+/\d+)\)} $r -> m
     st_set power_w $w power_src $src power_matched $m
-    if {$src eq "saif" && [file exists [cfg_path $CFG(saif)].xnets]} { st_set power_xnets [saif_xnets [cfg_path $CFG(saif)].xnets $m] }
-}
-# saif_xnets <list> <matched a/b>: the nets that stay X over the whole SAIF window (list of saif_scale.py, NLW_* unconnected pins left out),
-# looked up in the open design: "real" = a net with a leaf driver and a leaf load (its activity is lost: must be ~0); the others are
-# names of the functional netlist only (bus bits with no net, dangling hierarchical segments), with no power.  -> rpt/power_saif_xnets.rpt,
-# returns "<real> real of <n> X (<real / design nets> %)"
-proc saif_xnets {list matched} {
-    set f [open $list]; set names [split [string trim [read $f]] \n]; close $f
-    set real {}; set gone 0; set dang 0
-    foreach nm $names {
-        if {$nm eq ""} { continue }
-        set n [lindex [get_nets -quiet $nm] 0]
-        if {$n eq ""} { incr gone; continue }
-        if {[llength [get_pins -quiet -leaf -of_objects $n -filter {DIRECTION == OUT}]] &&
-            [llength [get_pins -quiet -leaf -of_objects $n -filter {DIRECTION == IN}]]} { lappend real $nm } else { incr dang }
+    if {$src eq "saif" && [file exists [cfg_path $CFG(saif)].xnets]} {
+        source [file join $::IMPL saif_check.tcl]   ;# IMPL: the impl dir (flow.tcl)
+        saif_check [cfg_path $CFG(saif)].xnets $m $w
     }
-    set tot [lindex [split $matched /] 1]
-    set pct [expr {[string is integer -strict $tot] && $tot > 0 ? [format %.4f [expr {100.0 * [llength $real] / $tot}]] : "-"}]
-    set f [open rpt/power_saif_xnets.rpt w]
-    puts $f "X over the whole window: [llength $names] names; no net in the design $gone; no leaf driver or load $dang; real (driven and loaded) [llength $real] = $pct % of $tot design nets"
-    foreach nm $real { puts $f "real $nm" }
-    close $f
-    return "[llength $real] real of [llength $names] X ($pct %)"
 }

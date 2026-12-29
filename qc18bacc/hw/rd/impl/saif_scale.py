@@ -8,8 +8,9 @@ is not the implementation period.  The bench period is DURATION / cycles, cycles
 --clk; a window opened on a clock edge counts 2 n - 1 toggles), x TIMESCALE; every T0 / T1 / TX / TZ / TB / DURATION is multiplied by
 PERIOD_NS / bench period (a unit change: the toggles per cycle stay; TC and IG are counts and stay).  Checks: the window is a whole number of
 bench cycles, every net's scaled T0 + T1 + TX + TZ equals DURATION (rounding), no "(null)" names, balanced parentheses.
-Also writes OUT.xnets: the nets that are X over the whole window (hierarchical names below --strip, as Vivado names them), the unconnected
-NLW_* pins of the functional netlist left out; the power step (lib.tcl saif_xnets) checks that none of them is a driven, loaded design net.
+Also writes OUT.xnets: "# mean_toggle_per_cycle <t>" (mean over the SAIF nets, NLW_* left out), then "<X fraction> <net>" for every net that
+is X for more than half the window (hierarchical names below --strip, as Vivado names them; the unconnected NLW_* pins of the functional
+netlist left out); the power step (saif_check.tcl) classifies them against the design and bounds their power.
 Prints one line RD_SAIF_SCALE ... (exit 0) or RD_SAIF_FAIL ... (exit 1; OUT is not written).
 """
 import argparse
@@ -26,9 +27,10 @@ def fail(msg):
     sys.exit(1)
 
 
-def full_x(lines, dur, strip):
-    """Hierarchical names (below the strip path) of the nets with TX = DURATION, NLW_* left out; (names, NLW count)."""
-    out, nlw, stack, depth, name = [], 0, [], 0, None
+def x_nets(lines, dur, strip):
+    """(X fraction, hierarchical name below the strip path) of the nets X for more than half the window, NLW_* left out;
+    also the NLW count of those, the TC sum and the net count (NLW_* left out) for the mean activity."""
+    out, nlw, stack, depth, name, tcs, nn = [], 0, [], 0, None, 0, 0
     for ln in lines:
         s = ln.strip()
         m = re.match(r"\(INSTANCE\s+(\S+)", s)
@@ -36,19 +38,23 @@ def full_x(lines, dur, strip):
             stack.append((m.group(1), depth))
         elif re.match(r"\((?!NET$|PORT$|INSTANCE)\S+$", s):
             name = s[1:]
-        else:
+        elif name is not None:
             t = re.search(r"\(TX\s+" + NUM + r"\)", s)
-            if t and name is not None and float(t.group(1)) >= dur:
+            if t and float(t.group(1)) > dur / 2:
                 if name.startswith("NLW_"):
                     nlw += 1
                 else:
                     path = [n for n, _ in stack][len(strip):]
-                    out.append("/".join(path + [name]).replace("\\", ""))
+                    out.append((float(t.group(1)) / dur, "/".join(path + [name]).replace("\\", "")))
+            c = re.search(r"\(TC\s+(\d+)\)", s)
+            if c and not name.startswith("NLW_"):
+                tcs += int(c.group(1))
+                nn += 1
         q = s.replace("\\(", "").replace("\\)", "")
         depth += q.count("(") - q.count(")")
         while stack and stack[-1][1] >= depth:
             stack.pop()
-    return out, nlw
+    return out, nlw, tcs, nn
 
 
 def main():
@@ -83,7 +89,8 @@ def main():
         fail("unbalanced parentheses (truncated SAIF?)")
     if re.search(r"\(null\\?\)", s):
         fail("(null)-named entries")
-    xn, nlw = full_x(s.split("\n"), dur, [p for p in a.strip.split("/") if p])
+    xn, nlw, tcs, nn = x_nets(s.split("\n"), dur, [p for p in a.strip.split("/") if p])
+    mean = tcs / max(nn, 1) / cycles
     s = re.sub(r"\((T0|T1|TX|TZ|TB|DURATION)\s+" + NUM + r"\)", lambda x: f"({x.group(1)} {round(float(x.group(2)) * k)})", s)
     dur2 = round(dur * k)
     bad = nets = 0
@@ -93,12 +100,13 @@ def main():
             bad += 1
     if bad or not nets:
         fail(f"{bad} of {nets} nets with scaled T0 + T1 + TX + TZ != DURATION")
-    for path, text in ((a.out + ".xnets", "".join(n + "\n" for n in xn)), (a.out, s)):
+    xtext = f"# mean_toggle_per_cycle {mean:.6f}\n" + "".join(f"{x:.4f} {n}\n" for x, n in xn)
+    for path, text in ((a.out + ".xnets", xtext), (a.out, s)):
         with open(path + ".tmp", "w") as f:
             f.write(text)
         os.replace(path + ".tmp", path)
     print(f"RD_SAIF_SCALE bench period {bench_ns:g} ns -> {a.period:g} ns (x {k:.6g}), window {cycles} cycles, {nets} nets, "
-          f"X whole window {len(xn)} + {nlw} NLW unconnected, {a.out}")
+          f"X > 50 %: {len(xn)} (whole window {sum(x >= 0.999 for x, _ in xn)}) + {nlw} NLW unconnected, mean toggles per cycle {mean:.4f}, {a.out}")
 
 
 if __name__ == "__main__":
