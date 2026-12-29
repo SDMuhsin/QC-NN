@@ -1,4 +1,4 @@
-// rd_fifo: elastic valid / ready FIFO of the chip's inter-layer links (rd_chip), D entries (power of two) in a RAM of style STYLE plus an OB-entry register
+// rd_fifo: elastic valid / ready FIFO of the chip's inter-layer links (rd_chip), D entries (power of two) in a RAM of style STYLE (rd_pkg code) plus an OB-entry register
 // output buffer, so both sides see registered state only:
 //   i_rdy = the RAM is not full (pointer compare);  o_vld = the output buffer is not empty;  o_data = its head register.
 // A RAM read is issued when the RAM holds a word and the output buffer has a free slot for it counting the reads in flight (credit), with L cycles of
@@ -11,7 +11,7 @@ module rd_fifo #(
     parameter int    W     = 32,
     parameter int    D     = 16,
     parameter int    L     = 1,
-    parameter string STYLE = "distributed",
+    parameter int    STYLE = rd_pkg::RS_DIST,     // RAM style code (rd_pkg::fstyle): distributed / block / ultra
     parameter int    AW    = (D > 1) ? $clog2(D) : 1,
     parameter int    OB    = L + 2
 ) (
@@ -26,11 +26,9 @@ module rd_fifo #(
     output logic [AW+2:0] lvl
 );
     localparam int CW = $clog2(OB + 1);
-    (* ram_style = STYLE *) logic [W-1:0] mem [D];
     logic [AW:0]   wp, rp;
     logic [CW-1:0] cred, ocnt;
     logic [L-1:0]  rv;
-    logic [W-1:0]  rd [L];
     logic [W-1:0]  ob [OB];
     logic [$clog2(OB)-1:0] oh, ot;
 
@@ -42,13 +40,38 @@ module rd_fifo #(
     assign o_vld  = ocnt != '0;
     assign o_data = ob[oh];
 
-    // RAM and read pipeline (no reset: data)
-    always_ff @(posedge clk) begin
-        if (push) mem[wp[AW-1:0]] <= i_data;
-        if (iss)  rd[0] <= mem[rp[AW-1:0]];
-        for (int k = 1; k < L; k++) rd[k] <= rd[k-1];
-        if (rv[L-1]) ob[ot] <= rd[L-1];
+    // RAM (one declaration per style, each with a literal ram_style) and its read register r0; then L - 1 more read stages (no reset: data)
+    logic [W-1:0] r0, rl;
+    if (STYLE == rd_pkg::RS_BLOCK) begin : g_block
+        (* ram_style = "block" *) logic [W-1:0] mem [D];
+        always_ff @(posedge clk) begin
+            if (push) mem[wp[AW-1:0]] <= i_data;
+            if (iss)  r0 <= mem[rp[AW-1:0]];
+        end
+    end else if (STYLE == rd_pkg::RS_ULTRA) begin : g_ultra
+        (* ram_style = "ultra" *) logic [W-1:0] mem [D];
+        always_ff @(posedge clk) begin
+            if (push) mem[wp[AW-1:0]] <= i_data;
+            if (iss)  r0 <= mem[rp[AW-1:0]];
+        end
+    end else begin : g_dist
+        (* ram_style = "distributed" *) logic [W-1:0] mem [D];
+        always_ff @(posedge clk) begin
+            if (push) mem[wp[AW-1:0]] <= i_data;
+            if (iss)  r0 <= mem[rp[AW-1:0]];
+        end
     end
+    if (L == 1) begin : g_l1
+        assign rl = r0;
+    end else begin : g_ln
+        logic [W-1:0] rd [L-1];
+        always_ff @(posedge clk) begin
+            rd[0] <= r0;
+            for (int k = 1; k < L - 1; k++) rd[k] <= rd[k-1];
+        end
+        assign rl = rd[L-2];
+    end
+    always_ff @(posedge clk) if (rv[L-1]) ob[ot] <= rl;
     // control
     always_ff @(posedge clk) begin
         if (!rst_n) begin
