@@ -194,7 +194,7 @@ module eng_bin #(
     end
     if (HAS_B) begin : g_bits
         eng_bits #(.NPE(NPE), .COUT(COUT), .NOB(NOB)) u_bits (
-            .clk, .rst_n, .by_v, .by_g, .by_x(by_x_n), .by_d, .pix_start(start), .bank_ok, .ob_vld, .ob_data, .ob_rdy);
+            .clk, .rst_n, .by_v, .by_g, .by_x(by_x_n), .by_d, .cfg_gbase, .cfg_nout, .pix_start(start), .bank_ok, .ob_vld, .ob_data, .ob_rdy);
     end else begin : g_nobits
         assign bank_ok = 1'b1;
         assign ob_vld  = 1'b0;

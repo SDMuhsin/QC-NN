@@ -28,7 +28,8 @@ awk 'BEGIN {w["RAM32M16"] = 8; w["RAM64M8"] = 8; w["RAM32M"] = 4; w["RAM64M"] = 
 if [ -n "${SYN_HIER:-}" ]; then
     "$Y/yosys" -q -l "$D/hier.log" -p "$RD; $RS --keep-hierarchy; synth_xilinx -family xcup -top $TOP -noiopad; tee -o $D/hier.stat stat" > "$D/hier.out" 2>&1 \
         || { tail -20 "$D/hier.log"; exit 1; }
-    echo "per module type (not flattened; instances x LUT / FF / DSP48E2 / RAMB36 / RAMB18 of one instance, own cells only):"
-    awk '/^=== / {name = $2; sub(/\$.*/, "", name); inst[name]++; cur = name; seen[$2] = 1; next} /design hierarchy/ {exit} NF == 2 && $1 ~ /^[0-9]+$/ {if ($2 ~ /^LUT[1-6]$/) l[$2 SUBSEP "x", cur] += 0; if ($2 ~ /^LUT[1-6]$/) L[cur] += $1; if ($2 ~ /^FD/) F[cur] += $1; if ($2 == "DSP48E2") D[cur] += $1; if ($2 == "RAMB36E2") B[cur] += $1; if ($2 == "RAMB18E2") C[cur] += $1}
-        END {for (k in inst) printf "  %-14s x%-3d LUT %-6d FF %-6d DSP %-3d B36 %-3d B18 %d\n", k, inst[k], L[k] / inst[k], F[k] / inst[k], D[k] / inst[k], B[k] / inst[k], C[k] / inst[k]}' "$D/hier.stat" | sort
+    echo "per module type (not flattened; instances x LUT (logic) / distributed RAM + SRL LUT / FF / DSP48E2 / RAMB36 / RAMB18 of one instance, own cells only):"
+    awk 'BEGIN {w["RAM32M16"] = 8; w["RAM64M8"] = 8; w["RAM32M"] = 4; w["RAM64M"] = 4; w["RAM32X1D"] = 2; w["RAM64X1D"] = 2; w["RAM32X1S"] = 1; w["RAM64X1S"] = 1; w["SRL16E"] = 1; w["SRLC32E"] = 1}
+        /^=== / {name = $2; sub(/\$.*/, "", name); inst[name]++; cur = name; seen[$2] = 1; next} /design hierarchy/ {exit} NF == 2 && $1 ~ /^[0-9]+$/ {if ($2 ~ /^LUT[1-6]$/) l[$2 SUBSEP "x", cur] += 0; if ($2 ~ /^LUT[1-6]$/) L[cur] += $1; if ($2 in w) R[cur] += $1 * w[$2]; if ($2 ~ /^FD/) F[cur] += $1; if ($2 == "DSP48E2") D[cur] += $1; if ($2 == "RAMB36E2") B[cur] += $1; if ($2 == "RAMB18E2") C[cur] += $1}
+        END {for (k in inst) printf "  %-14s x%-3d LUT %-6d (+ RAM / SRL %-5d) FF %-6d DSP %-3d B36 %-3d B18 %d\n", k, inst[k], L[k] / inst[k], R[k] / inst[k], F[k] / inst[k], D[k] / inst[k], B[k] / inst[k], C[k] / inst[k]}' "$D/hier.stat" | sort
 fi

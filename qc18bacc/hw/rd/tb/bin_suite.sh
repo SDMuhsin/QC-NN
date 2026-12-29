@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Binary layer-engine suite on real E6 data: every binary conv pass of the network (b0 - b5, b7: c1, c2, sc) on eng_bin with the PE count of the rdpipe plan at T = 3,628,
-# 8 test images back to back, full-width compare with dataflow.do_pass; then the seeded faults (wrong lane row, wrong threshold, dropped residual, merge drop, wrong stride phase, threshold direction ignored), which must FAIL.
+# 8 test images back to back, full-width compare with dataflow.do_pass; then the seeded faults (wrong lane row, wrong threshold, dropped residual, merge drop, wrong stride phase, threshold direction ignored, wrong read address of the map assembler), which must FAIL.
 #   CUDA_VISIBLE_DEVICES=0 qc18bacc/hw/rd/tb/bin_suite.sh RUN/best.pt <scratch dir> [images]    exit status 0 = every nominal run PASS and every fault FAILs
 # Prints per layer: PE count, lanes per PE, cycles per image of the bench (image intervals), mismatches.  Environment: QB_TB_WORK, BIN_PLUSARGS (e.g. +bp=30).
 set -eu
@@ -18,7 +18,7 @@ done
 # faults: layer, kind
 python3 "$HERE/export_bin.py" "$CK" "$S/b2_c2_fault" --layer b2.c2 --images 2 --fault lane_row > "$S/b2_c2_fault.export.log"
 python3 "$HERE/export_bin.py" "$CK" "$S/b2_c1_fault" --layer b2.c1 --images 2 --fault thr_off > "$S/b2_c1_fault.export.log"
-for spec in "lane_row $S/b2_c2_fault" "thr_off $S/b2_c1_fault" "res $S/b2_c2" "merge_drop $S/b2_c2" "phase $S/b2_c1" "thr_inv $S/b2_c1"; do
+for spec in "lane_row $S/b2_c2_fault" "thr_off $S/b2_c1_fault" "res $S/b2_c2" "merge_drop $S/b2_c2" "phase $S/b2_c1" "thr_inv $S/b2_c1" "bits_addr $S/b2_c1"; do
     set -- $spec
     m=$1; d=$2
     if [ "$m" = lane_row ] || [ "$m" = thr_off ]; then mut=""; else mut=$m; fi

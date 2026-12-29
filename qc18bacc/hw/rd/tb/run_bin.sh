@@ -3,7 +3,7 @@
 #   qc18bacc/hw/rd/tb/run_bin.sh <vector dir> [mutant]      exit status 0 = PASS
 # mutant (seeded RTL fault in a scratch copy of the RTL; the bench must FAIL): merge_drop (the PE chain does not add the next PE's lead-in sum), res (the lane drops the
 # residual of a conv-shortcut block: a layer with RMODE 1, b2.c2 / b4.c2), phase (window columns read one column late: wrong stride phase, a stride-2 layer),
-# thr_inv (the threshold lane ignores the gain direction of its rows: a c1 pass with a negative-gain channel).
+# thr_inv (the threshold lane ignores the gain direction of its rows: a c1 pass with a negative-gain channel), bits_addr (the map assembler eng_bits reads its byte RAMs at the wrong read address: lowest address bit inverted).
 # A wrong lane parameter row / threshold is seeded in the vectors: export_bin.py --fault lane_row (bsc / bc2) / thr_off (bc1).
 # Plusargs (BIN_PLUSARGS): +bp=PERCENT output back-pressure, +trace.  Environment: QB_TB_WORK (build dir root, required), VERILATOR.
 set -eu
@@ -26,6 +26,7 @@ if [ -n "$MUT" ]; then
         merge_drop) sed -i "s/(f_mrg ? carry_in\[ACC_W\*i +: ACC_W\] : '0)/'0/" "$SRC/lpe_acc.sv" ;;
         res)        DEFS="-DRQ_MUT_RES" ;;
         thr_inv)    DEFS="-DTL_MUT_INV" ;;
+        bits_addr)  sed -i 's/assign ra = a1;/assign ra = {a1[XB+WJ-1:1], ~a1[0]};/' "$SRC/eng_bits.sv" ;;
         phase)      sed -i 's/XB.(rj - 1)/XB'"'"'(rj)/' "$SRC/win_fmt.sv" ;;
         *) echo "unknown mutant $MUT"; exit 2 ;;
     esac

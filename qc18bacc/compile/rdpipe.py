@@ -22,7 +22,7 @@ checked against tb_eng +trace on 64 test images per layer, hw/rd/tb/cal_eng.py),
 Accounting domain.  EVERY LUT of the headline is in the Vivado domain: [M] = a routed Vivado number (file given at the constant), [E] = Yosys count x Y2V (Vivado / Yosys, no Vivado run of that block yet), [A] = assumption.
   [M] binary PE 2,309 (rd1), int8 PE 2,053-2,071 -> 2,062 (rd2 checker note; rd3 finds 1,901-1,904 in context: printed sensitivity 0.825), rq_lane 171 (rd3, 240 lanes in context), wide lane rqw_lane 240 (rd4 rows 238-241),
       window former 340 (b6.c2) / 146 (binary K 3) (rd3); the K 1 windows are the [M] ones scaled by the Yosys part ratio [E].
-  [E] engine control (eng_pg, eng_col, lane sequencers, eng_tl, eng_bits, broadcast trees, parameter RAMs, output FIFOs), Yosys x Y2V (sensitivity at 0.686 / 0.754 / 1.0 printed), stem, head, glue [E].
+  [E] engine control (eng_pg, eng_col, lane sequencers, eng_tl, broadcast trees, parameter RAMs, output FIFOs), Yosys x Y2V (sensitivity at 0.686 / 0.754 / 1.0 printed), stem, head, glue [E]; the binary map assembler eng_bits [M] (BITS_VIV, Vivado synth).
   The Yosys-domain bookkeeping constants (LUT_LANE_Y 220, LPE_Y 3,194, WIN_Y) exist only to strip the known blocks from a whole-engine Yosys count (ENG_BIN) and never enter a total.
 Labels: INT8_FACTOR [M] = 2,062 / 2,309 (Vivado lpe_i8 vs lpe, results/rd2_i8_route.md checker note: untrimmed PEs 2,053-2,071 LUT; the 1,937.5 mean there has 108 partly trimmed accumulators, rd3 finds the true in-context PE at 1,901-1,904, printed sensitivity 0.825).
 
@@ -94,27 +94,39 @@ FF_COL_PER_ENTRY, FF_COL_PER_PE, FF_COL_FIXED = 160, 23, 5   # eng_col per PE an
 FF_PER_LUT = 1.0             # [A] FF per LUT of the blocks without a Yosys run: hardwired stem, head, glue
 B36_ENG_I8 = {"wc1": 6, "wsc": 6, "wc2": 11}   # [E] eng_i8 RAMs besides code and window: pixel RAM 2.5, lane parameters 3.5, residual ring (wc2) 4.5 B36 (Yosys: 19 RAMB18 + 1 RAMB36 in b6.c2)
 LUT_STEM_PER_NZ = 16         # [E] hardwired int8 stem: 8 bit-adds per nonzero term x 2 for the accumulation tree
-# [E] binary layer engine eng_bin (hw/rd/tb/syn_bin.sh at the bench PE count n_ref = rdpipe's at T 3,628, Yosys xcup, flattened), per pass: (n_ref, control LUT, FF, B36 besides code and window).
-# control LUT [Yosys] = engine total (logic + distributed RAM / SRL) - n_ref x LPE_Y (lpe) - lanes x LUT_LANE_Y (rq_lane, binrate.lanes: none in the compare-only c1 passes, they have eng_tl) - window former (WIN_Y_CONV);
+# [E] binary layer engine eng_bin without its map assembler (hw/rd/tb/syn_bin.sh at the bench PE count n_ref = rdpipe's at T 3,628, Yosys xcup, flattened), per pass:
+# (n_ref, control LUT, has a map output, FF, B36 besides code and window).
+# control LUT [Yosys] = engine total (logic + distributed RAM / SRL) - n_ref x LPE_Y (lpe) - lanes x LUT_LANE_Y (rq_lane, binrate.lanes: none in the compare-only c1 passes, they have eng_tl) - window former (WIN_Y_CONV)
+# - eng_bits (the module synthesised alone by Yosys with the engine's generics; its cost is BITS_VIV; the passes without a map output, b*.sc and the last c2, have none);
 # FF = the whole engine (PEs, lanes, window, control: the component sums of FF_PE_BIN etc. overcount what Yosys keeps after flattening); B36 = RAMB36 + RAMB18 / 2 of the engine - code RAMs - window RAMs.
 # Scaled linearly with the PE count of the plan.  Engine = eng_bcast trees + eng_pg + per-PE lane stage (c1: eng_tl threshold lane; sc / c2: eng_bl) + eng_bits.
 ENG_BIN = {
-    "b0.c1": (6, 8892, 12597, 0),
-    "b0.c2": (6, 10608, 28473, 11.5),
-    "b1.c1": (6, 8892, 12597, 0),
-    "b1.c2": (6, 11385, 28473, 11.5),
-    "b2.c1": (3, 4556, 7976, 0),
-    "b2.c2": (5, 10379, 17930, 9.5),
-    "b2.sc": (2, 962, 8956, 0),
-    "b3.c1": (5, 8978, 11050, 0),
-    "b3.c2": (5, 10402, 17915, 9.5),
-    "b4.c1": (3, 4311, 7962, 0),
-    "b4.c2": (5, 9295, 16637, 9.5),
-    "b4.sc": (1, 1459, 5447, 0),
-    "b5.c1": (5, 8732, 11042, 0),
-    "b5.c2": (5, 3958, 15469, 9.5),
-    "b7.c1": (5, 11947, 12096, 0),
-    "b7.c2": (5, 4447, 13874, 17),
+    "b0.c1": (6, 3713, True, 11652, 0),
+    "b0.c2": (6, 5534, True, 27498, 11.5),
+    "b1.c1": (6, 3713, True, 11652, 0),
+    "b1.c2": (6, 6160, True, 27498, 11.5),
+    "b2.c1": (3, 2269, True, 6994, 0),
+    "b2.c2": (5, 4568, True, 16778, 9.5),
+    "b2.sc": (2, 962, False, 8956, 0),
+    "b3.c1": (5, 3209, True, 10099, 0),
+    "b3.c2": (5, 4581, True, 16944, 9.5),
+    "b4.c1": (3, 2314, True, 6988, 0),
+    "b4.c2": (5, 4382, True, 15673, 9.5),
+    "b4.sc": (1, 1459, False, 5447, 0),
+    "b5.c1": (5, 3223, True, 10093, 0),
+    "b5.c2": (5, 3958, False, 15469, 9.5),
+    "b7.c1": (5, 3283, True, 10111, 0),
+    "b7.c2": (5, 4447, False, 13874, 17),
+}
+# [M] map assembler eng_bits, (LUT as logic, LUT as memory) per (PEs n_ref, output channels): Vivado 2024.2 synth_design of the module alone, out of context, xcvu23p, 7 ns (not placed or routed).
+# PE-wide write mux and map-bit flops removed (one byte RAM set per PE); the read side keeps one NPE-wide 32 b AND-OR select and the range compares of sel1.  Vivado domain already: no y2v.
+BITS_VIV = {
+    (6, 64): (498, 192),
+    (3, 128): (245, 96),
+    (5, 128): (422, 160),
+    (3, 256): (251, 96),
+    (5, 256): (423, 160),
+    (5, 512): (422, 200),
 }
 ENG_HM = (1242, 660, 0)        # [E] head stage eng_hm (syn_bin.sh b6.hm, 8 lanes, parameter RAMs distributed): (control LUT = total - 8 x LUT_LANE_Y, FF = total - 8 x FF_LANE_RQ, B36)
 LUT_PER_B36 = 30             # [E] address / enable logic per BRAM36 of FIFO and skip stores (the window and engine RAMs are in win_lut / LUT_ENG_I8_*)
@@ -155,9 +167,11 @@ class Cost:
         return round((LUT_ENG_I8_FIXED_Y + LUT_ENG_I8_PER_PE_Y * n * dh / 2) * self.y2v)
 
     def eng_bin(self, p, n):
-        """[E] LUT of the control of a binary engine of n PEs (eng_pg, broadcast trees, per-PE lane stages / threshold lanes with their RAMs, map assembler): Yosys x y2v, scaled from the bench PE count."""
-        n_ref, lut_y = ENG_BIN[p.name][:2]            # [E] Yosys control LUT at n_ref PEs
-        return round(lut_y * n / n_ref * self.y2v)
+        """[E] LUT of the control of a binary engine of n PEs (eng_pg, broadcast trees, per-PE lane stages / threshold lanes with their RAMs: Yosys x y2v; the map assembler eng_bits: BITS_VIV),
+        scaled from the bench PE count."""
+        n_ref, rest_y, has_map = ENG_BIN[p.name][:3]
+        bits = sum(BITS_VIV[n_ref, p.cout]) if has_map else 0
+        return round((rest_y * self.y2v + bits) * n / n_ref)
 
     def win(self, p):
         """LUT of the window former of pass p: [M] for K 3 (rd3), K 1 scaled by the Yosys parts [E]."""
@@ -169,7 +183,7 @@ class Cost:
 def ff_engine(p, n, lanes):
     """flip-flops of one layer engine of n PEs and `lanes` requant lanes [E] (Yosys FD cells: int8 per component; binary layers the measured engine, ENG_BIN, scaled with n)."""
     if p.inb == 1:
-        n_ref, ff_ref = ENG_BIN[p.name][0], ENG_BIN[p.name][2]
+        n_ref, ff_ref = ENG_BIN[p.name][0], ENG_BIN[p.name][3]
         return FF_WIN[(p.k, False)] + (ff_ref - FF_WIN[(p.k, False)]) * n / n_ref
     dh = I8.GROUP_DEPTH[p.kind]
     ff = n * FF_PE_I8 + FF_WIN[(p.k, True)] + n * FF_WIN_PER_PE
@@ -316,7 +330,7 @@ def plan(prog, layers, T, cost, k=None, order="sequence"):
         b_lb = win_b36(p, n)                                       # window former: input ring + patch buffers (replaces the line-buffer estimate)
         b_fifo = b36(p.cout, p.Wout) if p.Wout * p.cout > FF_LB_MAX else 0   # one output row between engines: FF / SRL or BRAM
         b_skip = skip_b36(p, cyc / L.npix) if p.kind == "bc2" else 0
-        b_eng = B36_ENG_I8[p.kind] if i8 else math.ceil(ENG_BIN[p.name][3] * n / ENG_BIN[p.name][0])
+        b_eng = B36_ENG_I8[p.kind] if i8 else math.ceil(ENG_BIN[p.name][4] * n / ENG_BIN[p.name][0])
         lut_ctl = cost.eng_i8(p, n) if i8 else cost.eng_bin(p, n)
         lut = lut_pe + lut_l + lut_ctl + cost.win(p) + LUT_PER_B36 * (b_fifo + b_skip)
         ff = ff_engine(p, n, lanes) + FF_PER_LUT * LUT_PER_B36 * (b_fifo + b_skip)
