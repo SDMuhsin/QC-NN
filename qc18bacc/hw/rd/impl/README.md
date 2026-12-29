@@ -1,0 +1,25 @@
+# Crash-resilient implementation flow (Vivado 2024.2, xcvu23p-vsva1365-2-e)
+
+| file | role |
+|---|---|
+| `launch.sh` | local: `git archive` of a commit (+ generated inputs `-g`, VERSION with md5s) -> new run dir `TAU_ROOT/<run>/` on host NN, detached runner; `-R` resumes, `-D <dcp>` = reports-only run from a routed checkpoint, `-X STEP` stop after a step, `-T` sessions per start |
+| `run.sh` | build host: runs `flow.tcl` until done, retries a crashed session from the newest checkpoint (`RD_TRIES`, default 3), then `fam.py` |
+| `flow.tcl` | steps synth, opt, place, physopt, route, postroute (each `<step>.dcp`, then `done/<step>` holding the dcp size, written only after `write_checkpoint` returned), reports, power; skips steps with a valid marker, so a truncated dcp re-runs its step |
+| `lib.tcl` | run inputs, `status.txt`, metrics (WNS / WHS, unrouted, routing errors, Route 35-447 count, CLB / LUT / FF / B36 / DSP), reports, SAIF power |
+| `strat/*.tcl` | directive sets: `dflt` (rd1-rd6 options; rd7), `explore` (Explore / AggressiveExplore; rd7), `spread` (AltSpreadLogic_high + AlternateCLBRouting, for high CLB fill; smoke-tested only, chipflow_test3) |
+| `fam.py` | worst-path family binning of a `report_timing` file (route / logic ns, LUT levels, fanout, hard block, destination pin) |
+| `fetch.sh`, `status.sh`, `tau.sh` | local mirror to `LOCAL_ROOT/<run>/` (routed dcp when PASS or `-d`), one-line status, ssh helpers |
+| `site.cfg` | the one place for account, host name pattern, run root, local mirror, Vivado settings, licence, askpass helper (env overrides) |
+
+Launch (two strategies on two hosts; run names `<RUN>_<strategy>`):
+
+    qc18bacc/hw/rd/impl/launch.sh -c <commit> -r <RUN> -H 09:dflt,10:explore -t <top> -f "<repo patterns> gen/<top>.sv" \
+        -x <xdc> -F '*/u_eng/*' -g <local generated top.sv> [-S gen/<file>.saif:<scope>]
+
+Resume after a crash, reboot or dropped session: `qc18bacc/hw/rd/impl/launch.sh -R -r <run> -H NN`.  Reports only (e.g. new report code on an existing routed run): `launch.sh -c <commit> -r <new run> -H NN:<strategy> -D <TAU_ROOT>/<run>/postroute.dcp -F <focus>`.
+Watch: `qc18bacc/hw/rd/impl/status.sh NN:<run> ...`.  Mirror: `qc18bacc/hw/rd/impl/fetch.sh NN <run> [-d]`.
+
+Run dir: `VERSION`, `run.cfg`, `src/` (shipped tree), `gen/`, `<step>.dcp`, `done/`, `status.txt`, `runner.log`, `viv_a<N>.log`,
+`rpt/` (`route_util`, `route_util_hier`, `timing_summary`, `route_status`, `paths200` + `fam_paths200.txt`, `focus200` + `fam_focus200.txt`,
+`hold50`, `drc`, `congestion`, `hfn`, `hardblock`, `power_saif` or `power_vectorless`).  `hardblock_warn` (status) = used RAMB / URAM read ports without the output register + DSPs not fully registered: ADVISORY, shown in status and summaries, not part of the verdict.  `verdict PASS` = WNS >= 0, WHS >= 0, 0 unrouted,
+0 routing errors, 0 Route 35-447.
