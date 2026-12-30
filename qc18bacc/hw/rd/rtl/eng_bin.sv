@@ -73,8 +73,9 @@ module eng_bin #(
     output logic                err
 );
     // ---- program loader; its write strobes and buses (suffix _p) reach the consumers PGST cycles later through registered broadcast trees (eng_bcast): the code row address
-    // one copy per PE (it reaches every block RAM of the PE code memory), the code row / segment buses one copy per group of PGRP PEs, the strobes and the lane parameter
-    // buses one chain; `run` is delayed the same, so the last write has landed before the engine starts
+    // one copy per PE (it reaches every block RAM of the PE code memory), the code row / segment buses one copy per group of PGRP PEs, the lane parameter buses one copy
+    // per PE (its leaf register sits next to that PE's lane parameter RAMs), the strobes and `run` one chain; `run` is delayed the same, so the last write has landed
+    // before the engine starts
     localparam int PGRP  = 6;
     localparam int PGST  = 2;
     localparam int NGR   = (NPE + PGRP - 1) / PGRP;
@@ -103,26 +104,40 @@ module eng_bin #(
         .lp_we(lp_we_p), .lp_addr(lp_addr_p), .lp_data(lp_data_p), .tp_we(tp_we_p), .tp_addr(tp_addr_p), .tp_data(tp_data_p));
 
     localparam int BUSW = KB * 10 + PRW + PAW;
-    localparam int LNW  = 1 + 2 * PLAW + NLP_ * LPWD + NLP_ * TPWD;
-    logic [4*NPE-1:0]    we_d, we_q [1];
+    localparam int LNW  = (THR ? 0 : PLAW + NLP_ * LPWD) + PLAW + NLP_ * TPWD;     // eng_tl has no LP RAM: its copies carry the TP fields only
+    logic [4*NPE:0]      we_d, we_q [1];
     logic [BUSW-1:0]     bus_d, bus_q [NGR];
     logic [AW-1:0]       cwa_q [NPE];
-    logic [LNW-1:0]      ln_d, ln_q [1];
+    logic [LNW-1:0]      ln_d, ln_q [NPE];
     always_comb begin
         for (int p = 0; p < NPE; p++) begin
             we_d[p] = cw_we_p[p]; we_d[NPE + p] = sw_we_p[p]; we_d[2 * NPE + p] = lp_we_p[p]; we_d[3 * NPE + p] = tp_we_p[p];
         end
+        we_d[4 * NPE] = run_p;
         bus_d = {cw_data_p, sw_data_p, PAW'(sw_addr_p)};
-        ln_d  = {run_p, lp_addr_p, lp_data_p, tp_addr_p, tp_data_p};
     end
-    eng_bcast #(.W(4 * NPE), .NC(1),   .ST(PGST)) u_bc_we  (.clk, .d(we_d),  .q(we_q));
-    eng_bcast #(.W(BUSW),    .NC(NGR), .ST(PGST)) u_bc_bus (.clk, .d(bus_d), .q(bus_q));
-    eng_bcast #(.W(AW),      .NC(NPE), .ST(PGST)) u_bc_cwa (.clk, .d(cw_addr_p[AW-1:0]), .q(cwa_q));
-    eng_bcast #(.W(LNW),     .NC(1),   .ST(PGST)) u_bc_ln  (.clk, .d(ln_d),  .q(ln_q));
-    logic [PLAW-1:0]     lp_addr, tp_addr;
-    logic [NLP_*LPWD-1:0] lp_data;
-    logic [NLP_*TPWD-1:0] tp_data;
-    assign {run, lp_addr, lp_data, tp_addr, tp_data} = ln_q[0];
+    if (THR) begin : g_ln_t
+        assign ln_d = {tp_addr_p, tp_data_p};
+    end else begin : g_ln_r
+        assign ln_d = {lp_addr_p, lp_data_p, tp_addr_p, tp_data_p};
+    end
+    eng_bcast #(.W(4 * NPE + 1), .NC(1),   .ST(PGST)) u_bc_we  (.clk, .d(we_d),  .q(we_q));
+    eng_bcast #(.W(BUSW),        .NC(NGR), .ST(PGST)) u_bc_bus (.clk, .d(bus_d), .q(bus_q));
+    eng_bcast #(.W(AW),          .NC(NPE), .ST(PGST)) u_bc_cwa (.clk, .d(cw_addr_p[AW-1:0]), .q(cwa_q));
+    eng_bcast #(.W(LNW),         .NC(NPE), .ST(PGST)) u_bc_ln  (.clk, .d(ln_d),  .q(ln_q));
+    logic [PLAW-1:0]      lp_addr [NPE], tp_addr [NPE];
+    logic [NLP_*LPWD-1:0] lp_data [NPE];
+    logic [NLP_*TPWD-1:0] tp_data [NPE];
+    for (genvar p = 0; p < NPE; p++) begin : g_ln
+        if (THR) begin : g_t
+            assign lp_addr[p] = '0;
+            assign lp_data[p] = '0;
+            assign {tp_addr[p], tp_data[p]} = ln_q[p];
+        end else begin : g_r
+            assign {lp_addr[p], lp_data[p], tp_addr[p], tp_data[p]} = ln_q[p];
+        end
+    end
+    assign run = we_q[0][4 * NPE];
 
     // ---- window former and PE chain
     logic            pix_rdy, start;
@@ -152,18 +167,25 @@ module eng_bin #(
         .clk, .rst_n, .ld_we, .ld_addr, .ld_code, .pl_we, .pl_addr, .pl_data, .cfg_rows, .cfg_nch, .cfg_c0, .start,
         .a_sel, .a_in, .o_vld, .o_seg, .o_bit, .o_sum);
 
-    // ---- pixel admission: the PEs are free again `period` cycles after a start; consumers have room
+    // ---- pixel admission: the PEs are free again `period` cycles after a start; consumers have room.  `start` is one LUT of registers (it has a
+    // fanout of hundreds): wz = the period counter is at zero, all_ok = every consumer had room in the cycle before.  The stale all_ok is exact
+    // for the room a start takes (credits, ring entries, bank: only `start` takes them, and pix_rdy is low in the cycle after a start, so the next
+    // possible start sees them taken); room given back is seen one cycle later.
     logic [10:0] wc;
-    logic        ok_s [NPE], bank_ok, all_ok;
-    always_comb begin
-        all_ok = bank_ok;
-        for (int p = 0; p < NPE; p++) all_ok &= ok_s[p];
-    end
-    assign start = run && pix_rdy && wc == '0 && all_ok;
+    logic        ok_s [NPE], bank_ok, all_ok, wz;
+    assign start = run && pix_rdy && wz && all_ok;
     always_ff @(posedge clk) begin
-        if (!rst_n) wc <= '0;
-        else if (start) wc <= cfg_period - 11'd1;
-        else if (wc != '0) wc <= wc - 11'd1;
+        if (!rst_n) begin
+            wc <= '0; wz <= 1'b1; all_ok <= 1'b0;
+        end else begin
+            all_ok <= bank_ok;
+            for (int p = 0; p < NPE; p++) if (!ok_s[p]) all_ok <= 1'b0;
+            if (start) begin wc <= cfg_period - 11'd1; wz <= (cfg_period == 11'd1); end
+            else begin
+                if (wc != '0) wc <= wc - 11'd1;
+                wz <= (wc <= 11'd1);
+            end
+        end
     end
 
     // ---- lane stage of every PE, map assembly
@@ -180,7 +202,7 @@ module eng_bin #(
         if (THR) begin : g_t
             eng_tl #(.ACC_W(ACC_W), .GWK(GWK), .GWG(GWG), .PXT(XT)) u_tl (
                 .clk, .rst_n, .cfg_g0(GWG'(cfg_gbase[p])), .cfg_nout(cfg_nout[p]), .ok_start(ok_s[p]), .o_vld(o_vld[p]), .o_sum(o_sum[p]),
-                .tp_we(we_q[0][3 * NPE + p]), .tp_addr(tp_addr), .tp_data,
+                .tp_we(we_q[0][3 * NPE + p]), .tp_addr(tp_addr[p]), .tp_data(tp_data[p]),
                 .by_v(by_v[p]), .by_g(by_g[p]), .by_x(by_x[p]), .by_d(by_d[p]));
             assign or_vld[p]  = 1'b0;
             assign or_data[p] = '0;
@@ -190,7 +212,7 @@ module eng_bin #(
         eng_bl #(.NL(NL), .ACC_W(ACC_W), .RW(RW), .DH(DH), .GWK(GWK), .GWG(GWG), .PXT(XT), .HAS_RES(HAS_RES), .HAS_B(HAS_B),
                  .RMODE(RMODE), .OMODE(OMODE), .DG(DG), .LP_DIST(LP_DIST)) u_bl (
             .clk, .rst_n, .cfg_g0(GWG'(cfg_gbase[p])), .cfg_nout(cfg_nout[p]), .pix_start(start), .ok_start(ok_s[p]), .o_vld(o_vld[p]), .o_sum(o_sum[p]),
-            .lp_we(we_q[0][2 * NPE + p]), .lp_addr, .lp_data, .tp_we(we_q[0][3 * NPE + p]), .tp_addr, .tp_data,
+            .lp_we(we_q[0][2 * NPE + p]), .lp_addr(lp_addr[p]), .lp_data(lp_data[p]), .tp_we(we_q[0][3 * NPE + p]), .tp_addr(tp_addr[p]), .tp_data(tp_data[p]),
             .rs_vld(rs_vld[p]), .rs_data(rs_data[p]), .rs_rdy(rs_rdy[p]), .or_vld(or_vld[p]), .or_data(or_data[p]), .or_rdy(or_rdy[p]), .ob_vld(), .ob_data(), .ob_rdy(1'b1), .in_room(),
             .by_v(by_v[p]), .by_g(by_g[p]), .by_x(by_x[p]), .by_d(by_d[p]), .err(perr[p]));
         end

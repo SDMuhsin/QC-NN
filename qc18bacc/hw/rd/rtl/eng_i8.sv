@@ -69,7 +69,7 @@ module eng_i8 #(
     // (eng_bcast): the code row address one copy per PE (it reaches every block RAM of the PE code memory), the code row and N_neg buses one copy per
     // group of PGRP PEs, strobes and the lane parameter buses one chain; `run` is delayed the same, so the last write has landed before the engine
     // starts.  Load time is not throughput: the program image is written once.
-    localparam int PGRP = 6;
+    localparam int PGRP = 3;                        // an int8 PE (8 DSPs, 5 code block RAMs) is large: a leaf copy serves 3 PEs
     localparam int PGST = 2;
     localparam int NGR  = (NPE + PGRP - 1) / PGRP;
     logic                cw_we_p [NPE], nw_we_p [NPE];

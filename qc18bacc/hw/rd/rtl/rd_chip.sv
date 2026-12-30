@@ -134,15 +134,16 @@ module rd_chip
     rd_cls #(.NPX(B7C2.h * B7C2.w), .NC(B7C2.cout)) u_cls (.clk, .rst_n(rs[2 + rd_cfg::E_CLS]), .pg_vld(ev[rd_cfg::E_CLS]), .pg_data(ed[rd_cfg::E_CLS]),
         .pg_rdy(er[rd_cfg::E_CLS]), .run(eru[rd_cfg::E_CLS]), .in_vld(c_vld[0]), .in_data(c_data[0]), .in_rdy(c_rdy[0]), .lo_vld, .lo_data, .lo_rdy);
 
-    // ---------------------------------------------------------------- error flag (sticky): each block's flag registered at the block, then the OR
-    logic eb_r [8];
+    // ---------------------------------------------------------------- error flag (sticky): each block's flag through two registers (the blocks span the
+    // die: the first sits at the block, the second on the way to the OR), then the OR
+    logic eb_r [8], eb_q [8];
     always_ff @(posedge clk) begin
         if (!rs[0]) begin
             err <= 1'b0;
-            for (int k = 0; k < 8; k++) eb_r[k] <= 1'b0;
+            for (int k = 0; k < 8; k++) begin eb_r[k] <= 1'b0; eb_q[k] <= 1'b0; end
         end else begin
-            for (int k = 0; k < 8; k++) eb_r[k] <= eb[k];
-            for (int k = 0; k < 8; k++) if (eb_r[k]) err <= 1'b1;
+            for (int k = 0; k < 8; k++) begin eb_r[k] <= eb[k]; eb_q[k] <= eb_r[k]; end
+            for (int k = 0; k < 8; k++) if (eb_q[k]) err <= 1'b1;
         end
     end
 endmodule

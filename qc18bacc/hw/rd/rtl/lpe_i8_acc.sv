@@ -7,6 +7,9 @@
 // Pipeline from the cycle c the item's popcount is on `pt` (see lpe_i8_dsp): the opmode and C of the item are presented in c + 2, P holds the
 // item's accumulated value in c + 4; the segment sum is on P in the cycle after the segment's last item has been accumulated and is captured
 // into o_sum (normal segment, incl. lead-out after the merge) or into part_sum (lead-in segment) with part_vld.
+// DSP control inputs come from fabric registers of their own lane (DONT_TOUCH, next to the DSP): A (-nn, NW + 1 b sign-extended in the wiring),
+// B (the plane weight, 9 b sign-extended) and the varying OPMODE bits are each registered one cycle before the DSP takes them, from the item's
+// fields one stage early (nn_e, plane_e, dummy_e: cycle c - 1; v / first / cm: stage 1), so no net reaches all 8 DSPs of the PE.
 // Carry handshake (one lead-in sum per pixel, see lpe_i8): part_vld is set by the capture and cleared by part_ack, which the consumer gives
 // when it ISSUES its lead-out item (not when it reads the sum), so the valid of a pixel can never be mistaken for the next pixel's.  The sum is
 // read (`carry_rd`, the cycle C is presented) DLY + 2 cycles after the issue and must not be overwritten before: the next capture is >= 3 cycles
@@ -22,9 +25,10 @@ module lpe_i8_acc #(
     input  logic                clk,
     input  logic                rst_n,
     input  logic [8*PW-1:0]     pt,
-    input  logic [NW-1:0]       nn,
-    input  logic                v, seg_first, seg_last, cm, lead, dummy,
-    input  logic [2:0]          plane,
+    input  logic [NW-1:0]       nn_e,                   // cycle c - 1: N_neg of the item's row
+    input  logic [2:0]          plane_e,                // cycle c - 1: the item's plane
+    input  logic                dummy_e,                // cycle c - 1: dummy item (weight 0)
+    input  logic                v, seg_first, seg_last, cm, lead,
     input  logic [PAW-1:0]      seg,
     input  logic [8*ACC_W-1:0]  carry_in,
     output logic                carry_rd,
@@ -35,11 +39,9 @@ module lpe_i8_acc #(
     output logic                part_vld,
     output logic [8*ACC_W-1:0]  part_sum
 );
-    function automatic logic signed [17:0] weight(input logic [2:0] k, input logic dmy);
-        weight = dmy ? 18'sd0 : (k == 3'd7 ? -18'sd128 : (18'sd1 << k));
+    function automatic logic signed [8:0] weight(input logic [2:0] k, input logic dmy);
+        weight = dmy ? 9'sd0 : (k == 3'd7 ? -9'sd128 : (9'sd1 << k));
     endfunction
-
-    localparam logic [2:0] Z_ZERO = 3'b000, Z_P = 3'b010, Z_C = 3'b011;
 
     // ---- control, one register per DSP stage (stage 1 = c + 1, 2 = c + 2: opmode / C, 3 = c + 3: ALU)
     logic           v1, v2, v3, first1, first2, last1, last2, last3, cm1, cm2, lead1, lead2, lead3;
@@ -64,23 +66,28 @@ module lpe_i8_acc #(
     end
     assign carry_rd = MERGE && v2 && first2 && cm2;
 
-    logic [8:0] opmode;
-    always_comb begin
-        if (!v2)                      opmode = {2'b00, Z_P, 2'b00, 2'b00};         // hold
-        else if (first2 && carry_rd)  opmode = {2'b00, Z_C, 2'b01, 2'b01};         // P <= C + M
-        else if (first2)              opmode = {2'b00, Z_ZERO, 2'b01, 2'b01};      // P <= M
-        else                          opmode = {2'b00, Z_P, 2'b01, 2'b01};         // P <= P + M
-    end
+    // opmode of stage 2, from stage 1 (OPMODE = {W, Z, Y, X}; Z: 010 P (hold / accumulate), 000 zero (first item), 011 C (first item with the carry);
+    // X = Y = 01 (M) for a valid item, 00 to hold):  zz = Z is 000, zc = Z[0], m = X[0] = Y[0]; all-zero registers (power-up) = hold
+    wire op_ld = MERGE && first1 && cm1;                        // carry_rd of the item one stage later
+    wire op_zz = v1 && first1 && !op_ld;
+    wire op_zc = v1 && first1 && op_ld;
+    wire op_m  = v1;
 
-    // ---- datapath: 8 DSP48E2
+    // ---- datapath: 8 DSP48E2, each with its own A / B / opmode registers
     logic [47:0]        p [8];
     logic [8*ACC_W-1:0] p_w;
-    wire  [29:0]        a_neg = 30'(-$signed({1'b0, nn}));
-    wire  [17:0]        w0    = weight(plane, dummy);
     for (genvar i = 0; i < 8; i++) begin : g_lane
+        (* dont_touch = "true" *) logic signed [NW:0] an;       // -nn
+        (* dont_touch = "true" *) logic signed [8:0]  wl;       // plane weight
+        (* dont_touch = "true" *) logic [2:0]         op;       // {zz, zc, m}
+        always_ff @(posedge clk) begin
+            an <= -$signed({1'b0, nn_e});
+            wl <= weight(plane_e, dummy_e);
+            op <= {op_zz, op_zc, op_m};
+        end
         lpe_i8_dsp u_dsp (
-            .clk, .d(27'(pt[PW*i +: PW])), .a(a_neg), .b(w0),
-            .c(48'($signed(carry_in[ACC_W*i +: ACC_W]))), .opmode, .p(p[i]));
+            .clk, .d(27'(pt[PW*i +: PW])), .a(30'(an)), .b(18'(wl)),
+            .c(48'($signed(carry_in[ACC_W*i +: ACC_W]))), .opmode({2'b00, 1'b0, !op[2], op[1], 1'b0, op[0], 1'b0, op[0]}), .p(p[i]));
         assign p_w[ACC_W*i +: ACC_W] = p[i][ACC_W-1:0];
     end
 

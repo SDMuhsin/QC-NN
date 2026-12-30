@@ -6,7 +6,7 @@
 //   win_pbuf per PE: 2 banks x row of patches in block RAM, read with the PE's own a_sel -> a_in (no wide mux anywhere)
 //   win_mk   (int8 only) plane masks of the next pixel -> mk_* of lpe_i8_chain
 // The patch write data and the write fields of win_fmt are registered and replicated per group of GRP PEs, so is the (bank, pixel) pointer of the read side; the write enable
-// and address get one registered copy per PE (they reach every block RAM of a patch buffer), DONT_TOUCH so implementation keeps the copies apart.
+// and address get one registered copy per PE and patch slice (win_pbuf: each reaches one or two block RAMs), DONT_TOUCH so implementation keeps the copies apart.
 // Engine handshake: `pix_rdy` = the next pixel's patches (and masks) are in place; the engine pulses `start` (the cycle the PEs accept a
 // pixel: lpe_chain start, lpe_i8_chain start && ready) only while pix_rdy is high.  Row 0 of the pixel is presented on a_sel 2 cycles
 // after `start`, the pointer of the read side is valid in that cycle.  Pixels are started in raster order of the output map.
@@ -68,11 +68,17 @@ module win
     for (genvar g = 0; g < NG; g++) begin : g_ea
         assign e_addr[g] = PAW'(pack4(int'(e_bank[g]), int'(e_ox[g]), int'(e_c[g]), int'(e_b[g]), lg(WO), lg(NC), lg(NP)));
     end
+    // patch data: a two-stage registered tree from e_patch (eng_bcast: ceil(NG / 6) copies, then one per group), so it arrives with w_we (one register
+    // after e_vld, which win_fmt delivers one cycle after e_patch); only the PW stored bits travel
+    logic [PW-1:0]  wg_p [NG];
     logic [287:0]   wg_data [NG];
+    eng_bcast #(.W(PW), .NC(NG), .ST(2)) u_bc_p (.clk, .d(e_patch[PW-1:0]), .q(wg_p));
+    for (genvar g = 0; g < NG; g++) begin : g_wd
+        assign wg_data[g] = 288'(wg_p[g]);
+    end
     logic           rl1, rl2;
     logic [15:0]    rows_wr;
     always_ff @(posedge clk) begin
-        for (int g = 0; g < NG; g++) wg_data[g] <= e_patch;
         if (!rst_n) begin
             rl1 <= 1'b0; rl2 <= 1'b0; rows_wr <= '0;
         end else begin
@@ -124,14 +130,8 @@ module win
     // ---- per-PE patch buffers
     for (genvar p = 0; p < NPE; p++) begin : g_pe
         localparam int G = p / GRP;
-        (* dont_touch = "true" *) logic           w_we;
-        (* dont_touch = "true" *) logic [PAW-1:0] w_addr;
-        always_ff @(posedge clk) begin
-            w_we   <= e_vld[G];
-            w_addr <= e_addr[G];
-        end
         win_pbuf #(.WO(WO), .NC(NC), .NP(NP), .AHEAD(AHEAD), .PW(PW)) u_pb (
-            .clk, .we(w_we), .waddr(w_addr), .wdata(wg_data[G]), .bank(rp_bank[G]), .ox(rp_ox[G]),
+            .clk, .we(e_vld[G]), .waddr(e_addr[G]), .wdata(wg_data[G]), .bank(rp_bank[G]), .ox(rp_ox[G]),
             .a_sel(a_sel[p]), .a_plane(a_plane[p]), .a_in(a_in[p]));
     end
 

@@ -122,18 +122,29 @@ module rd_cls #(
             end
         end
     end
+    // lane input register: the hold row read and the channel select of cc land in a register before the lane (its DSP A input), with the
+    // channel and bank tags (qc, qb) of that cycle
     logic [8*SW-1:0] hrow;
     assign hrow = hold[cc[GW+2:3]];
+    logic            av, ab;
+    logic [SW-1:0]   aa;
+    logic [GW+2:0]   ac;
+    always_ff @(posedge clk) begin
+        av <= rst_n && cv_v;
+        aa <= hrow[SW * cc[2:0] +: SW];
+        ac <= cc;
+        ab <= cb;
+    end
     logic                     qv;
     logic signed [18:0]       qy;
     logic [GW+2:0]            qc [rqw_pkg::RQW_LAT + 1];
     logic                     qb [rqw_pkg::RQW_LAT + 1];
-    assign qc[0] = cc;
-    assign qb[0] = cb;
+    assign qc[0] = ac;
+    assign qb[0] = ab;
     for (genvar k = 0; k < rqw_pkg::RQW_LAT; k++) begin : g_qc
         always_ff @(posedge clk) begin qc[k + 1] <= qc[k]; qb[k + 1] <= qb[k]; end
     end
-    rqw_lane #(.AW(SW + 1)) u_lane (.clk, .rst_n, .vld(cv_v), .acc((SW + 1)'(hrow[SW * cc[2:0] +: SW])), .sgn(1'b0), .bias(20'sd0), .m(m0), .k(kk),
+    rqw_lane #(.AW(SW + 1)) u_lane (.clk, .rst_n, .vld(av), .acc((SW + 1)'(aa)), .sgn(1'b0), .bias(20'sd0), .m(m0), .k(kk),
                                     .omode(2'd0), .r(19'sd0), .t(21'sd0), .vld_o(qv), .y_o(qy), .b_o());
     wire [GW+2:0] qcc = qc[rqw_pkg::RQW_LAT];
     wire          qbb = qb[rqw_pkg::RQW_LAT];
@@ -151,6 +162,10 @@ module rd_cls #(
     end
 
     // ---------------------------------------------------------------- FC sequencer: row j NM + k per cycle
+    // The FC starts an image only when the logit FIFO has room for its NCLS logits plus every logit still in the pipeline: a row issued in cycle t
+    // reaches the FIFO (lo_v) in t + FL + 1 and its occupancy (olvl_w) in t + FL + 2, so at most FL + 1 logits are not yet counted (OFM = FL + 2).
+    localparam int FL  = 6;                         // f[FL]: ps valid (pipeline below)
+    localparam int OFM = FL + 2;
     logic           f_run;
     logic [JW-1:0]  fj;
     logic [RAW-1:0] fa;
@@ -160,7 +175,7 @@ module rd_cls #(
             f_run <= 1'b0; fj <= '0; fk <= '0; fa <= '0; cb <= 1'b0; fb <= 1'b0; pfull[0] <= 1'b0; pfull[1] <= 1'b0;
         end else begin
             if (qv && qcc == (GW + 3)'(NC - 1)) begin pfull[qbb] <= 1'b1; cb <= !cb; end
-            if (!f_run && pfull[fb] && olvl_w <= ($clog2(DO) + 3)'(DO - NCLS - 8)) begin f_run <= 1'b1; fj <= '0; fk <= '0; fa <= '0; end
+            if (!f_run && pfull[fb] && olvl_w <= ($clog2(DO) + 3)'(DO - NCLS - OFM)) begin f_run <= 1'b1; fj <= '0; fk <= '0; fa <= '0; end
             if (f_run) begin
                 fa <= fa + 1'b1;
                 fk <= fk + 1'b1;
@@ -174,7 +189,6 @@ module rd_cls #(
     end
     // pipeline: cycle 0 address (fa, fk, fj), 1 RAM / pq read address copies (pa), 2 RAM output register (weights w2) / pq column (x2), 3 fabric
     // registers of both (w3, x3: the multipliers start from a slice register), 4 products, 5 NS partial sums (pp), 6 sum (ps), then accumulate
-    localparam int FL = 6;                          // f[FL]: ps valid
     localparam int NS = 4;                          // partial sums of 32 / NS products
     logic [255:0] w1, w2, w3;
     logic [6:0]   x3 [32];
@@ -221,5 +235,10 @@ module rd_cls #(
         lo_d <= {f[FL].j == JW'(NCLS - 1), 7'(f[FL].j), (f[FL].first ? $signed(bmem[f[FL].j]) : fac) + 32'(ps)};
     end
     always_ff @(posedge clk) lo_v <= rst_n && f[FL].v && f[FL].last;
-    rd_fifo #(.W(40), .D(DO), .L(1)) u_lo (.clk, .rst_n, .i_vld(lo_v), .i_data(lo_d), .i_rdy(), .o_vld(lo_vld), .o_data(lo_data), .o_rdy(lo_rdy), .lvl(olvl_w));
+    logic lo_ir;
+    rd_fifo #(.W(40), .D(DO), .L(1)) u_lo (.clk, .rst_n, .i_vld(lo_v), .i_data(lo_d), .i_rdy(lo_ir), .o_vld(lo_vld), .o_data(lo_data), .o_rdy(lo_rdy), .lvl(olvl_w));
+    // the start gate above guarantees room: a logit never meets a full FIFO (checked in simulation; i_rdy has no other use)
+`ifndef SYNTHESIS
+    always @(posedge clk) if (rst_n && lo_v && !lo_ir) $error("rd_cls: logit FIFO full at a logit (FC start gate margin broken)");
+`endif
 endmodule

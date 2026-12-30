@@ -31,16 +31,19 @@ module eng_res #(
     logic [GW-1:0] wg;
     (* ram_style = "block" *) logic [DW-1:0] mem [0:NG*NPIX-1];
 
-    wire [15:0] fill = wpix - rpix;
-    assign rs_rdy = (fill < 16'(NPIX));
+    // rs_rdy: a register loaded with its next value (exact), from compares of the fill on registers and one LUT of the handshake
+    wire [15:0] fill  = wpix - rpix;
+    wire        w_inc = rs_vld && rs_rdy && wg == ng_m1;
+    wire        rdy_n = (w_inc && !rd_done) ? (fill < 16'(NPIX - 1)) : ((rd_done && !w_inc) ? (fill <= 16'(NPIX)) : (fill < 16'(NPIX)));
     assign res_ok = (wpix != ipix);
     always_ff @(posedge clk) begin
         if (rs_vld && rs_rdy) mem[{wpix[PB-1:0], wg}] <= rs_data;
         mem_q <= mem[rd_addr];
         rd_q  <= mem_q;                                  // block RAM output register: the word of rd_addr is on rd_q two cycles later
         if (!rst_n) begin
-            wpix <= '0; rpix <= '0; ipix <= '0; wg <= '0;
+            wpix <= '0; rpix <= '0; ipix <= '0; wg <= '0; rs_rdy <= 1'b1;
         end else begin
+            rs_rdy <= rdy_n;
             if (rs_vld && rs_rdy) begin
                 if (wg == ng_m1) begin wg <= '0; wpix <= wpix + 16'd1; end
                 else wg <= wg + 1'b1;

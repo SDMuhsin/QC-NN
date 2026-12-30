@@ -1,8 +1,11 @@
 // rd_fifo: elastic valid / ready FIFO of the chip's inter-layer links (rd_chip), D entries (power of two) in a RAM of style STYLE (rd_pkg code) plus an OB-entry register
 // output buffer, so both sides see registered state only:
-//   i_rdy = the RAM is not full (pointer compare);  o_vld = the output buffer is not empty;  o_data = its head register.
+//   i_rdy = the RAM is not full (a flag register);  o_vld = the output buffer is not empty;  o_data = its head register.
 // A RAM read is issued when the RAM holds a word and the output buffer has a free slot for it counting the reads in flight (credit), with L cycles of
-// read latency: L = 1 a registered read (LUTRAM + register), L = 2 a block / ultra RAM read plus its output register (DOB_REG / OREG), nothing between them.
+// read latency: L = 1 a registered read (LUTRAM + register), L = 2 a block RAM read plus its output register (DOB_REG), L = 3 an ultra RAM read, its
+// output register (OREG) and a fabric register (rd_pkg::flat).  The flags i_rdy, `ne` (the RAM holds a word) and `cz` (credit left) are registers loaded
+// with their next value (exact: the same cycles as the pointer compares), each from flags of the current state and one LUT of the handshake inputs, so
+// a far producer's valid or consumer's ready meets one LUT before a register and the RAM read enable is one AND of two registers.
 // Full throughput (one word per cycle in and out) with OB = L + 2: a slot freed by a pop is refilled L + 2 cycles later (credit register, L read stages,
 // buffer write).  lvl = words held (RAM + reads in flight + output buffer): the occupancy the chip bench
 // records per link (rd_cls also gates its FC start on it; elsewhere unused and removed by synthesis).  Reset clears pointers, credits and valid bits only (control state); the RAM, the read pipeline data and the
@@ -32,12 +35,18 @@ module rd_fifo #(
     logic [W-1:0]  ob [OB];
     logic [$clog2(OB)-1:0] oh, ot;
 
+    logic       ne, cz;
     wire [AW:0] used = wp - rp;                                    // words in the RAM (pointer difference modulo 2 D)
     wire push = i_vld && i_rdy;
     wire pop  = o_vld && o_rdy;
-    wire iss  = (wp != rp) && (cred != '0);
-    assign i_rdy  = used != (AW + 1)'(D);
+    wire iss  = ne && cz;
     assign o_vld  = ocnt != '0;
+    // next flag values: used' = used + push - iss, cred' = cred - iss + pop; the compares of used / cred are on registers only
+    wire u_nf  = used != (AW + 1)'(D), u_nf1 = used != (AW + 1)'(D - 1), u_n1 = used != (AW + 1)'(1);
+    wire c_n1  = cred != CW'(1);
+    wire rdy_n = push ? (iss ? u_nf : u_nf1) : (iss || u_nf);
+    wire ne_n  = push ? (iss ? ne : 1'b1) : (iss ? u_n1 : ne);
+    wire cz_n  = pop ? (iss ? cz : 1'b1) : (iss ? c_n1 : cz);
     assign o_data = ob[oh];
 
     // RAM (one declaration per style, each with a literal ram_style) and its read register r0; then L - 1 more read stages (no reset: data)
@@ -96,8 +105,11 @@ module rd_fifo #(
     // control
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            wp <= '0; rp <= '0; rv <= '0; cred <= CW'(OB); ocnt <= '0; oh <= '0; ot <= '0;
+            wp <= '0; rp <= '0; rv <= '0; cred <= CW'(OB); ocnt <= '0; oh <= '0; ot <= '0; i_rdy <= 1'b1; ne <= 1'b0; cz <= 1'b1;
         end else begin
+            i_rdy <= rdy_n;
+            ne    <= ne_n;
+            cz    <= cz_n;
             if (push) wp <= wp + 1'b1;
             if (iss)  rp <= rp + 1'b1;
             rv   <= L'({rv, iss});

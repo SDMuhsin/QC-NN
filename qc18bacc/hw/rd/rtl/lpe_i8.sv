@@ -101,13 +101,13 @@ module lpe_i8 #(
     logic [NW-1:0]     nn_q;
     logic [8*PW-1:0]   pt;
     lpe_cmem #(.KB(KB), .DEPTH(DEPTH)) u_cmem (
-        .clk, .we(ld_we), .waddr(ld_addr), .wdata(ld_code), .addr(row_d[AHEAD]), .code_q);
+        .clk, .we(ld_we), .waddr(ld_addr), .wdata(ld_code), .addr_e(row_d[AHEAD-1]), .code_q);
     lpe_pmem #(.PRW(NW), .DEPTH(DEPTH)) u_nmem (
-        .clk, .we(nl_we), .waddr(nl_addr), .wdata(nl_nneg), .addr(row_d[DLY-1]), .pr_q(nn_q));
+        .clk, .we(nl_we), .waddr(nl_addr), .wdata(nl_nneg), .addr(row_d[DLY-2]), .pr_q(nn_q));    // N_neg one cycle before pt: the DSP A register of lpe_i8_acc
     lpe_sel #(.KB(KB)) u_sel (.clk, .a_in, .code_q, .pt);
     lpe_i8_acc #(.ACC_W(ACC_W), .PW(PW), .NW(NW), .PAW(PAW), .MERGE(MERGE)) u_acc (
-        .clk, .rst_n, .pt, .nn(nn_q), .v(ctl[DLY][5]), .dummy(ctl[DLY][4]), .seg_first(ctl[DLY][3]), .seg_last(ctl[DLY][2]),
-        .lead(ctl[DLY][1]), .cm(ctl[DLY][0]), .plane(pl_d[DLY]), .seg(seg_d[DLY]), .carry_in, .carry_rd,
+        .clk, .rst_n, .pt, .nn_e(nn_q), .plane_e(pl_d[DLY-1]), .dummy_e(ctl[DLY-1][4]), .v(ctl[DLY][5]), .seg_first(ctl[DLY][3]), .seg_last(ctl[DLY][2]),
+        .lead(ctl[DLY][1]), .cm(ctl[DLY][0]), .seg(seg_d[DLY]), .carry_in, .carry_rd,
         .o_vld, .o_seg, .o_sum, .part_ack, .part_vld, .part_sum);
 
 `ifndef SYNTHESIS

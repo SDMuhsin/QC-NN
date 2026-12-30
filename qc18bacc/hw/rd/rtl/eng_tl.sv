@@ -41,15 +41,28 @@ module eng_tl #(
     end
     assign ok_start = 1'b1;
 
-    (* ram_style = "distributed" *) logic [8*RWD-1:0] tp_mem [0:(1 << GWK)-1];
+    // threshold rows: LUTRAM in chunks of RCH bits (two LUTRAM slices at depth 32), each read with its own DONT_TOUCH copy of the group counter kk
+    // (kr), so no counter bit drives the address of the whole row
+    localparam int RCH = 28;
+    localparam int NRC = (8 * RWD + RCH - 1) / RCH;
     logic [8*RWD-1:0]   row_r;
+    for (genvar c = 0; c < NRC; c++) begin : g_tp
+        localparam int LO = c * RCH;
+        localparam int CK = (8 * RWD - LO < RCH) ? 8 * RWD - LO : RCH;
+        (* ram_style = "distributed" *) logic [CK-1:0] tp_mem [0:(1 << GWK)-1];
+        (* dont_touch = "true" *) logic [GWK-1:0] kr;
+        always_ff @(posedge clk) begin
+            if (!rst_n) kr <= '0;
+            else if (o_vld) kr <= (kr == nm1) ? '0 : kr + 1'b1;
+            if (tp_we) tp_mem[tp_addr] <= tp_data[LO +: CK];
+            row_r[LO +: CK] <= tp_mem[kr];
+        end
+    end
     logic [8*ACC_W-1:0] sum_r;
     logic [GWK-1:0]     k_r;
     logic [PXT-1:0]     x_r;
     logic               v_r;
     always_ff @(posedge clk) begin
-        if (tp_we) tp_mem[tp_addr] <= tp_data;
-        row_r <= tp_mem[kk];
         sum_r <= o_sum;
         k_r   <= kk;
         x_r   <= pxo;
