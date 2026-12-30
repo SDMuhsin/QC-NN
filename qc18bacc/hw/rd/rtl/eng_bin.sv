@@ -177,23 +177,37 @@ module eng_bin #(
     // ---- pixel admission: the PEs are free again `period` cycles after a start; consumers have room.  `start` is one LUT of registers (it has a
     // fanout of hundreds): wz = the period counter is at zero, all_ok = every consumer had room in the cycle before.  The stale all_ok is exact
     // for the room a start takes (credits, ring entries, bank: only `start` takes them, and pix_rdy is low in the cycle after a start, so the next
-    // possible start sees them taken); room given back is seen one cycle later.
+    // possible start sees them taken); room given back is seen one cycle later.  Each PE's lane stage takes its own copy of `start` (start_p: one
+    // LUT of DONT_TOUCH per-PE copies of run_s, wz and all_ok, loaded with the same next values), so no start net spans the PE array.
     logic [10:0] wc;
-    logic        ok_s [NPE], bank_ok, all_ok, wz;
+    logic        ok_s [NPE], bank_ok, all_ok, wz, all_ok_n, wz_n;
+    logic        start_p [NPE];
     logic run_s;                                     // run, registered next to the start logic (static after the load)
-    always_ff @(posedge clk) run_s <= run;
+    always_comb begin
+        all_ok_n = rst_n && bank_ok;
+        for (int p = 0; p < NPE; p++) if (!ok_s[p]) all_ok_n = 1'b0;
+        wz_n = !rst_n || (start ? cfg_period == 11'd1 : wc <= 11'd1);
+    end
     assign start = run_s && pix_rdy && wz && all_ok;
     always_ff @(posedge clk) begin
-        if (!rst_n) begin
-            wc <= '0; wz <= 1'b1; all_ok <= 1'b0;
-        end else begin
-            all_ok <= bank_ok;
-            for (int p = 0; p < NPE; p++) if (!ok_s[p]) all_ok <= 1'b0;
-            if (start) begin wc <= cfg_period - 11'd1; wz <= (cfg_period == 11'd1); end
-            else begin
-                if (wc != '0) wc <= wc - 11'd1;
-                wz <= (wc <= 11'd1);
+        run_s  <= run;
+        all_ok <= all_ok_n;
+        wz     <= wz_n;
+        if (!rst_n) wc <= '0;
+        else if (start) wc <= cfg_period - 11'd1;
+        else if (wc != '0) wc <= wc - 11'd1;
+    end
+    for (genvar p = 0; p < NPE; p++) begin : g_st
+        if (THR) begin : g_t                         // the threshold lane eng_tl takes no start
+            assign start_p[p] = 1'b0;
+        end else begin : g_r
+            (* dont_touch = "true" *) logic rs_p, wz_p, ok_p;
+            always_ff @(posedge clk) begin
+                rs_p <= run;
+                wz_p <= wz_n;
+                ok_p <= all_ok_n;
             end
+            assign start_p[p] = rs_p && pix_rdy && wz_p && ok_p;
         end
     end
 
@@ -220,7 +234,7 @@ module eng_bin #(
         end else begin : g_r
         eng_bl #(.NL(NL), .ACC_W(ACC_W), .RW(RW), .DH(DH), .GWK(GWK), .GWG(GWG), .PXT(XT), .HAS_RES(HAS_RES), .HAS_B(HAS_B),
                  .RMODE(RMODE), .OMODE(OMODE), .DG(DG), .LP_DIST(LP_DIST)) u_bl (
-            .clk, .rst_n, .cfg_g0(GWG'(cfg_gbase[p])), .cfg_nout(cfg_nout[p]), .pix_start(start), .ok_start(ok_s[p]), .o_vld(o_vld[p]), .o_sum(o_sum[p]),
+            .clk, .rst_n, .cfg_g0(GWG'(cfg_gbase[p])), .cfg_nout(cfg_nout[p]), .pix_start(start_p[p]), .ok_start(ok_s[p]), .o_vld(o_vld[p]), .o_sum(o_sum[p]),
             .lp_we(we_q[0][NPE + p]), .lp_addr(lp_addr[p]), .lp_data(lp_data[p]), .tp_we(we_q[0][2 * NPE + p]), .tp_addr(tp_addr[p]), .tp_data(tp_data[p]),
             .rs_vld(rs_vld[p]), .rs_data(rs_data[p]), .rs_rdy(rs_rdy[p]), .or_vld(or_vld[p]), .or_data(or_data[p]), .or_rdy(or_rdy[p]), .ob_vld(), .ob_data(), .ob_rdy(1'b1), .in_room(),
             .by_v(by_v[p]), .by_g(by_g[p]), .by_x(by_x[p]), .by_d(by_d[p]), .err(perr[p]));

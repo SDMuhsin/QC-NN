@@ -65,8 +65,9 @@ module lpe_i8 #(
 );
     localparam int PW  = $clog2(2*KB + 1);
     localparam int DLY = AHEAD + 5;                     // t0 -> the cycle the item's popcount is on pt
-    if (AHEAD < 3) begin : g_bad_ahead
-        $error("lpe_i8: AHEAD >= 3 required (the code RAM address leaves row_d[AHEAD - 2], a register)");
+    localparam int CAST = 3;                            // code RAM read address registers per slice (lpe_cmem AST): the PE -> block RAM hop is split in two
+    if (AHEAD < CAST + 1) begin : g_bad_ahead
+        $error("lpe_i8: AHEAD >= CAST + 1 required (the code RAM address leaves row_d[AHEAD - CAST], a register)");
     end
 
     logic           s_v, s_dummy, s_first, s_last, s_lead, s_cm, s_take, carry_rd;
@@ -103,8 +104,8 @@ module lpe_i8 #(
     logic [KB*10-1:0]  code_q;
     logic [NW-1:0]     nn_q;
     logic [8*PW-1:0]   pt;
-    lpe_cmem #(.KB(KB), .DEPTH(DEPTH)) u_cmem (
-        .clk, .we(ld_we), .waddr(ld_addr), .wdata(ld_code), .addr_e(row_d[AHEAD-2]), .code_q);
+    lpe_cmem #(.KB(KB), .DEPTH(DEPTH), .AST(CAST)) u_cmem (
+        .clk, .we(ld_we), .waddr(ld_addr), .wdata(ld_code), .addr_e(row_d[AHEAD-CAST]), .code_q);
     lpe_pmem #(.PRW(NW), .DEPTH(DEPTH)) u_nmem (
         .clk, .we(nl_we), .waddr(nl_addr), .wdata(nl_nneg), .addr(row_d[DLY-3]), .pr_q(nn_q));    // N_neg two cycles before pt (lpe_i8_acc: half copies, then the DSP A register)
     lpe_sel #(.KB(KB)) u_sel (.clk, .a_in, .code_q, .pt);

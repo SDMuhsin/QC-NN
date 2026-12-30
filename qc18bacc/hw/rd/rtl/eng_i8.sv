@@ -144,7 +144,8 @@ module eng_i8 #(
     assign start     = run_s && pix_rdy && nb_free;
     assign acc_start = start && ready;
     localparam int WGRP = 2;                        // patch-data leaf per 2 PEs (win GRP): an int8 PE is large, so 4 patch buffers span too much die
-    win #(.K(K), .S(S), .W(W), .H(H), .NB(NB), .INB(8), .NPE(NPE), .AHEAD(AHEAD), .GRP(WGRP)) u_win (
+    localparam int WPFO = 3;                        // patch-data tree fanout per copy (win PFO): the int8 PE array is wide, so a copy serves fewer subtrees
+    win #(.K(K), .S(S), .W(W), .H(H), .NB(NB), .INB(8), .NPE(NPE), .AHEAD(AHEAD), .GRP(WGRP), .PFO(WPFO)) u_win (
         .clk, .rst_n, .in_vld, .in_data, .in_rdy, .start(acc_start), .pix_rdy, .mk_we, .mk_addr, .mk_data,
         .a_sel(a_sel5), .a_plane, .a_in);
     lpe_i8_chain #(.NPE(NPE), .KB(KB), .ACC_W(ACC_W), .DEPTH(DEPTH), .PAW(PAW), .AHEAD(AHEAD)) u_chain (

@@ -62,17 +62,20 @@ module rd_cls #(
         end
     end
     // an accepted beat is registered first (pacc, pdat): the beat FIFO of rd_pgd then drives one register, not the enables of the weight row, the
-    // lane parameters and the bias RAM (load time only)
+    // lane parameters and the bias RAM (load time only); the weight row shift register takes its enable from DONT_TOUCH copies of pacc, one per
+    // 32-b beat slot (pacw: 32 loads each instead of 256 on one register)
     logic        pacc;
     logic [31:0] pdat;
+    (* dont_touch = "true" *) logic [7:0] pacw;
     always_ff @(posedge clk) begin
         pacc <= rst_n && pg_vld && pg_rdy;
+        pacw <= {8{rst_n && pg_vld && pg_rdy}};
         pdat <= pg_data;
     end
     always_ff @(posedge clk) begin
         if (pacc && pc == '0) m0 <= pdat[30:0];
         if (pacc && pc == 1)  kk <= pdat[5:0];
-        if (pacc) wrow <= {pdat, wrow[255:32]};
+        for (int b = 0; b < 8; b++) if (pacw[b]) wrow[32 * b +: 32] <= (b == 7) ? pdat : wrow[32 * (b + 1) +: 32];
         if (wwe) wmem[wa] <= wrow;
         if (pacc && pc >= 2 + 8 * NR) bmem[ba] <= pdat;
     end
@@ -188,7 +191,7 @@ module rd_cls #(
     // ---------------------------------------------------------------- FC sequencer: row j NM + k per cycle
     // The FC starts an image only when the logit FIFO has room for its NCLS logits plus every logit still in the pipeline: a row issued in cycle t
     // reaches the FIFO (lo_v) in t + FL + 1 and its occupancy (olvl_w) in t + FL + 2, so at most FL + 1 logits are not yet counted (OFM = FL + 2).
-    localparam int FL  = 6;                         // f[FL]: ps valid (pipeline below)
+    localparam int FL  = 7;                         // f[FL]: ps valid (pipeline below)
     localparam int OFM = FL + 2;
     logic           f_run;
     logic [JW-1:0]  fj;
@@ -212,8 +215,10 @@ module rd_cls #(
         end
     end
     // pipeline: cycle 0 address (fa, fk, fj), 1 RAM / pq read address copies (pa), 2 RAM output register (weights w2) / pq column (x2), 3 fabric
-    // registers of both (w3, x3: the multipliers start from a slice register), 4 products, 5 NS partial sums (pp), 6 sum (ps), then accumulate
-    localparam int NS = 4;                          // partial sums of 32 / NS products
+    // registers of both (w3, x3: the multipliers start from a slice register), 4 products, 5 NS partial sums (pp), 6 NQ sums of those (pq),
+    // 7 sum (ps), then accumulate; every adder stage sums at most 4 terms (two carry-chain levels)
+    localparam int NS = 8;                          // partial sums of 32 / NS products
+    localparam int NQ = 2;                          // sums of NS / NQ partial sums
     logic [255:0] w1, w2, w3;
     logic [6:0]   x3 [32];
     typedef struct packed { logic v; logic first; logic last; logic [JW-1:0] j; } fm_t;
@@ -228,6 +233,7 @@ module rd_cls #(
     end
     logic signed [SW-1:0] pr [32];                  // products at the full sum width (no sign extension between the stages)
     logic signed [SW-1:0] pp [NS];
+    logic signed [SW-1:0] pq [NQ];
     logic signed [SW-1:0] ps;
     logic signed [31:0] fac;
     always_ff @(posedge clk) begin
@@ -238,10 +244,16 @@ module rd_cls #(
             for (int n = 0; n < 32 / NS; n++) s = s + pr[32 / NS * i + n];
             pp[i] <= s;
         end
+        for (int i = 0; i < NQ; i++) begin
+            logic signed [SW-1:0] s;
+            s = '0;
+            for (int n = 0; n < NS / NQ; n++) s = s + pp[NS / NQ * i + n];
+            pq[i] <= s;
+        end
         begin
             logic signed [SW-1:0] s;
             s = '0;
-            for (int i = 0; i < NS; i++) s = s + pp[i];
+            for (int i = 0; i < NQ; i++) s = s + pq[i];
             ps <= s;
         end
     end

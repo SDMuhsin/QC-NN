@@ -40,25 +40,33 @@ module rd_stem #(
     localparam int CW = $clog2(DS + 1);
 
     // ---------------------------------------------------------------- input: LUT, ring write
+    // The ring is stored once per window row it is read for (ring r: read port of window row r), each copy written with its own DONT_TOUCH write
+    // address and strobe (a_w, we_w), so a write port register reaches one copy's LUTRAMs only.
     logic [15:0] rw, ro, rwd;                    // global input row being written, global output row being read, rw one cycle later (ring written)
     logic [4:0]  wx;
     logic [23:0] q_w;
-    logic [6:0]  a_w;
-    logic        we_w;
     logic [2:0]  ahead;                          // rw - ro (0 .. 3: a row is written only while ahead <= 2, read only once written)
-    (* ram_style = "distributed" *) logic [23:0] ring [128];
     wire         row_w   = px_vld && px_rdy && wx == 5'd31;
     wire         row_r;                          // output row ro done (reader below)
     wire  [2:0]  ahead_n = ahead + 3'(row_w) - 3'(row_r);
-    always_ff @(posedge clk) begin
-        for (int c = 0; c < 3; c++) q_w[8 * c +: 8] <= LUT[8 * (256 * c + int'(px_data[8 * c +: 8])) +: 8];
-        a_w <= {rw[1:0], wx};
-        if (we_w) ring[a_w] <= q_w;
+    logic [23:0] rq_r [3];                       // ring r read at the address of window row r (reader below)
+    logic [6:0]  ra_r [3];
+    for (genvar r = 0; r < 3; r++) begin : g_ring
+        (* ram_style = "distributed" *) logic [23:0] ring [128];
+        (* dont_touch = "true" *) logic [6:0] a_w;
+        (* dont_touch = "true" *) logic       we_w;
+        always_ff @(posedge clk) begin
+            a_w  <= {rw[1:0], wx};
+            we_w <= rst_n && px_vld && px_rdy;
+            if (we_w) ring[a_w] <= q_w;
+        end
+        assign rq_r[r] = ring[ra_r[r]];
     end
+    always_ff @(posedge clk)
+        for (int c = 0; c < 3; c++) q_w[8 * c +: 8] <= LUT[8 * (256 * c + int'(px_data[8 * c +: 8])) +: 8];
     always_ff @(posedge clk) begin
-        if (!rst_n) begin rw <= '0; wx <= '0; we_w <= 1'b0; rwd <= '0; ahead <= '0; px_rdy <= 1'b0; end
+        if (!rst_n) begin rw <= '0; wx <= '0; rwd <= '0; ahead <= '0; px_rdy <= 1'b0; end
         else begin
-            we_w   <= px_vld && px_rdy;
             rwd    <= rw;
             ahead  <= ahead_n;
             px_rdy <= ahead_n <= 3'd2;               // registered output: the condition of the next cycle's (rw, ro)
@@ -76,23 +84,28 @@ module rd_stem #(
     wire         row_in = !need[15] && (ry == 5'd31 ? need >= 16'd1 : need >= 16'd2);
     wire         go   = (ph == '0) && (st == '0 ? row_in : cred_ok);
     assign row_r = go && st == 6'd32;
-    logic [23:0] win [3][3];                     // [window row][column: 0 = x - 1, 1 = x, 2 = x + 1]
+    // the window registers are held in NWC copies, copy h feeding the adder trees of channels 64 h / NWC .. 64 (h + 1) / NWC - 1 (each bit
+    // reaches the trees of fewer channels); every copy loads the next window wn computed once from copy 0 (flip-flops only); DONT_TOUCH, so
+    // the equivalent copies are not merged
+    localparam int NWC = 2;
+    (* dont_touch = "true" *) logic [23:0] win [NWC][3][3];     // [copy][window row][column: 0 = x - 1, 1 = x, 2 = x + 1]
+    logic [23:0] wn [3][3];
     logic [23:0] col [3];
     always_comb
         for (int r = 0; r < 3; r++) begin
             logic [15:0] gr;
             gr = ro + 16'(r) - 16'd1;
-            col[r] = ring[{gr[1:0], st[4:0]}];
+            ra_r[r] = {gr[1:0], st[4:0]};
+            col[r] = rq_r[r];
             if ((r == 0 && ry == 5'd0) || (r == 2 && ry == 5'd31) || st == 6'd32) col[r] = '0;
+            wn[r][0] = (st == '0) ? '0 : win[0][r][1];
+            wn[r][1] = (st == '0) ? '0 : win[0][r][2];
+            wn[r][2] = col[r];
         end
     logic e1, e2;
     always_ff @(posedge clk) begin
         if (go)
-            for (int r = 0; r < 3; r++) begin
-                win[r][0] <= (st == '0) ? '0 : win[r][1];
-                win[r][1] <= (st == '0) ? '0 : win[r][2];
-                win[r][2] <= col[r];
-            end
+            for (int h = 0; h < NWC; h++) win[h] <= wn;
     end
     always_ff @(posedge clk) begin
         if (!rst_n) begin ro <= '0; st <= '0; ph <= '0; e1 <= 1'b0; end
@@ -105,11 +118,11 @@ module rd_stem #(
     end
 
     // ---------------------------------------------------------------- constant adder trees: per channel, per window row, then the row sum
-    // acc load enable = e2, one DONT_TOUCH copy per group of 8 channels (104 loads each)
+    // acc load enable = e2, one DONT_TOUCH copy per pair of channels (26 loads each)
     logic signed [11:0] part [64][3];
     logic signed [12:0] acc [64];
-    (* dont_touch = "true" *) logic [7:0] e2g;
-    always_ff @(posedge clk) e2g <= {8{rst_n && e1}};
+    (* dont_touch = "true" *) logic [31:0] e2g;
+    always_ff @(posedge clk) e2g <= {32{rst_n && e1}};
     always_ff @(posedge clk) begin
         for (int c = 0; c < 64; c++)
             for (int r = 0; r < 3; r++) begin
@@ -119,12 +132,12 @@ module rd_stem #(
                     for (int ch = 0; ch < 3; ch++) begin
                         int i;
                         i = (c * 9 + 3 * r + k) * 3 + ch;
-                        if (WP[i]) s = s + 12'(signed'(win[r][k][8 * ch +: 8]));
-                        if (WN[i]) s = s - 12'(signed'(win[r][k][8 * ch +: 8]));
+                        if (WP[i]) s = s + 12'(signed'(win[c * NWC / 64][r][k][8 * ch +: 8]));
+                        if (WN[i]) s = s - 12'(signed'(win[c * NWC / 64][r][k][8 * ch +: 8]));
                     end
                 part[c][r] <= s;
             end
-        for (int c = 0; c < 64; c++) if (e2g[c / 8]) acc[c] <= 13'(part[c][0]) + 13'(part[c][1]) + 13'(part[c][2]);
+        for (int c = 0; c < 64; c++) if (e2g[c / 2]) acc[c] <= 13'(part[c][0]) + 13'(part[c][1]) + 13'(part[c][2]);
     end
 
     // ---------------------------------------------------------------- lanes: NLG per group, slot s takes channel lch(g, l, s)
@@ -198,20 +211,20 @@ module rd_stem #(
     end
 
     // ---------------------------------------------------------------- pixel assembly, output FIFOs, credits
-    // per group g: the lane results of slot s go to channels NLG s + l; write enables ye[s] = vd[RQ_LAT] && so == s, registered one stage early,
-    // one DONT_TOUCH copy per group (NLG x 18 loads per slot)
+    // per group g: the lane results of slot s go to channels NLG s + l; write enables ye[s][l] = vd[RQ_LAT] && so == s, registered one stage
+    // early, one DONT_TOUCH copy per group and lane (18 loads: one channel's result and compare bit)
     logic [135:0] yw [8];
     logic [7:0]   bw [8];
     logic [63:0]  bwv;
     logic         wr_px;
     wire  [$clog2(PP)-1:0] so = sd[RQ_LAT];
     for (genvar g = 0; g < 8; g++) begin : g_a
-        (* dont_touch = "true" *) logic [PP-1:0] ye;
+        (* dont_touch = "true" *) logic [PP-1:0][NLG-1:0] ye;
         always_ff @(posedge clk) begin
-            for (int s = 0; s < PP; s++) ye[s] <= rst_n && vd[RQ_LAT - 1] && int'(sd[RQ_LAT - 1]) == s;
+            for (int s = 0; s < PP; s++) ye[s] <= {NLG{rst_n && vd[RQ_LAT - 1] && int'(sd[RQ_LAT - 1]) == s}};
             for (int s = 0; s < PP; s++)
-                if (ye[s])
-                    for (int l = 0; l < NLG; l++)
+                for (int l = 0; l < NLG; l++)
+                    if (ye[s][l])
                         if (NLG * s + l < 8) begin
                             yw[g][17 * (NLG * s + l) +: 17] <= ly[g][l];
                             bw[g][NLG * s + l] <= lb[g][l];
