@@ -15,7 +15,7 @@ proc cfg_files {} {
 }
 
 # ---- status
-set ST_KEYS {run host version strategy top period step state verdict updated wns whs unrouted route_errors w35_447 hardblock_warn clb_pct lut ff b36 dsp power_w power_src power_matched power_xnets power_xbound power_rst_asserted}
+set ST_KEYS {run host version strategy top period step state verdict updated wns whs unrouted route_errors w35_447 hardblock_warn clb_pct lut ff b36 dsp power_w power_src power_matched power_match_model power_xnets power_xbound power_unmatched_bound power_kmatch_bound power_rst_asserted power_sync_sr}
 proc st_load {} {
     global ST CFG
     array set ST {}
@@ -138,6 +138,7 @@ proc rpt_hardblock {file} {
 proc rpt_power {} {
     global CFG
     if {$CFG(saif) ne ""} {
+        set_msg_config -id {Power 33-288} -limit 1000000   ;# every net annotated X is listed (saif_check counts them)
         read_saif -strip_path $CFG(saif_strip) [cfg_path $CFG(saif)]
         set src saif; set file rpt/power_saif.rpt
     } else {
@@ -151,6 +152,6 @@ proc rpt_power {} {
     st_set power_w $w power_src $src power_matched $m
     if {$src eq "saif" && [file exists [cfg_path $CFG(saif)].xnets]} {
         source [file join $::IMPL saif_check.tcl]   ;# IMPL: the impl dir (flow.tcl)
-        saif_check [cfg_path $CFG(saif)].xnets $m $w
+        saif_check [cfg_path $CFG(saif)] $CFG(saif_strip) $m $w
     }
 }
