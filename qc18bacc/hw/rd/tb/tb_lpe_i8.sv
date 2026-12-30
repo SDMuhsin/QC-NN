@@ -32,7 +32,8 @@ module tb_lpe_i8 #(
 
     logic                ld_we    [NPE];
     logic [AW-1:0]       ld_addr  [NPE];
-    logic [KB*10-1:0]    ld_code  [NPE];
+    logic [KB*10-1:0]    ld_code  [NPE], ld_cd [NPE];   // ld_cd: the code row in the cycle of ld_we / ld_addr; ld_code one cycle later (lpe_cmem)
+    always_ff @(posedge clk) ld_code <= ld_cd;
     logic                nl_we    [NPE];
     logic [AW-1:0]       nl_addr  [NPE];
     logic [NW-1:0]       nl_nneg  [NPE];
@@ -202,7 +203,7 @@ module tb_lpe_i8 #(
             cfg_rows[p] = AW'(cfgm[2 + 5*p]); cfg_c0[p] = CHW'(cfgm[3 + 5*p]); cfg_mrow[p] = AW'(cfgm[6 + 5*p]);
             nexp[p] = cfgm[5 + 5*p]; ei[p] = 0; total_exp += nexp[p];
             if (int'(cfgm[2 + 5*p]) > nrows_max) nrows_max = cfgm[2 + 5*p];
-            ld_we[p] = 1'b0; nl_we[p] = 1'b0; ld_addr[p] = '0; nl_addr[p] = '0; ld_code[p] = '0; nl_nneg[p] = '0;
+            ld_we[p] = 1'b0; nl_we[p] = 1'b0; ld_addr[p] = '0; nl_addr[p] = '0; ld_cd[p] = '0; nl_nneg[p] = '0;
 
         end
         $readmemh({dir, "/act.mem"}, actm);
@@ -215,7 +216,7 @@ module tb_lpe_i8 #(
             for (int p = 0; p < NPE; p++) begin
                 ld_we[p] <= (r < int'(cfgm[2 + 5*p])); nl_we[p] <= (r < int'(cfgm[2 + 5*p]));
                 ld_addr[p] <= AW'(r); nl_addr[p] <= AW'(r);
-                ld_code[p] <= codem[p*DEPTH + r]; nl_nneg[p] <= NW'(nnm[p*DEPTH + r]);
+                ld_cd[p] <= codem[p*DEPTH + r]; nl_nneg[p] <= NW'(nnm[p*DEPTH + r]);
             end
             @(posedge clk);
         end

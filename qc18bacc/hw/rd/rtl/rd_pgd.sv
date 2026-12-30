@@ -1,10 +1,10 @@
 // rd_pgd: program load path of the chip (rd_chip): one 32 b beat stream (valid / ready) is distributed to the NE engines' program ports.
 // Stream format: a header beat {engine e[31:24], n[23:0]} followed by the n beats of engine e (its own program image: eng_pg records, or the rd_cls
 // image), any number of such segments.  The beats reach engine e through a registered replicated broadcast (eng_bcast: one copy of {strobe, data} per
-// engine, ST stages) into a DF-word FIFO next to the engine; the demux sends a beat only with a credit for that FIFO, and the FIFO's pops come back as
-// a registered pulse (2 stages), so no path crosses the chip unregistered.  Load time is not throughput (the program is written once).
-// Reset: counters, credits, valid bits only; the FIFO of engine e and its pop pulse take that engine's reset copy f_rst_n[e] (rd_rst: released in the same
-// cycle as rst_n), which sits next to the engine.
+// engine, ST stages) into a DF-word FIFO and a register slice (rd_rs: the engine sees registers only); the demux sends a beat only with a credit for
+// that FIFO, and the FIFO's pops come back as a registered pulse (2 stages), so no path crosses the chip unregistered.  Load time is not throughput
+// (the program is written once).  Reset: counters, credits, valid bits only; the FIFO, the register slice of engine e and its pop pulse take that
+// engine's reset copy f_rst_n[e] (rd_rst: released in the same cycle as rst_n; the FIFO registers it once more, rd_fifo), which sits next to the engine.
 module rd_pgd #(
     parameter int NE = 1,
     parameter int DF = 16,
@@ -39,13 +39,14 @@ module rd_pgd #(
     end
     // registered broadcast: per engine {its strobe, data}
     for (genvar e = 0; e < NE; e++) begin : g_e
-        logic        f_vld, pop, p1, p2;
+        logic        f_vld, s_rdy, pop, p1, p2;
+        logic [31:0] f_data;
         logic [32:0] bq [1];
         eng_bcast #(.W(33), .NC(1), .ST(ST)) u_bc (.clk, .d({beat && int'(eid) == e, pg_data}), .q(bq));
         rd_fifo #(.W(32), .D(DF), .L(1)) u_f (.clk, .rst_n(f_rst_n[e]), .i_vld(bq[0][32]), .i_data(bq[0][31:0]), .i_rdy(),
-                                            .o_vld(f_vld), .o_data(e_data[e]), .o_rdy(e_rdy[e]), .lvl());
-        assign e_vld[e] = f_vld;
-        assign pop = f_vld && e_rdy[e];
+                                            .o_vld(f_vld), .o_data(f_data), .o_rdy(s_rdy), .lvl());
+        rd_rs #(.W(32)) u_rs (.clk, .rst_n(f_rst_n[e]), .i_vld(f_vld), .i_data(f_data), .i_rdy(s_rdy), .o_vld(e_vld[e]), .o_data(e_data[e]), .o_rdy(e_rdy[e]));
+        assign pop = f_vld && s_rdy;
         always_ff @(posedge clk) begin
             p1 <= f_rst_n[e] && pop;
             p2 <= rst_n && p1;

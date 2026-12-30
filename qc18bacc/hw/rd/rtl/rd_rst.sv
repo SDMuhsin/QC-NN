@@ -29,7 +29,7 @@ module rd_rst #(
     (* dont_touch = "true" *) logic [NG-1:0] grp;
     always_ff @(posedge clk) grp <= {NG{root}};
     for (genvar e = 0; e < NE; e++) begin : g_e
-        (* dont_touch = "true" *) logic [ST-3:0] r;
+        (* dont_touch = "true", shreg_extract = "no" *) logic [ST-3:0] r;
         (* max_fanout = 6, shreg_extract = "no" *)  logic q1;
         (* max_fanout = 48, shreg_extract = "no" *) logic q;
         always_ff @(posedge clk) begin

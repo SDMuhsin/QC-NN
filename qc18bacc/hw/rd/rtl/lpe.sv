@@ -25,9 +25,10 @@
 //
 // Interface timing (cycle t0 = row j of the pixel presented on a_sel, one cycle after `start`):
 //   a_sel = chunk of row j (registered) at t0; the engine's window mux delivers that chunk on a_in at t0 + AHEAD + 1;
-//   BRAM address of row j at t0 + AHEAD (registered per code RAM slice from row_d[AHEAD - 1]), code_q at t0 + AHEAD + 2, select regs +3, popcount +4, lane sum +5, acc visible +6,
+//   BRAM address of row j at t0 + AHEAD (two registers per code RAM slice from row_d[AHEAD - 2]), code_q at t0 + AHEAD + 2, select regs +3, popcount +4, lane sum +5, acc visible +6,
 //   then F: tot +7, G: o_* +8 (from the BRAM address cycle), counted from the last row of a segment.  Latency is free; AHEAD = window mux pipeline.
-// Program load (static during a run): ld_* writes code rows (BRAM), pl_* writes segment words (LUTRAM, layout of lpe_pmem);
+// Program load (static during a run): ld_* writes code rows (BRAM; ld_code one cycle after ld_we / ld_addr, lpe_cmem), pl_* writes segment words
+// (LUTRAM, layout of lpe_pmem);
 //   cfg_rows / cfg_nch / cfg_c0 = ROWS, NCH, r0 mod NCH.
 module lpe #(
     parameter int KB    = 36,
@@ -66,6 +67,9 @@ module lpe #(
 );
     localparam int PW  = $clog2(2*KB + 1);
     localparam int DLY = AHEAD + 5;                     // t0 -> accumulate stage
+    if (AHEAD < 3) begin : g_bad_ahead
+        $error("lpe: AHEAD >= 3 required (the code RAM address leaves row_d[AHEAD - 2], a register)");
+    end
 
     // ---- sequencer and control delay line (ctl[k] is the row control k cycles after t0)
     logic           s_v, s_first, s_last, s_ofs, s_lead, s_mrg;
@@ -97,7 +101,7 @@ module lpe #(
     logic [PRW-1:0]    pr_q;
     logic [8*PW-1:0]   pt;
     lpe_cmem #(.KB(KB), .DEPTH(DEPTH)) u_cmem (
-        .clk, .we(ld_we), .waddr(ld_addr), .wdata(ld_code), .addr_e(row_d[AHEAD-1][AW-1:0]), .code_q);
+        .clk, .we(ld_we), .waddr(ld_addr), .wdata(ld_code), .addr_e(row_d[AHEAD-2][AW-1:0]), .code_q);
     lpe_pmem #(.PRW(PRW), .DEPTH(PDEPTH)) u_pmem (
         .clk, .we(pl_we), .waddr(pl_addr), .wdata(pl_data), .addr(seg_d[DLY-1]), .pr_q);
     lpe_sel #(.KB(KB)) u_sel (.clk, .a_in, .code_q, .pt);

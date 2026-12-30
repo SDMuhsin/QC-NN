@@ -11,6 +11,6 @@ chip_src() {
     win_src "$r" "$t" | sed "s# $t/tb_win_drv.sv##"
     eng_src "$r"
     echo "$r/eng_bl.sv $r/eng_tl.sv $r/eng_bits.sv $r/eng_bin.sv $r/eng_hm.sv $r/eng_col.sv $r/eng_lane.sv $r/eng_i8.sv"
-    echo "$r/rd_pkg.sv $cfg $r/rd_fifo.sv $r/rd_regrp.sv $r/rd_wlink.sv $r/rd_rst.sv $r/rd_pgd.sv $r/rd_stem.sv $r/rd_cls.sv"
+    echo "$r/rd_pkg.sv $cfg $r/rd_fifo.sv $r/rd_rs.sv $r/rd_regrp.sv $r/rd_wlink.sv $r/rd_rst.sv $r/rd_pgd.sv $r/rd_stem.sv $r/rd_cls.sv"
     echo "$r/rd_bin.sv $r/rd_blk_id.sv $r/rd_blk_cs.sv $r/rd_b6.sv $r/rd_chip.sv"
 }
