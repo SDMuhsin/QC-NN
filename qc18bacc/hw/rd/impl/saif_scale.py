@@ -10,7 +10,8 @@ PERIOD_NS / bench period (a unit change: the toggles per cycle stay; TC and IG a
 bench cycles, every net's scaled T0 + T1 + TX + TZ equals DURATION (rounding), no "(null)" names, balanced parentheses.
 Also writes OUT.xnets: "# mean_toggle_per_cycle <t>" (mean over the SAIF nets, NLW_* left out), then "<X fraction> <net>" for every net that
 is X for more than half the window (hierarchical names below --strip, as Vivado names them; the unconnected NLW_* pins of the functional
-netlist left out); the power step (saif_check.tcl) classifies them against the design and bounds their power.
+netlist left out); the power step (saif_check.tcl) classifies them against the design and bounds their power.  walk() and names_text() are
+shared with saif_names.py (the SAIF net names the power step needs to find the design nets the SAIF does not annotate).
 Prints one line RD_SAIF_SCALE ... (exit 0) or RD_SAIF_FAIL ... (exit 1; OUT is not written).
 """
 import argparse
@@ -27,10 +28,10 @@ def fail(msg):
     sys.exit(1)
 
 
-def x_nets(lines, dur, strip):
-    """(X fraction, hierarchical name below the strip path) of the nets X for more than half the window, NLW_* left out;
-    also the NLW count of those, the TC sum and the net count (NLW_* left out) for the mean activity."""
-    out, nlw, stack, depth, name, tcs, nn = [], 0, [], 0, None, 0, 0
+def walk(lines, strip):
+    """Yield (local net name, hierarchical name below the strip path as Vivado names it, stripped line, inside the strip path) for every
+    line that belongs to a net entry of the SAIF (the line "(name" itself, with None, and its value lines); also used by saif_names.py."""
+    stack, depth, name, full, inside = [], 0, None, None, False
     for ln in lines:
         s = ln.strip()
         m = re.match(r"\(INSTANCE\s+(\S+)", s)
@@ -38,23 +39,40 @@ def x_nets(lines, dur, strip):
             stack.append((m.group(1), depth))
         elif re.match(r"\((?!NET$|PORT$|INSTANCE)\S+$", s):
             name = s[1:]
+            full = "/".join([n for n, _ in stack][len(strip):] + [name]).replace("\\", "")
+            inside = [n for n, _ in stack][:len(strip)] == strip
+            yield name, full, None, inside
         elif name is not None:
-            t = re.search(r"\(TX\s+" + NUM + r"\)", s)
-            if t and float(t.group(1)) > dur / 2:
-                if name.startswith("NLW_"):
-                    nlw += 1
-                else:
-                    path = [n for n, _ in stack][len(strip):]
-                    out.append((float(t.group(1)) / dur, "/".join(path + [name]).replace("\\", "")))
-            c = re.search(r"\(TC\s+(\d+)\)", s)
-            if c and not name.startswith("NLW_"):
-                tcs += int(c.group(1))
-                nn += 1
+            yield name, full, s, inside
         q = s.replace("\\(", "").replace("\\)", "")
         depth += q.count("(") - q.count(")")
         while stack and stack[-1][1] >= depth:
             stack.pop()
+
+
+def x_nets(lines, dur, strip):
+    """(X fraction, hierarchical name below the strip path) of the nets X for more than half the window, NLW_* left out;
+    also the NLW count of those, the TC sum and the net count (NLW_* left out) for the mean activity."""
+    out, nlw, tcs, nn = [], 0, 0, 0
+    for name, full, s, _ in walk(lines, strip):
+        if s is None:
+            continue
+        t = re.search(r"\(TX\s+" + NUM + r"\)", s)
+        if t and float(t.group(1)) > dur / 2:
+            if name.startswith("NLW_"):
+                nlw += 1
+            else:
+                out.append((float(t.group(1)) / dur, full))
+        c = re.search(r"\(TC\s+(\d+)\)", s)
+        if c and not name.startswith("NLW_"):
+            tcs += int(c.group(1))
+            nn += 1
     return out, nlw, tcs, nn
+
+
+def names_text(lines, strip):
+    """Every SAIF net name inside the strip path (the scope read_saif annotates), one per line (OUT.names, for saif_check.tcl)."""
+    return "".join(full + "\n" for _, full, s, inside in walk(lines, strip) if s is None and inside)
 
 
 def main():
@@ -89,7 +107,8 @@ def main():
         fail("unbalanced parentheses (truncated SAIF?)")
     if re.search(r"\(null\\?\)", s):
         fail("(null)-named entries")
-    xn, nlw, tcs, nn = x_nets(s.split("\n"), dur, [p for p in a.strip.split("/") if p])
+    strip = [p for p in a.strip.split("/") if p]
+    xn, nlw, tcs, nn = x_nets(s.split("\n"), dur, strip)
     mean = tcs / max(nn, 1) / cycles
     s = re.sub(r"\((T0|T1|TX|TZ|TB|DURATION)\s+" + NUM + r"\)", lambda x: f"({x.group(1)} {round(float(x.group(2)) * k)})", s)
     dur2 = round(dur * k)
