@@ -8,7 +8,8 @@
 // through a chain of NB slice registers.  Row padding: window row 0 is zero in output row 0, window row 2 in the last output row (stride 1).
 // A row starts when its input rows are complete (done) and its patch bank is free: the bank (row parity) last held row O - 2, whose
 // reads are over once the first pixel of row O - 1 has been started (pcnt, global started pixels).  Pipeline: issue registers (ra, ctl0) ->
-// ring read (2 cycles) -> window registers -> patch (e_*, registered, with the non-zero flag of the patch for the plane masks).
+// ring read (2 cycles) -> window registers -> patch (e_*, registered, with the non-zero flag of the patch for the plane masks).  The write fields
+// of the patch (e_vld, e_bank, e_ox, e_c, e_b) come in NR registered copies (eng_bcast, DONT_TOUCH), one per group of patch buffers of win.
 module win_fmt
     import win_pkg::*;
 #(
@@ -26,7 +27,8 @@ module win_fmt
     parameter int IW    = (INB > 1) ? 2 : 1,
     parameter int NJ    = INB / IW,
     parameter int LAW   = 2 + lg(W) + lg(NB) + lg(NJ),
-    parameter int RC    = (S == 1) ? W + 2 : W + 1
+    parameter int RC    = (S == 1) ? W + 2 : W + 1,
+    parameter int NR    = 1
 ) (
     input  logic                  clk,
     input  logic                  rst_n,
@@ -36,11 +38,11 @@ module win_fmt
     output logic [LAW-1:0]        ra [NCOPY],
     output logic [lg1(IW)-1:0]    rsel,
     input  logic [31:0]           rq [NCOPY],
-    output logic                  e_vld,
-    output logic                  e_bank,
-    output logic [lg1(WO)-1:0]    e_ox,
-    output logic [lg1(NC)-1:0]    e_c,
-    output logic [lg1(NP)-1:0]    e_b,
+    output logic                  e_vld  [NR],
+    output logic                  e_bank [NR],
+    output logic [lg1(WO)-1:0]    e_ox   [NR],
+    output logic [lg1(NC)-1:0]    e_c    [NR],
+    output logic [lg1(NP)-1:0]    e_b    [NR],
     output logic [287:0]          e_patch,
     output logic                  e_nz,
     output logic                  e_last
@@ -178,12 +180,14 @@ module win_fmt
         end
     end
 
+    localparam int EW = 2 + OXB + CCB + PBB;
+    logic [EW-1:0] eq [NR];
+    eng_bcast #(.W(EW), .NC(NR), .ST(1)) u_bc_e (
+        .clk, .d({rst_n && ctl[3][F_V] && ctl[3][F_EM], ctl[3][F_BK], ctl[3][F_X +: OXB], ctl[3][F_C +: CCB], ctl[3][F_B +: PBB]}), .q(eq));
+    for (genvar r = 0; r < NR; r++) begin : g_e
+        assign {e_vld[r], e_bank[r], e_ox[r], e_c[r], e_b[r]} = eq[r];
+    end
     always_ff @(posedge clk) begin
-        e_vld   <= rst_n && ctl[3][F_V] && ctl[3][F_EM];
-        e_bank  <= ctl[3][F_BK];
-        e_ox    <= ctl[3][F_X +: OXB];
-        e_c     <= ctl[3][F_C +: CCB];
-        e_b     <= ctl[3][F_B +: PBB];
         e_patch <= patch;
         e_nz    <= |patch;
         e_last  <= ctl[3][F_V] && ctl[3][F_EM] && ctl[3][F_LA];

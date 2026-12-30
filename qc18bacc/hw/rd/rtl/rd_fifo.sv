@@ -55,10 +55,31 @@ module rd_fifo #(
             if (iss)  r0 <= mem[rp[AW-1:0]];
         end
     end else begin : g_dist
-        (* ram_style = "distributed" *) logic [W-1:0] mem [D];
-        always_ff @(posedge clk) begin
-            if (push) mem[wp[AW-1:0]] <= i_data;
-            if (iss)  r0 <= mem[rp[AW-1:0]];
+        // the read address reaches one LUT per data bit: a wide word is stored as chunks of RCH bits, each chunk RAM read with its own
+        // DONT_TOUCH copy (ra) of rp[AW-1:0] (RCH a multiple of the 14 / 7 bits of one LUTRAM slice at depth 32 / 64: no extra slices)
+        localparam int RCH = 56;
+        localparam int NRA = (W + RCH - 1) / RCH;
+        if (NRA == 1) begin : g_r1
+            (* ram_style = "distributed" *) logic [W-1:0] mem [D];
+            always_ff @(posedge clk) begin
+                if (push) mem[wp[AW-1:0]] <= i_data;
+                if (iss)  r0 <= mem[rp[AW-1:0]];
+            end
+        end else begin : g_rn
+            for (genvar k = 0; k < NRA; k++) begin : g_k
+                localparam int LO = k * RCH;
+                localparam int CK = (W - LO < RCH) ? W - LO : RCH;
+                (* ram_style = "distributed" *) logic [CK-1:0] mem [D];
+                (* dont_touch = "true" *) logic [AW-1:0] ra;
+                logic [CK-1:0] q;
+                always_ff @(posedge clk) begin
+                    if (!rst_n)   ra <= '0;
+                    else if (iss) ra <= ra + 1'b1;
+                    if (push) mem[wp[AW-1:0]] <= i_data[LO +: CK];
+                    if (iss)  q <= mem[ra];
+                end
+                assign r0[LO +: CK] = q;
+            end
         end
     end
     if (L == 1) begin : g_l1

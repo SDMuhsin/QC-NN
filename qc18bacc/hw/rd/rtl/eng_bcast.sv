@@ -1,27 +1,46 @@
 // eng_bcast: registered, replicated broadcast tree of a wide bus: `q[c]` = `d` delayed by ST clock cycles, one copy per consumer group c.
-// Stage 1 holds NC copies (one per group, each loaded from `d`), every further stage a copy per group loaded from the same group's previous copy, so
-// no register drives more than one register per group stage and the last stage drives only the loads of its own group.  With NC > 1 the copies
-// are DONT_TOUCH: they are equivalent registers, which synthesis (keep_equivalent_registers) keeps but placement would otherwise merge back
-// (equivalent driver rewiring); then every bit of `q[c]` must have a load.  With NC = 1 the stages stay free for fanout replication by phys_opt,
-// and bits that are not used are removed.
+// With NC > 1 the stages form a fanout-limited tree: the last stage holds NC copies, every earlier stage ceil(n / FO) copies of the n of the next one,
+// copy c of a stage loading from copy c / FO of the stage before (stage 0 from `d`), so `d` and every copy drive at most FO registers and each hop is
+// short.  The copies are DONT_TOUCH: they are equivalent registers, which synthesis (keep_equivalent_registers) keeps but placement would otherwise
+// merge back (equivalent driver rewiring); then every bit of `q[c]` must have a load.  With NC = 1 the stages stay free for fanout replication by
+// phys_opt, and bits that are not used are removed.
 module eng_bcast #(
     parameter int W  = 8,
     parameter int NC = 1,
-    parameter int ST = 2
+    parameter int ST = 2,
+    parameter int FO = 6
 ) (
     input  logic          clk,
     input  logic [W-1:0]  d,
     output logic [W-1:0]  q [NC]
 );
-    for (genvar c = 0; c < NC; c++) begin : g_c
-        if (NC > 1) begin : g_rep
-            (* dont_touch = "true" *) logic [ST*W-1:0] r;
-            always_ff @(posedge clk) r <= {r[0 +: (ST-1)*W], d};
-            assign q[c] = r[(ST-1)*W +: W];
-        end else begin : g_one
-            logic [ST*W-1:0] r;
-            always_ff @(posedge clk) r <= {r[0 +: (ST-1)*W], d};
-            assign q[c] = r[(ST-1)*W +: W];
+    function automatic int ncopy(input int s);            // copies of tree stage s
+        int n = NC;
+        for (int k = ST - 1; k > s; k--) n = (n + FO - 1) / FO;
+        return n;
+    endfunction
+    if (NC > 1) begin : g_tree
+        wire  [W-1:0] t [ST][NC];                         // t[s][c]: copy c of stage s (c < ncopy(s))
+        for (genvar s = 0; s < ST; s++) begin : g_s
+            for (genvar c = 0; c < ncopy(s); c++) begin : g_c
+                (* dont_touch = "true" *) logic [W-1:0] r;
+                if (s == 0) begin : g_in
+                    always_ff @(posedge clk) r <= d;
+                end else begin : g_up
+                    always_ff @(posedge clk) r <= t[s-1][c / FO];
+                end
+                assign t[s][c] = r;
+            end
         end
+        for (genvar c = 0; c < NC; c++) begin : g_q
+            assign q[c] = t[ST-1][c];
+        end
+    end else begin : g_one
+        logic [W-1:0] r [ST];
+        always_ff @(posedge clk) begin
+            r[0] <= d;
+            for (int s = 1; s < ST; s++) r[s] <= r[s-1];
+        end
+        assign q[0] = r[ST-1];
     end
 endmodule

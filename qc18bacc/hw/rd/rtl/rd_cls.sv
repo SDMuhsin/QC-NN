@@ -137,13 +137,16 @@ module rd_cls #(
                                     .omode(2'd0), .r(19'sd0), .t(21'sd0), .vld_o(qv), .y_o(qy), .b_o());
     wire [GW+2:0] qcc = qc[rqw_pkg::RQW_LAT];
     wire          qbb = qb[rqw_pkg::RQW_LAT];
-    logic [6:0]   pqr [32];                         // pq chunk read by the FC (one 7-b column RAM per MAC)
+    logic [6:0]   x2 [32];                          // pq chunk read by the FC (one 7-b column RAM per MAC), cycle 2
     logic [MW-1:0] fk;                              // FC row within the class: chunk index
+    localparam int NPA = 4;                         // read address copies (cycle 1), one per 8 column RAMs
+    logic [MW:0]  pa [NPA];
+    eng_bcast #(.W(MW + 1), .NC(NPA), .ST(1)) u_bc_pa (.clk, .d({fb, fk}), .q(pa));
     for (genvar n = 0; n < 32; n++) begin : g_pq
         (* ram_style = "distributed" *) logic [6:0] pq [2 * NM];
         always_ff @(posedge clk) begin
             if (qv && qcc[4:0] == 5'(n)) pq[{qbb, qcc[GW+2:5]}] <= qy[6:0];
-            pqr[n] <= pq[{fb, fk}];
+            x2[n] <= pq[pa[n / (32 / NPA)]];
         end
     end
 
@@ -169,40 +172,54 @@ module rd_cls #(
             end
         end
     end
-    // pipeline: cycle 0 address (fa, fk, fj), 1 RAM, 2 RAM output register (weights) / pq column registered at 1 and delayed, 3 products, 4 sum, 5 accumulate
-    logic [255:0] w1, w2;
-    logic [6:0]   x2 [32];
+    // pipeline: cycle 0 address (fa, fk, fj), 1 RAM / pq read address copies (pa), 2 RAM output register (weights w2) / pq column (x2), 3 fabric
+    // registers of both (w3, x3: the multipliers start from a slice register), 4 products, 5 NS partial sums (pp), 6 sum (ps), then accumulate
+    localparam int FL = 6;                          // f[FL]: ps valid
+    localparam int NS = 4;                          // partial sums of 32 / NS products
+    logic [255:0] w1, w2, w3;
+    logic [6:0]   x3 [32];
     typedef struct packed { logic v; logic first; logic last; logic [JW-1:0] j; } fm_t;
-    fm_t          f0, f1, f2, f3, f4;
+    fm_t          f0;
+    fm_t          f [1:FL];
     assign f0 = '{v: f_run, first: fk == '0, last: fk == MW'(NM - 1), j: fj};
     always_ff @(posedge clk) begin
         if (f_run) w1 <= wmem[fa];
         w2 <= w1;
-        x2 <= pqr;
+        w3 <= w2;
+        x3 <= x2;
     end
     logic signed [SW-1:0] pr [32];                  // products at the full sum width (no sign extension between the stages)
+    logic signed [SW-1:0] pp [NS];
     logic signed [SW-1:0] ps;
     logic signed [31:0] fac;
     always_ff @(posedge clk) begin
-        for (int n = 0; n < 32; n++) pr[n] <= SW'($signed(w2[8 * n +: 8])) * SW'($signed({1'b0, x2[n]}));
+        for (int n = 0; n < 32; n++) pr[n] <= SW'($signed(w3[8 * n +: 8])) * SW'($signed({1'b0, x3[n]}));
+        for (int i = 0; i < NS; i++) begin
+            logic signed [SW-1:0] s;
+            s = '0;
+            for (int n = 0; n < 32 / NS; n++) s = s + pr[32 / NS * i + n];
+            pp[i] <= s;
+        end
         begin
             logic signed [SW-1:0] s;
             s = '0;
-            for (int n = 0; n < 32; n++) s = s + pr[n];
+            for (int i = 0; i < NS; i++) s = s + pp[i];
             ps <= s;
         end
     end
     always_ff @(posedge clk) begin
-        if (!rst_n) begin f1 <= '0; f2 <= '0; f3 <= '0; f4 <= '0; end
-        else begin f1 <= f0; f2 <= f1; f3 <= f2; f4 <= f3; end
+        if (!rst_n) for (int k = 1; k <= FL; k++) f[k] <= '0;
+        else begin
+            f[1] <= f0;
+            for (int k = 2; k <= FL; k++) f[k] <= f[k-1];
+        end
     end
-    // f2: weights in w2, pq in x2; f3: products; f4: ps valid
     logic         lo_v;
     logic [39:0]  lo_d;
     always_ff @(posedge clk) begin
-        if (f4.v) fac <= (f4.first ? $signed(bmem[f4.j]) : fac) + 32'(ps);
-        lo_d <= {f4.j == JW'(NCLS - 1), 7'(f4.j), (f4.first ? $signed(bmem[f4.j]) : fac) + 32'(ps)};
+        if (f[FL].v) fac <= (f[FL].first ? $signed(bmem[f[FL].j]) : fac) + 32'(ps);
+        lo_d <= {f[FL].j == JW'(NCLS - 1), 7'(f[FL].j), (f[FL].first ? $signed(bmem[f[FL].j]) : fac) + 32'(ps)};
     end
-    always_ff @(posedge clk) lo_v <= rst_n && f4.v && f4.last;
+    always_ff @(posedge clk) lo_v <= rst_n && f[FL].v && f[FL].last;
     rd_fifo #(.W(40), .D(DO), .L(1)) u_lo (.clk, .rst_n, .i_vld(lo_v), .i_data(lo_d), .i_rdy(), .o_vld(lo_vld), .o_data(lo_data), .o_rdy(lo_rdy), .lvl(olvl_w));
 endmodule
