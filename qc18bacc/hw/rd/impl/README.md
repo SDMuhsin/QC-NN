@@ -28,10 +28,17 @@ SAIF (vector-based) power of a routed chip: `saif_launch.sh -c <commit> -r <RUN>
 (routed dcp -> functional netlist (`funcsim.tcl`) -> VCS netlist sim of `tb/tb_chip.sv` (`RD_GLS`, `RD_VSAIF`) over a steady-state window, every
 image's class checked -> `saif_scale.py`: SAIF rescaled to the clock period given with `-p` + `win.saif.xnets`, every net X for more than half
 the window with its X fraction, and the mean activity); after `RD_SAIF PASS` in `saif_status.txt`, `saif_launch.sh -P -r <RUN> -H NN` starts the
-reports + power run `<RUN>_pwr` (`rpt/power_saif`, `rpt/power_saif_xnets`). `saif_check.tcl` matches the X names exactly against an index of the
-design's hierarchical net names (no wildcard lookup) and classifies them (absent, driverless/loadless, real); status `power_matched`, `power_xnets`
-(real X nets: must be ~0), `power_rst_asserted` (high-fanout reset nets asserted for more than half the window, pin polarity taken into account)
-and `power_xbound` (extra power with real partly-X nets set to the mean activity: an upper bound of the X error).  VCS install and licence: `site.cfg`.
+reports + power run `<RUN>_pwr` (`rpt/power_saif`, `rpt/power_saif_xnets`). `saif_check.tcl` checks the annotation, never the workload:
+- `power_matched`: nets Vivado annotated from the SAIF.
+- `power_xnets`: every X-for-more-than-half-the-window SAIF name mapped to its flat net and classed real / driven_noload / undriven / const / pin_no_net /
+  absent, with the absent list in `rpt/power_saif_xabsent.txt`; real must be 0.
+- `power_xbound`: Vivado's own [Power 33-288] list (message limit lifted, count checked) of annotated X nets; driven ones are forced to SP 0.5 /
+  100 % toggle and re-measured.
+- `power_unmatched_bound`: every driven non-constant net with no SAIF name forced to SP 0.5 / 100 % toggle and re-measured, with forced / rejected
+  (macro-internal, modelled in the cell) / accepted counts.
+- `power_kmatch_bound`: an ESTIMATE, not a bound, for nets our name model matches but Vivado does not (the k highest-fanout nets measured).
+- `power_rst_asserted` (register-driven resets asserted more than half the window, pin polarity honoured) and `power_sync_sr` (LUT-driven set / clear).
+The figure is the power of a zero-delay functional window (glitch power not included).  VCS install and licence: `site.cfg`.
 
 Run dir: `VERSION`, `run.cfg`, `src/` (shipped tree), `gen/`, `<step>.dcp`, `done/`, `status.txt`, `runner.log`, `viv_a<N>.log`,
 `rpt/` (`route_util`, `route_util_hier`, `timing_summary`, `route_status`, `paths200` + `fam_paths200.txt`, `focus200` + `fam_focus200.txt`,
