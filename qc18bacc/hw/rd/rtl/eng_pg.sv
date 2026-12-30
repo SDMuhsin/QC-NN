@@ -130,12 +130,22 @@ module eng_pg #(
     assign tp_addr = LAW'(ad);
     assign tp_data = pl[NL*TPW-1:0];
 
-    always_ff @(posedge clk) begin
-        if (wr && ty == T_PECFG)
-            for (int p = 0; p < NPE; p++)
-                if (int'(pe) == p) begin
-                    cfg_rows[p] <= pl[AW-1:0]; cfg_c0[p] <= pl[AW +: 5]; cfg_mrow[p] <= pl[AW + 5 +: AW]; cfg_gbase[p] <= pl[2 * AW + 5 +: 6]; cfg_nout[p] <= pl[2 * AW + 11 +: 6];
-                end
-        if (wr && ty == T_ENGCFG) begin cfg_nch <= pl[4:0]; cfg_period <= pl[20:10]; end
+    // PE configuration: the record {strobe, pe, fields} reaches the PE registers one cycle later through one registered copy per group of CGRP PEs
+    // (eng_bcast, DONT_TOUCH), so the payload register does not fan out to the registers of every PE
+    localparam int CGRP = 6;
+    localparam int NCG  = (NPE + CGRP - 1) / CGRP;
+    localparam int CFW  = 2 * AW + 17;
+    logic [CFW+8:0] cq [NCG];
+    eng_bcast #(.W(CFW + 9), .NC(NCG), .ST(1)) u_bc_cfg (.clk, .d({wr && ty == T_PECFG, pe, pl[CFW-1:0]}), .q(cq));
+    for (genvar p = 0; p < NPE; p++) begin : g_cfg
+        wire           cv = cq[p / CGRP][CFW + 8];
+        wire [7:0]     cp = cq[p / CGRP][CFW +: 8];
+        wire [CFW-1:0] cf = cq[p / CGRP][CFW-1:0];
+        always_ff @(posedge clk)
+            if (cv && int'(cp) == p) begin
+                cfg_rows[p] <= cf[AW-1:0]; cfg_c0[p] <= cf[AW +: 5]; cfg_mrow[p] <= cf[AW + 5 +: AW]; cfg_gbase[p] <= cf[2 * AW + 5 +: 6]; cfg_nout[p] <= cf[2 * AW + 11 +: 6];
+            end
     end
+    always_ff @(posedge clk)
+        if (wr && ty == T_ENGCFG) begin cfg_nch <= pl[4:0]; cfg_period <= pl[20:10]; end
 endmodule

@@ -133,7 +133,7 @@ module rd_stem #(
     function automatic int lch(int g, int l, int s);   // channel of lane l of group g in slot s (beyond 8 g + 7: repeats 8 g + 7, not assembled)
         return (NLG * s + l > 7) ? 8 * g + 7 : 8 * g + NLG * s + l;
     endfunction
-    (* max_fanout = 64 *) logic [PP-1:0] sv;     // one-hot slot of the pixel registered into the lane inputs this cycle (replicated per lane group)
+    logic [PP-1:0] sv;                           // one-hot slot of the pixel registered into the lane inputs this cycle (one copy per lane: svl)
     logic [$clog2(PP)-1:0] sl, sd [RQ_LAT + 1];  // sd[0], vd[0]: slot / valid at the lane inputs
     logic          vd [RQ_LAT + 1];
     always_comb begin
@@ -166,14 +166,18 @@ module rd_stem #(
             logic signed [15:0] bi, tt;
             logic [27:0]        mm;
             logic [3:0]         se;
-            // load enable = |sv (registered from sv's next value, one DONT_TOUCH copy per lane: 58 loads); sv only selects the slot (one-hot
-            // while ce is high: the lowest set slot, the last slot as the default)
+            // load enable = |sv and the slot select sv, both registered from sv's next value, one DONT_TOUCH copy per lane (ce, svl: 58 loads
+            // each, next to the lane); svl only selects the slot (one-hot while ce is high: the lowest set slot, the last slot as the default)
             (* dont_touch = "true" *) logic ce;
-            always_ff @(posedge clk) ce <= rst_n && |PP'({sv, e2});
+            (* dont_touch = "true" *) logic [PP-1:0] svl;
+            always_ff @(posedge clk) begin
+                ce  <= rst_n && |PP'({sv, e2});
+                svl <= rst_n ? PP'({sv, e2}) : '0;
+            end
             always_ff @(posedge clk)
                 if (ce)
                     for (int s = PP - 1; s >= 0; s--)
-                        if (sv[s] || s == PP - 1) begin
+                        if (svl[s] || s == PP - 1) begin
                             a  <= acc[lch(g, l, s)];
                             sg <= SGN[lch(g, l, s)];
                             bi <= BIAS[16 * lch(g, l, s) +: 16];
@@ -231,16 +235,20 @@ module rd_stem #(
     assign ob_data = half ? bo_data[63:32] : bo_data[31:0];
     assign bo_rdy  = ob_rdy && half;
     assign bp_     = bo_vld && bo_rdy;
-    always_comb begin
-        cred_ok = cb != '0;
-        for (int g = 0; g < 8; g++) cred_ok &= cy[g] != '0;
+    // cred_ok: every output FIFO has a credit, registered from the counters of the cycle before (one cycle stale).  Exact for the decrements: a
+    // start (go) needs ph == 0 and is followed by PP - 1 >= 1 cycles with ph != 0, so the flag seen at the next possible start already counts it;
+    // a returned credit is seen one cycle later (conservative).
+    if (PP < 2) begin : g_pp_chk
+        $error("rd_stem: the registered credit flag needs PP >= 2");
     end
     wire start_px = go && st != '0;
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             for (int g = 0; g < 8; g++) cy[g] <= CW'(DS);
-            cb <= CW'(DS); half <= 1'b0;
+            cb <= CW'(DS); half <= 1'b0; cred_ok <= 1'b0;
         end else begin
+            cred_ok <= cb != '0;
+            for (int g = 0; g < 8; g++) if (cy[g] == '0) cred_ok <= 1'b0;
             for (int g = 0; g < 8; g++) cy[g] <= cy[g] - CW'(start_px) + CW'(yp[g]);
             cb <= cb - CW'(start_px) + CW'(bp_);
             if (ob_vld && ob_rdy) half <= !half;

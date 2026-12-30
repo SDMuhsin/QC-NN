@@ -123,15 +123,23 @@ module eng_lq
     logic signed [ACC_W-1:0] acc_l [NL];
     logic                    lv    [NL];
     logic signed [RW-1:0]    r_l   [NL];
-    always_comb begin
-        for (int l = 0; l < NL; l++) begin
+    // the slot tags that select a lane's inputs (stage ED: raw word and valid, stage LATE + ED: residual), one DONT_TOUCH copy per lane
+    for (genvar l = 0; l < NL; l++) begin : g_sel
+        (* dont_touch = "true" *) logic          tvl;
+        (* dont_touch = "true" *) logic [SB-1:0] tsl, tsr;
+        always_ff @(posedge clk) begin
+            tvl <= rst_n && tv[ED-1];
+            tsl <= ts[ED-1];
+            tsr <= ts[LATE + ED - 1];
+        end
+        always_comb begin
             acc_l[l] = '0; lv[l] = 1'b0; r_l[l] = '0;
             for (int k = 0; k < NS; k++) begin
-                if (int'(ts[ED]) == k && k * NL + l < 8) begin
+                if (int'(tsl) == k && k * NL + l < 8) begin
                     acc_l[l] = raw_i[(k * NL + l) * ACC_W +: ACC_W];
-                    lv[l]    = tv[ED];
+                    lv[l]    = tvl;
                 end
-                if (int'(ts[LATE + ED]) == k && k * NL + l < 8) r_l[l] = res_i[(k * NL + l) * RW +: RW];
+                if (int'(tsr) == k && k * NL + l < 8) r_l[l] = res_i[(k * NL + l) * RW +: RW];
             end
         end
     end

@@ -39,8 +39,9 @@ module win_lb
     wire  acc      = in_vld && in_rdy;
     wire  last_pos = (wj == NJ - 1) && (wc == NB - 1) && (wx == W - 1);
     wire  row_end  = acc && last_pos;
-    wire [15:0] row_n = rowg + {15'd0, row_end};
-    wire [15:0] ahead = lim - row_n;
+    wire [15:0] ahead0 = lim - rowg;                    // permission of the next word for both outcomes of this cycle, from registers only:
+    wire [15:0] ahead1 = lim - rowg - 16'd1;            // the stream handshake (row_end) then selects with one LUT
+    wire        rdy_n  = row_end ? !ahead1[15] : !ahead0[15];
 
     logic            we_r, last_r;
     logic [LAW-1:0]  wa_r;
@@ -51,7 +52,7 @@ module win_lb
         if (!rst_n) begin
             wx <= '0; wc <= '0; wj <= '0; rowg <= '0; done <= '0; we_r <= 1'b0; last_r <= 1'b0; in_rdy <= 1'b0;
         end else begin
-            in_rdy <= !ahead[15];
+            in_rdy <= rdy_n;
             we_r   <= acc;
             last_r <= row_end;
             if (acc) begin

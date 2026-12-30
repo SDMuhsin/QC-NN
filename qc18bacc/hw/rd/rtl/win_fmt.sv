@@ -9,7 +9,8 @@
 // A row starts when its input rows are complete (done) and its patch bank is free: the bank (row parity) last held row O - 2, whose
 // reads are over once the first pixel of row O - 1 has been started (pcnt, global started pixels).  Pipeline: issue registers (ra, ctl0) ->
 // ring read (2 cycles) -> window registers -> patch (e_*, registered, with the non-zero flag of the patch for the plane masks).  The write fields
-// of the patch (e_vld, e_bank, e_ox, e_c, e_b) come in NR registered copies (eng_bcast, DONT_TOUCH), one per group of patch buffers of win.
+// of the patch (e_vld, e_bank, e_ox, e_c, e_b) come in NR registered copies (eng_bcast, two stages, DONT_TOUCH), one per group of patch buffers of
+// win, one cycle after e_patch (win carries the patch to the groups through a two-stage tree); e_nz and e_last are aligned with e_vld.
 module win_fmt
     import win_pkg::*;
 #(
@@ -182,14 +183,17 @@ module win_fmt
 
     localparam int EW = 2 + OXB + CCB + PBB;
     logic [EW-1:0] eq [NR];
-    eng_bcast #(.W(EW), .NC(NR), .ST(1)) u_bc_e (
+    eng_bcast #(.W(EW), .NC(NR), .ST(2)) u_bc_e (
         .clk, .d({rst_n && ctl[3][F_V] && ctl[3][F_EM], ctl[3][F_BK], ctl[3][F_X +: OXB], ctl[3][F_C +: CCB], ctl[3][F_B +: PBB]}), .q(eq));
     for (genvar r = 0; r < NR; r++) begin : g_e
         assign {e_vld[r], e_bank[r], e_ox[r], e_c[r], e_b[r]} = eq[r];
     end
+    logic e_nz0, e_la0;
     always_ff @(posedge clk) begin
         e_patch <= patch;
-        e_nz    <= |patch;
-        e_last  <= ctl[3][F_V] && ctl[3][F_EM] && ctl[3][F_LA];
+        e_nz0   <= |patch;
+        e_la0   <= ctl[3][F_V] && ctl[3][F_EM] && ctl[3][F_LA];
+        e_nz    <= e_nz0;
+        e_last  <= e_la0;
     end
 endmodule

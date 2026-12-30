@@ -78,8 +78,19 @@ module eng_bl #(
     wire go        = act && (s != '0 || can_issue);
     assign pop     = go && last_slot;
     assign in_room = (int'(cnt) < DH);
+    // entry sums: written one cycle after o_vld from a registered copy (isum), by write strobes registered per entry and lane (iwe: DONT_TOUCH,
+    // ACC_W loads each); the sequencer reads an entry two cycles after its o_vld at the earliest (cnt -> act -> go), so the later write is never missed
+    logic [8*ACC_W-1:0] isum;
+    (* dont_touch = "true" *) logic [7:0] iwe [DH];
     always_ff @(posedge clk) begin
-        if (o_vld) begin es[wp] <= o_sum; ek[wp] <= kk; ex[wp] <= pxo; end
+        isum <= o_sum;
+        for (int e = 0; e < DH; e++) iwe[e] <= {8{rst_n && o_vld && int'(wp) == e}};
+        for (int e = 0; e < DH; e++)
+            for (int i = 0; i < 8; i++)
+                if (iwe[e][i]) es[e][ACC_W*i +: ACC_W] <= isum[ACC_W*i +: ACC_W];
+    end
+    always_ff @(posedge clk) begin
+        if (o_vld) begin ek[wp] <= kk; ex[wp] <= pxo; end
         if (!rst_n) begin
             wp <= '0; rp <= '0; cnt <= '0; kk <= '0; pxo <= '0; act <= 1'b0; s <= '0; err <= 1'b0;
         end else begin
@@ -100,7 +111,12 @@ module eng_bl #(
         end
     end
     logic [8*ACC_W-1:0] raw_q, raw_a;
-    always_ff @(posedge clk) begin raw_a <= es[rp]; raw_q <= raw_a; end        // the word of the slot issued by go is on raw_q two cycles later (eng_lq)
+    // rpd: a DONT_TOUCH copy of rp for the wide sum select, so rp drives only the tag select (ek, ex: the lane parameter RAM address)
+    (* dont_touch = "true" *) logic [EW-1:0] rpd;
+    always_ff @(posedge clk)
+        if (!rst_n) rpd <= '0;
+        else if (pop) rpd <= (int'(rpd) == DH - 1) ? '0 : rpd + 1'b1;
+    always_ff @(posedge clk) begin raw_a <= es[rpd]; raw_q <= raw_a; end       // the word of the slot issued by go is on raw_q two cycles later (eng_lq)
 
     // ---- lanes
     logic                 res_done, o_v, o_lv [NL], o_b [NL];

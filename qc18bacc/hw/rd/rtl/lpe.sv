@@ -25,7 +25,7 @@
 //
 // Interface timing (cycle t0 = row j of the pixel presented on a_sel, one cycle after `start`):
 //   a_sel = chunk of row j (registered) at t0; the engine's window mux delivers that chunk on a_in at t0 + AHEAD + 1;
-//   BRAM address of row j at t0 + AHEAD, code_q at t0 + AHEAD + 2, select regs +3, popcount +4, lane sum +5, acc visible +6,
+//   BRAM address of row j at t0 + AHEAD (registered per code RAM slice from row_d[AHEAD - 1]), code_q at t0 + AHEAD + 2, select regs +3, popcount +4, lane sum +5, acc visible +6,
 //   then F: tot +7, G: o_* +8 (from the BRAM address cycle), counted from the last row of a segment.  Latency is free; AHEAD = window mux pipeline.
 // Program load (static during a run): ld_* writes code rows (BRAM), pl_* writes segment words (LUTRAM, layout of lpe_pmem);
 //   cfg_rows / cfg_nch / cfg_c0 = ROWS, NCH, r0 mod NCH.
@@ -75,7 +75,7 @@ module lpe #(
         .clk, .rst_n, .start, .cfg_rows, .cfg_nch, .cfg_c0, .v(s_v), .row(s_row), .chunk(a_sel),
         .seg_first(s_first), .seg_last(s_last), .ofs_en(s_ofs), .lead(s_lead), .mrg(s_mrg), .seg(s_seg));
 
-    logic [RW-1:0]  row_d [AHEAD+1];
+    logic [RW-1:0]  row_d [AHEAD];
     logic [5:0]     ctl   [DLY+1];
     logic [PAW-1:0] seg_d [DLY+1];
     always_comb begin
@@ -84,7 +84,7 @@ module lpe #(
         seg_d[0] = s_seg;
     end
     always_ff @(posedge clk) begin
-        for (int k = 1; k <= AHEAD; k++) row_d[k] <= row_d[k-1];
+        for (int k = 1; k < AHEAD; k++) row_d[k] <= row_d[k-1];
         for (int k = 1; k <= DLY; k++) begin
             ctl[k][4:0] <= ctl[k-1][4:0];
             ctl[k][5]   <= rst_n && ctl[k-1][5];
@@ -97,7 +97,7 @@ module lpe #(
     logic [PRW-1:0]    pr_q;
     logic [8*PW-1:0]   pt;
     lpe_cmem #(.KB(KB), .DEPTH(DEPTH)) u_cmem (
-        .clk, .we(ld_we), .waddr(ld_addr), .wdata(ld_code), .addr(row_d[AHEAD][AW-1:0]), .code_q);
+        .clk, .we(ld_we), .waddr(ld_addr), .wdata(ld_code), .addr_e(row_d[AHEAD-1][AW-1:0]), .code_q);
     lpe_pmem #(.PRW(PRW), .DEPTH(PDEPTH)) u_pmem (
         .clk, .we(pl_we), .waddr(pl_addr), .wdata(pl_data), .addr(seg_d[DLY-1]), .pr_q);
     lpe_sel #(.KB(KB)) u_sel (.clk, .a_in, .code_q, .pt);

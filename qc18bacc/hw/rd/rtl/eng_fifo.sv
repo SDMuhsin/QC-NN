@@ -1,4 +1,7 @@
-// eng_fifo: show-ahead FIFO of D entries (power of two), registered write, asynchronous read (LUTRAM); `dout` is the head while !empty.
+// eng_fifo: show-ahead FIFO of D + 1 entries (D a power of two): a head register `dout` (valid while !empty) plus D entries of LUTRAM behind it.
+// The head is loaded from the RAM (the word after the popped one) or, when the RAM is empty, straight from `din`, so a word pushed in cycle t is the
+// head in cycle t + 1 (as with an asynchronous LUTRAM read of the head) and `dout` / `empty` come from registers: the reader sees no RAM read path.
+// The head valid flag hv is stored active high (power-up value 0 = empty, as wp == rp of the pointers).
 module eng_fifo #(
     parameter int W = 32,
     parameter int D = 4,
@@ -14,14 +17,19 @@ module eng_fifo #(
 );
     (* ram_style = "distributed" *) logic [W-1:0] mem [0:D-1];
     logic [AW:0] wp, rp;
-    assign empty = (wp == rp);
-    assign dout  = mem[rp[AW-1:0]];
+    wire         m_ne = (wp != rp);                              // the RAM holds a word
+    logic        hv;
+    assign empty = !hv;
+    wire         load = !hv || pop;                              // the head takes the next word
+    wire         byp  = load && !m_ne;                           // ... from din (RAM empty)
     always_ff @(posedge clk) begin
-        if (push) mem[wp[AW-1:0]] <= din;
-        if (!rst_n) begin wp <= '0; rp <= '0; end
+        if (push && !byp) mem[wp[AW-1:0]] <= din;
+        if (load) dout <= m_ne ? mem[rp[AW-1:0]] : din;
+        if (!rst_n) begin wp <= '0; rp <= '0; hv <= 1'b0; end
         else begin
-            if (push) wp <= wp + 1'b1;
-            if (pop)  rp <= rp + 1'b1;
+            if (push && !byp)  wp <= wp + 1'b1;
+            if (load && m_ne)  rp <= rp + 1'b1;
+            if (load) hv <= m_ne || push;
         end
     end
 endmodule

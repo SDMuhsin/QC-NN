@@ -45,14 +45,22 @@ module rd_regrp #(
 
     // producer side: route by the group counter
     for (genvar p = 0; p < NP; p++) begin : g_p
-        logic to_q [NQ];
+        logic       to_q [NQ];                 // one-hot destination of group gp, a register (loaded with the next group's destination)
+        logic       to_n [NQ];
+        wire  [7:0] gp_n = (int'(gp[p]) == ps(p) + pn(p) - 1) ? 8'(ps(p)) : gp[p] + 8'd1;
+        always_comb
+            for (int q = 0; q < NQ; q++) to_n[q] = ov(p, q) && int'(gp_n) >= qs(q) && int'(gp_n) < qs(q) + qn(q);
         always_ff @(posedge clk)
-            if (!rst_n) gp[p] <= 8'(ps(p));
-            else if (p_vld[p] && p_rdy[p]) gp[p] <= (int'(gp[p]) == ps(p) + pn(p) - 1) ? 8'(ps(p)) : gp[p] + 8'd1;
+            if (!rst_n) begin
+                gp[p] <= 8'(ps(p));
+                for (int q = 0; q < NQ; q++) to_q[q] <= ov(p, q) && ps(p) >= qs(q) && ps(p) < qs(q) + qn(q);
+            end else if (p_vld[p] && p_rdy[p]) begin
+                gp[p] <= gp_n;
+                for (int q = 0; q < NQ; q++) to_q[q] <= to_n[q];
+            end
         always_comb begin
             p_rdy[p] = 1'b0;
             for (int q = 0; q < NQ; q++) begin
-                to_q[q]   = ov(p, q) && int'(gp[p]) >= qs(q) && int'(gp[p]) < qs(q) + qn(q);
                 li_vld[p][q] = p_vld[p] && to_q[q];
                 p_rdy[p]    |= to_q[q] && li_rdy[p][q];
             end
@@ -74,16 +82,24 @@ module rd_regrp #(
     // consumer side: merge by the group counter, then the output FIFO
     for (genvar q = 0; q < NQ; q++) begin : g_q
         logic         m_vld, m_rdy;
-        logic         from_p [NP];
+        logic         from_p [NP];             // one-hot source of group gq, a register (as to_q)
+        logic         from_n [NP];
         logic [W-1:0] m_data;
+        wire  [7:0]   gq_n = (int'(gq[q]) == qs(q) + qn(q) - 1) ? 8'(qs(q)) : gq[q] + 8'd1;
+        always_comb
+            for (int p = 0; p < NP; p++) from_n[p] = ov(p, q) && int'(gq_n) >= ps(p) && int'(gq_n) < ps(p) + pn(p);
         always_ff @(posedge clk)
-            if (!rst_n) gq[q] <= 8'(qs(q));
-            else if (m_vld && m_rdy) gq[q] <= (int'(gq[q]) == qs(q) + qn(q) - 1) ? 8'(qs(q)) : gq[q] + 8'd1;
+            if (!rst_n) begin
+                gq[q] <= 8'(qs(q));
+                for (int p = 0; p < NP; p++) from_p[p] <= ov(p, q) && qs(q) >= ps(p) && qs(q) < ps(p) + pn(p);
+            end else if (m_vld && m_rdy) begin
+                gq[q] <= gq_n;
+                for (int p = 0; p < NP; p++) from_p[p] <= from_n[p];
+            end
         always_comb begin
             m_vld = 1'b0;
             m_data = '0;
             for (int p = 0; p < NP; p++) begin
-                from_p[p] = ov(p, q) && int'(gq[q]) >= ps(p) && int'(gq[q]) < ps(p) + pn(p);
                 m_vld  |= from_p[p] && lo_vld[p][q];
                 m_data |= from_p[p] ? lo_data[p][q] : '0;
                 lo_rdy[p][q] = from_p[p] && m_rdy;
