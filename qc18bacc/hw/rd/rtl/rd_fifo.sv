@@ -32,8 +32,8 @@ module rd_fifo #(
     logic [AW:0]   wp, rp;
     logic [CW-1:0] cred, ocnt;
     logic [L-1:0]  rv;
-    logic [W-1:0]  ob [OB];
-    logic [$clog2(OB)-1:0] oh, ot;
+    localparam int PW = $clog2(OB);
+    logic [PW-1:0] oh, ot;
 
     // local reset: rst_n registered once next to the FIFO (DONT_TOUCH), so the engine reset net reaches one register per FIFO; the FIFO leaves reset
     // one cycle after its engine, long before the first word (a producer emits nothing before its program is loaded)
@@ -51,7 +51,6 @@ module rd_fifo #(
     wire rdy_n = push ? (iss ? u_nf : u_nf1) : (iss || u_nf);
     wire ne_n  = push ? (iss ? ne : 1'b1) : (iss ? u_n1 : ne);
     wire cz_n  = pop ? (iss ? cz : 1'b1) : (iss ? c_n1 : cz);
-    assign o_data = ob[oh];
 
     // RAM (one declaration per style, each with a literal ram_style) and its read register r0; then L - 1 more read stages (no reset: data)
     logic [W-1:0] r0, rl;
@@ -109,12 +108,46 @@ module rd_fifo #(
         end
         assign rl = rd[L-2];
     end
-    always_ff @(posedge clk) if (rv[L-1]) ob[ot] <= rl;
+    // output buffer (OB entries, a small LUTRAM): written by rv[L-1] at the tail ot, read at the head oh.  A buffer wider than OCH bits is stored as
+    // chunks of OCH bits (2 LUTRAM slices), each written and read with its own DONT_TOUCH copies of the strobe and both pointers (wv, wt, hd),
+    // loaded exactly as rv[L-1], ot and oh (same reset, enables and next values, so the next-value logic is shared: flip-flops only), so no
+    // register drives every bit
+    localparam int OCH = 28;
+    localparam int NOC = (W + OCH - 1) / OCH;
+    wire          wv_d = (L == 1) ? iss : rv[(L > 1) ? L - 2 : 0];       // next rv[L-1] out of reset
+    wire [PW-1:0] ot_i = (int'(ot) == OB - 1) ? '0 : ot + 1'b1;
+    wire [PW-1:0] oh_i = (int'(oh) == OB - 1) ? '0 : oh + 1'b1;
+    if (NOC == 1) begin : g_ob1
+        logic [W-1:0] ob [OB];
+        always_ff @(posedge clk) if (rv[L-1]) ob[ot] <= rl;
+        assign o_data = ob[oh];
+    end else begin : g_obn
+        for (genvar k = 0; k < NOC; k++) begin : g_k
+            localparam int LO = k * OCH;
+            localparam int CK = (W - LO < OCH) ? W - LO : OCH;
+            (* ram_style = "distributed" *) logic [CK-1:0] ob [OB];
+            (* dont_touch = "true" *) logic          wv;
+            (* dont_touch = "true" *) logic [PW-1:0] wt, hd;
+            always_ff @(posedge clk) begin
+                if (!rl_n) begin
+                    wv <= 1'b0; wt <= '0; hd <= '0;
+                end else begin
+                    wv <= wv_d;
+                    if (rv[L-1]) wt <= ot_i;
+                    if (pop)     hd <= oh_i;
+                end
+                if (wv) ob[wt] <= rl[LO +: CK];
+            end
+            assign o_data[LO +: CK] = ob[hd];
+        end
+    end
     // control
     always_ff @(posedge clk) begin
         if (!rl_n) begin
             wp <= '0; rp <= '0; rv <= '0; cred <= CW'(OB); ocnt <= '0; oh <= '0; ot <= '0; i_rdy <= 1'b1; ne <= 1'b0; cz <= 1'b1;
         end else begin
+            if (rv[L-1]) ot <= ot_i;
+            if (pop)     oh <= oh_i;
             i_rdy <= rdy_n;
             ne    <= ne_n;
             cz    <= cz_n;
@@ -123,8 +156,6 @@ module rd_fifo #(
             rv   <= L'({rv, iss});
             cred <= cred - CW'(iss) + CW'(pop);
             ocnt <= ocnt + CW'(rv[L-1]) - CW'(pop);
-            if (rv[L-1]) ot <= (int'(ot) == OB - 1) ? '0 : ot + 1'b1;
-            if (pop)     oh <= (int'(oh) == OB - 1) ? '0 : oh + 1'b1;
         end
     end
     // occupancy (bench statistic)

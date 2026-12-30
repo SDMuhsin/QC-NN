@@ -1,6 +1,6 @@
 // rd_rst: two-level reset tree of the chip (rd_chip).  The reset input (active low, asynchronous to clk) passes a 2-register synchroniser and one root
 // register; level 1: one registered replica per group of GS consecutive engines (pipeline neighbours, so a group sits in one region of the die); level 2:
-// per engine ST registered stages fed by its group's replica, the last two with a fanout limit (synthesis replicates the last stage per 48 loads, so each
+// per engine ST registered stages fed by its group's replica, the last two with a fanout limit (synthesis replicates the last stage per 24 loads, so each
 // copy sits next to its loads: a FIFO read-address copy or a counter of the engine, and the stage before it per 6 of those copies, so no single register
 // drives the copies across the engine; the stages before give the copies room to spread).  Every engine gets its own copy rst_n[e]; the engines reset
 // control state only.  Root fanout NE / GS, group fanout GS.  The group replicas and the engine stages before the last two are equivalent registers:
@@ -31,7 +31,7 @@ module rd_rst #(
     for (genvar e = 0; e < NE; e++) begin : g_e
         (* dont_touch = "true", shreg_extract = "no" *) logic [ST-3:0] r;
         (* max_fanout = 6, shreg_extract = "no" *)  logic q1;
-        (* max_fanout = 48, shreg_extract = "no" *) logic q;
+        (* max_fanout = 24, shreg_extract = "no" *) logic q;
         always_ff @(posedge clk) begin
             r[0] <= grp[e / GS];
             for (int s = 1; s < ST - 2; s++) r[s] <= r[s - 1];

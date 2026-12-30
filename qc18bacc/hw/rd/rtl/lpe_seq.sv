@@ -31,9 +31,17 @@ module lpe_seq #(
     logic [RW-1:0]  j;
     logic [CHW-1:0] cc;
     logic [PAW-1:0] gi;
+    // cfg_rows - 1 and cfg_nch - 1 registered (the configuration is static for many cycles before a start), so the row / chunk end compares are
+    // equality tests of registers
+    logic [RW-1:0]  rows_m1;
+    logic [CHW-1:0] nch_m1;
+    always_ff @(posedge clk) begin
+        rows_m1 <= cfg_rows - 1'b1;
+        nch_m1  <= cfg_nch - 1'b1;
+    end
 
-    wire last_row = (j == cfg_rows - 1'b1);
-    wire last_chk = (cc == cfg_nch - 1'b1);
+    wire last_row = (j == rows_m1);
+    wire last_chk = (cc == nch_m1);
 
     assign v         = busy;
     assign row       = j;

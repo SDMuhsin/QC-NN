@@ -23,6 +23,7 @@ module win
     parameter int NPE   = 6,
     parameter int AHEAD = 4,
     parameter int GRP   = 4,                      // PEs per patch-data leaf: a leaf reaches the block RAMs of GRP neighbouring patch buffers
+    parameter int PFO   = 6,                      // patch-data tree: copies driven per copy of the stage before (fewer: shorter hops, more copies)
     parameter int WO    = W / S,
     parameter int NC    = (K == 3) ? NB : 1,
     parameter int NP    = INB,
@@ -69,13 +70,13 @@ module win
     for (genvar p = 0; p < NPE; p++) begin : g_ea
         assign e_addr[p] = PAW'(pack4(int'(e_bank[p]), int'(e_ox[p]), int'(e_c[p]), int'(e_b[p]), lg(WO), lg(NC), lg(NP)));
     end
-    // patch data: a registered tree of 2 + PB_WST stages from the window registers (eng_bcast: one root copy, then ceil(NG / 6) copies per stage as
+    // patch data: a registered tree of 2 + PB_WST stages from the window registers (eng_bcast: one root copy, then ceil(NG / PFO) copies per stage as
     // needed, then one per group), so it arrives with the slice write enables (PB_WST registers after e_vld, which win_fmt delivers two cycles
     // after w_patch); only the PW stored bits travel
     logic [PW-1:0]  wg_p [NG];
     logic [287:0]   wg_data [NG];
     localparam int PST = 2 + PB_WST;
-    eng_bcast #(.W(PW), .NC(NG), .ST(PST)) u_bc_p (.clk, .d(w_patch[PW-1:0]), .q(wg_p));
+    eng_bcast #(.W(PW), .NC(NG), .ST(PST), .FO(PFO)) u_bc_p (.clk, .d(w_patch[PW-1:0]), .q(wg_p));
     for (genvar g = 0; g < NG; g++) begin : g_wd
         assign wg_data[g] = 288'(wg_p[g]);
     end
