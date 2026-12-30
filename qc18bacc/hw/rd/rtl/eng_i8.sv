@@ -67,10 +67,16 @@ module eng_i8 #(
 
     // ---- program loader; its write strobes and buses (suffix _p) reach the consumers PGST cycles later through registered broadcast trees
     // (eng_bcast): the code row address one copy per PE (it reaches every block RAM of the PE code memory), the code row and N_neg buses one copy per
-    // group of PGRP PEs, strobes and the lane parameter buses one chain; `run` is delayed the same, so the last write has landed before the engine
-    // starts.  Load time is not throughput: the program image is written once.
+    // group of PGRP PEs, strobes and the lane parameter buses one chain.  The code memory registers its write strobe and address once per block RAM
+    // (lpe_cmem), so those two trees are CMWL stages shorter and the code row meets them at the RAM.  `run` is delayed PGST cycles and registered once
+    // more (run_s) before it can start a pixel, so the last write has landed before the engine reads it.  The trees with copies have stages of fanout
+    // at most PGFO (PGFO_BUS for the wide code row bus), so every hop spans a small part of the PE array.  Load time is not throughput: the program
+    // image is written once.
     localparam int PGRP = 3;                        // an int8 PE (8 DSPs, 5 code block RAMs) is large: a leaf copy serves 3 PEs
-    localparam int PGST = 3;
+    localparam int PGST = 4;
+    localparam int CMWL = 1;                        // lpe_cmem write strobe / address registers
+    localparam int PGFO = 3;
+    localparam int PGFO_BUS = 2;
     localparam int NGR  = (NPE + PGRP - 1) / PGRP;
     logic                cw_we_p [NPE], nw_we_p [NPE];
     logic [AW-1:0]       cw_addr_p, nw_addr_p;
@@ -91,18 +97,19 @@ module eng_i8 #(
 
     localparam int BUSW = KB * 10 + NW + AW;
     localparam int LPW  = 2 + LAW + NL * 58 + LAW + NL * 21;
-    logic [2*NPE-1:0]    we_d, we_q [1];
+    logic [NPE-1:0]      cwe_d, cwe_q [1], nwe_d, nwe_q [1];
     logic [BUSW-1:0]     bus_d, bus_q [NGR];
     logic [AW-1:0]       cwa_q [NPE];
     logic [LPW:0]        lp_d, lp_q [1];
     always_comb begin
-        for (int p = 0; p < NPE; p++) begin we_d[p] = cw_we_p[p]; we_d[NPE + p] = nw_we_p[p]; end
+        for (int p = 0; p < NPE; p++) begin cwe_d[p] = cw_we_p[p]; nwe_d[p] = nw_we_p[p]; end
         bus_d = {cw_data_p, nw_data_p, nw_addr_p};
         lp_d  = {run_p, lp_we_p, lp_addr_p, lp_data_p, tp_we_p, tp_addr_p, tp_data_p};
     end
-    eng_bcast #(.W(2 * NPE), .NC(1),   .ST(PGST)) u_bc_we  (.clk, .d(we_d),  .q(we_q));
-    eng_bcast #(.W(BUSW),    .NC(NGR), .ST(PGST)) u_bc_bus (.clk, .d(bus_d), .q(bus_q));
-    eng_bcast #(.W(AW),      .NC(NPE), .ST(PGST)) u_bc_cwa (.clk, .d(cw_addr_p), .q(cwa_q));
+    eng_bcast #(.W(NPE),     .NC(1),   .ST(PGST - CMWL)) u_bc_cwe (.clk, .d(cwe_d), .q(cwe_q));
+    eng_bcast #(.W(NPE),     .NC(1),   .ST(PGST)) u_bc_we  (.clk, .d(nwe_d), .q(nwe_q));
+    eng_bcast #(.W(BUSW),    .NC(NGR), .ST(PGST), .FO(PGFO_BUS)) u_bc_bus (.clk, .d(bus_d), .q(bus_q));
+    eng_bcast #(.W(AW),      .NC(NPE), .ST(PGST - CMWL), .FO(PGFO)) u_bc_cwa (.clk, .d(cw_addr_p), .q(cwa_q));
     eng_bcast #(.W(LPW + 1), .NC(1),   .ST(PGST)) u_bc_lp  (.clk, .d(lp_d),  .q(lp_q));
     logic                lp_we, tp_we;
     logic [LAW-1:0]      lp_addr, tp_addr;
@@ -127,7 +134,7 @@ module eng_i8 #(
     logic [PAW-1:0]  o_seg [NPE];
     logic [8*ACC_W-1:0] o_sum [NPE];
     for (genvar p = 0; p < NPE; p++) begin : g_ld
-        assign ld_we[p] = we_q[0][p]; assign nl_we[p] = we_q[0][NPE + p];
+        assign ld_we[p] = cwe_q[0][p]; assign nl_we[p] = nwe_q[0][p];
         assign {ld_code[p], nl_nneg[p], nl_addr[p]} = bus_q[p / PGRP];
         assign ld_addr[p] = cwa_q[p];
         assign a_sel5[p] = 5'(a_sel[p]);
@@ -136,7 +143,8 @@ module eng_i8 #(
     always_ff @(posedge clk) run_s <= run;
     assign start     = run_s && pix_rdy && nb_free;
     assign acc_start = start && ready;
-    win #(.K(K), .S(S), .W(W), .H(H), .NB(NB), .INB(8), .NPE(NPE), .AHEAD(AHEAD)) u_win (
+    localparam int WGRP = 2;                        // patch-data leaf per 2 PEs (win GRP): an int8 PE is large, so 4 patch buffers span too much die
+    win #(.K(K), .S(S), .W(W), .H(H), .NB(NB), .INB(8), .NPE(NPE), .AHEAD(AHEAD), .GRP(WGRP)) u_win (
         .clk, .rst_n, .in_vld, .in_data, .in_rdy, .start(acc_start), .pix_rdy, .mk_we, .mk_addr, .mk_data,
         .a_sel(a_sel5), .a_plane, .a_in);
     lpe_i8_chain #(.NPE(NPE), .KB(KB), .ACC_W(ACC_W), .DEPTH(DEPTH), .PAW(PAW), .AHEAD(AHEAD)) u_chain (

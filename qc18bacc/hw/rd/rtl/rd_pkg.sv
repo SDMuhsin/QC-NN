@@ -16,7 +16,7 @@ package rd_pkg;
     } hm_t;
 
     // RAM of a link FIFO of d words of w b: LUTRAM up to 64 deep; block RAM for narrow words up to 1,024 deep (one or two B36); else ultra RAM
-    // (unused by the engines; 72 b x 4,096 per URAM), read latency 1 (LUTRAM + register), 2 (block RAM + DOB_REG) or 3 (ultra RAM + OREG + a fabric register: the URAM clock-to-out is long)
+    // (unused by the engines; 72 b x 4,096 per URAM), read latency 1 (LUTRAM + register), 2 (block RAM + DOB_REG) or 4 (ultra RAM + OREG + two fabric registers: the URAM clock-to-out is long, the first one sits next to the URAM)
     // (integer codes, not strings: rd_fifo selects a RAM declaration with a literal ram_style attribute per code)
     localparam int RS_DIST = 0, RS_BLOCK = 1, RS_ULTRA = 2;
     function automatic int fstyle(int w, int d);
@@ -25,6 +25,6 @@ package rd_pkg;
         return RS_ULTRA;
     endfunction
     function automatic int flat(int w, int d);
-        return fstyle(w, d) == RS_DIST ? 1 : (fstyle(w, d) == RS_BLOCK ? 2 : 3);
+        return fstyle(w, d) == RS_DIST ? 1 : (fstyle(w, d) == RS_BLOCK ? 2 : 4);
     endfunction
 endpackage

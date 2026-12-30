@@ -52,7 +52,15 @@ module rd_cls #(
     logic [JW-1:0] ba;
     (* ram_style = "ultra" *) logic [255:0] wmem [NR];
     (* ram_style = "distributed" *) logic [31:0] bmem [NCLS];
-    assign pg_rdy = !run;
+    // pg_rdy: a register that falls in the cycle the last program beat is accepted (na counts accepted beats), so no beat after the program is taken
+    logic [$clog2(NPG):0] na;
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin na <= '0; pg_rdy <= 1'b1; end
+        else if (pg_vld && pg_rdy) begin
+            na <= na + 1'b1;
+            if (na == NPG - 1) pg_rdy <= 1'b0;
+        end
+    end
     // an accepted beat is registered first (pacc, pdat): the beat FIFO of rd_pgd then drives one register, not the enables of the weight row, the
     // lane parameters and the bias RAM (load time only)
     logic        pacc;
@@ -160,10 +168,19 @@ module rd_cls #(
     localparam int NPA = 4;                         // read address copies (cycle 1), one per 8 column RAMs
     logic [MW:0]  pa [NPA];
     eng_bcast #(.W(MW + 1), .NC(NPA), .ST(1)) u_bc_pa (.clk, .d({fb, fk}), .q(pa));
+    // write side: the lane result {valid, bank, channel, value} registered once per group of 32 / NPA column RAMs (one copy next to its RAMs); the
+    // write lands one cycle after qv, two cycles before the FC can read the bank (pfull, then f_run, then the read address pa)
+    localparam int QWW = 1 + 1 + GW + 3 + 7;
+    logic [QWW-1:0] qw [NPA];
+    eng_bcast #(.W(QWW), .NC(NPA), .ST(1)) u_bc_qw (.clk, .d({qv, qbb, qcc, qy[6:0]}), .q(qw));
     for (genvar n = 0; n < 32; n++) begin : g_pq
         (* ram_style = "distributed" *) logic [6:0] pq [2 * NM];
+        wire           wv = qw[n / (32 / NPA)][QWW-1];
+        wire           wb = qw[n / (32 / NPA)][QWW-2];
+        wire [GW+2:0]  wc = qw[n / (32 / NPA)][7 +: GW + 3];
+        wire [6:0]     wy = qw[n / (32 / NPA)][6:0];
         always_ff @(posedge clk) begin
-            if (qv && qcc[4:0] == 5'(n)) pq[{qbb, qcc[GW+2:5]}] <= qy[6:0];
+            if (wv && wc[4:0] == 5'(n)) pq[{wb, wc[GW+2:5]}] <= wy;
             x2[n] <= pq[pa[n / (32 / NPA)]];
         end
     end

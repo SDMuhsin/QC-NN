@@ -7,7 +7,7 @@
 //   win_mk   (int8 only) plane masks of the next pixel -> mk_* of lpe_i8_chain
 // The patch write data reach the PEs through a registered tree, one leaf per group of GRP PEs; the write fields of win_fmt and the (bank, pixel) pointer of
 // the read side through registered trees with one leaf per PE (eng_bcast, DONT_TOUCH, three and two stages: each hop spans a part of the PE array only);
-// the write enable and address then get one registered copy per patch slice (win_pbuf: each reaches one or two block RAMs).
+// the write enable and address then pass PB_WST registers per patch slice (win_pbuf: each copy reaches one or two block RAMs).
 // Engine handshake: `pix_rdy` = the next pixel's patches (and masks) are in place; the engine pulses `start` (the cycle the PEs accept a
 // pixel: lpe_chain start, lpe_i8_chain start && ready) only while pix_rdy is high.  Row 0 of the pixel is presented on a_sel 2 cycles
 // after `start`, the pointer of the read side is valid in that cycle.  Pixels are started in raster order of the output map.
@@ -22,7 +22,7 @@ module win
     parameter int INB   = 1,
     parameter int NPE   = 6,
     parameter int AHEAD = 4,
-    parameter int GRP   = 4,
+    parameter int GRP   = 4,                      // PEs per patch-data leaf: a leaf reaches the block RAMs of GRP neighbouring patch buffers
     parameter int WO    = W / S,
     parameter int NC    = (K == 3) ? NB : 1,
     parameter int NP    = INB,
@@ -69,11 +69,13 @@ module win
     for (genvar p = 0; p < NPE; p++) begin : g_ea
         assign e_addr[p] = PAW'(pack4(int'(e_bank[p]), int'(e_ox[p]), int'(e_c[p]), int'(e_b[p]), lg(WO), lg(NC), lg(NP)));
     end
-    // patch data: a three-stage registered tree from the window registers (eng_bcast: one root copy, ceil(NG / 6), then one per group), so it arrives
-    // with w_we (one register after e_vld, which win_fmt delivers two cycles after w_patch); only the PW stored bits travel
+    // patch data: a registered tree of 2 + PB_WST stages from the window registers (eng_bcast: one root copy, then ceil(NG / 6) copies per stage as
+    // needed, then one per group), so it arrives with the slice write enables (PB_WST registers after e_vld, which win_fmt delivers two cycles
+    // after w_patch); only the PW stored bits travel
     logic [PW-1:0]  wg_p [NG];
     logic [287:0]   wg_data [NG];
-    eng_bcast #(.W(PW), .NC(NG), .ST(3)) u_bc_p (.clk, .d(w_patch[PW-1:0]), .q(wg_p));
+    localparam int PST = 2 + PB_WST;
+    eng_bcast #(.W(PW), .NC(NG), .ST(PST)) u_bc_p (.clk, .d(w_patch[PW-1:0]), .q(wg_p));
     for (genvar g = 0; g < NG; g++) begin : g_wd
         assign wg_data[g] = 288'(wg_p[g]);
     end

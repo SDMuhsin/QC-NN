@@ -2,8 +2,8 @@
 // output buffer, so both sides see registered state only:
 //   i_rdy = the RAM is not full (a flag register);  o_vld = the output buffer is not empty;  o_data = its head register.
 // A RAM read is issued when the RAM holds a word and the output buffer has a free slot for it counting the reads in flight (credit), with L cycles of
-// read latency: L = 1 a registered read (LUTRAM + register), L = 2 a block RAM read plus its output register (DOB_REG), L = 3 an ultra RAM read, its
-// output register (OREG) and a fabric register (rd_pkg::flat).  The flags i_rdy, `ne` (the RAM holds a word) and `cz` (credit left) are registers loaded
+// read latency: L = 1 a registered read (LUTRAM + register), L = 2 a block RAM read plus its output register (DOB_REG), L = 4 an ultra RAM read, its
+// output register (OREG) and two fabric registers (rd_pkg::flat).  The flags i_rdy, `ne` (the RAM holds a word) and `cz` (credit left) are registers loaded
 // with their next value (exact: the same cycles as the pointer compares), each from flags of the current state and one LUT of the handshake inputs, so
 // a far producer's valid or consumer's ready meets one LUT before a register and the RAM read enable is one AND of two registers.
 // Full throughput (one word per cycle in and out) with OB = L + 2: a slot freed by a pop is refilled L + 2 cycles later (credit register, L read stages,
@@ -35,6 +35,10 @@ module rd_fifo #(
     logic [W-1:0]  ob [OB];
     logic [$clog2(OB)-1:0] oh, ot;
 
+    // local reset: rst_n registered once next to the FIFO (DONT_TOUCH), so the engine reset net reaches one register per FIFO; the FIFO leaves reset
+    // one cycle after its engine, long before the first word (a producer emits nothing before its program is loaded)
+    (* dont_touch = "true" *) logic rl_n;
+    always_ff @(posedge clk) rl_n <= rst_n;
     logic       ne, cz;
     wire [AW:0] used = wp - rp;                                    // words in the RAM (pointer difference modulo 2 D)
     wire push = i_vld && i_rdy;
@@ -67,7 +71,7 @@ module rd_fifo #(
         // the read address reaches one LUT per data bit: a wide word is stored as chunks of RCH bits, each chunk RAM read with its own
         // DONT_TOUCH copy (ra) of rp[AW-1:0] (RCH a multiple of the 14 / 7 bits of one LUTRAM slice at depth 32 / 64: no extra slices; 28 b = 2 / 4
         // slices, so a copy reaches a few slices next to each other) and reset by its own DONT_TOUCH register (rh: active high, no inverter, released
-        // one cycle after rst_n, before the first possible read), so the engine reset net does not reach every copy
+        // one cycle after rl_n, before the first possible read), so the engine reset net does not reach every copy
         localparam int RCH = 28;
         localparam int NRA = (W + RCH - 1) / RCH;
         if (NRA == 1) begin : g_r1
@@ -85,7 +89,7 @@ module rd_fifo #(
                 (* dont_touch = "true" *) logic          rh;
                 logic [CK-1:0] q;
                 always_ff @(posedge clk) begin
-                    rh <= !rst_n;
+                    rh <= !rl_n;
                     if (rh)       ra <= '0;
                     else if (iss) ra <= ra + 1'b1;
                     if (push) mem[wp[AW-1:0]] <= i_data[LO +: CK];
@@ -98,7 +102,7 @@ module rd_fifo #(
     if (L == 1) begin : g_l1
         assign rl = r0;
     end else begin : g_ln
-        logic [W-1:0] rd [L-1];
+        (* shreg_extract = "no" *) logic [L-2:0][W-1:0] rd;   // packed flip-flops, never an SRL (the first can be the OREG of an ultra RAM, the next sit next to it)
         always_ff @(posedge clk) begin
             rd[0] <= r0;
             for (int k = 1; k < L - 1; k++) rd[k] <= rd[k-1];
@@ -108,7 +112,7 @@ module rd_fifo #(
     always_ff @(posedge clk) if (rv[L-1]) ob[ot] <= rl;
     // control
     always_ff @(posedge clk) begin
-        if (!rst_n) begin
+        if (!rl_n) begin
             wp <= '0; rp <= '0; rv <= '0; cred <= CW'(OB); ocnt <= '0; oh <= '0; ot <= '0; i_rdy <= 1'b1; ne <= 1'b0; cz <= 1'b1;
         end else begin
             i_rdy <= rdy_n;

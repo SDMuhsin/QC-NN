@@ -1,7 +1,9 @@
 // lpe_cmem: code memory of one leaf PE: DEPTH rows x KB 10-b PE codes, simple dual port, block RAM with both output
-// registers (array read register c_r + BRAM output register code_q).  The read address comes one cycle early (addr_e) and is registered per
-// slice of SLW bits (one block RAM wide, DONT_TOUCH copies next to their RAM): the code of `addr_e` is on code_q three cycles later.
-// Write port = program load (static during a run).
+// registers (array read register c_r + BRAM output register code_q).  The read address comes two cycles early (addr_e) and passes two registers per
+// slice of SLW bits (one block RAM wide, DONT_TOUCH copies: ar1 between the PE and the RAM, ar next to the RAM): the code of `addr_e` is on code_q
+// four cycles later.
+// Write port = program load (static during a run): we and waddr are registered once per slice (next to its RAM, so the program-loader strobe and
+// address reach a few registers per PE instead of every RAM pin); wdata is presented one cycle after we / waddr (the cycle the row is written).
 module lpe_cmem #(
     parameter int KB    = 36,
     parameter int DEPTH = 512,
@@ -21,11 +23,13 @@ module lpe_cmem #(
         localparam int LO = s * SLW;
         localparam int CW = (CWD - LO < SLW) ? CWD - LO : SLW;
         (* ram_style = "block" *) logic [CW-1:0] mem [0:DEPTH-1];
-        (* dont_touch = "true" *) logic [AW-1:0] ar;
+        (* dont_touch = "true" *) logic [AW-1:0] ar1, ar, wa;
+        (* dont_touch = "true" *) logic          wq;
         logic [CW-1:0] c_r;
         always_ff @(posedge clk) begin
-            if (we) mem[waddr] <= wdata[LO +: CW];
-            ar <= addr_e;
+            wq <= we; wa <= waddr;
+            if (wq) mem[wa] <= wdata[LO +: CW];
+            ar1 <= addr_e; ar <= ar1;
             c_r <= mem[ar];
             code_q[LO +: CW] <= c_r;
         end

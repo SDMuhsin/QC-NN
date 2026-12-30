@@ -1,6 +1,9 @@
-// win_pkg: bit-width and address-packing helpers of the window former (win).  All dimensions of the network (W, NB, planes, chunks) are
+// win_pkg: constants, bit-width and address-packing helpers of the window former (win).  All dimensions of the network (W, NB, planes, chunks) are
 // powers of two, so every memory address is a concatenation of counter fields: no multiplier, no adder.
 package win_pkg;
+    // write-field register stages per patch-buffer slice (win_pbuf): the patch data tree of win is longer by the same number of cycles
+    localparam int PB_WST = 2;
+
     // log2 of a power of two (0 for 1)
     function automatic int lg(input int n);
         return (n <= 1) ? 0 : $clog2(n);

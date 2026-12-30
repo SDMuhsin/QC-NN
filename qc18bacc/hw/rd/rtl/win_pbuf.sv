@@ -4,7 +4,7 @@
 // PE group), read with the PE's own a_sel / a_plane: address = {bank, ox, chunk, plane}, the bank and pixel come from the engine pointer
 // of the PE group (updated for the cycle the first row of a pixel is presented).  The patch is stored in slices of SLW bits (one or two block
 // RAMs each), every slice with its own registered write enable / write address / read address (DONT_TOUCH), so no address or enable register
-// drives every block RAM of the buffer.  Write: we / waddr registered here (one cycle), with wdata (registered by the caller).  Read
+// drives every block RAM of the buffer.  Write: we / waddr pass PB_WST registers per slice here (the first between the former and the RAM, the last next to it), with wdata (registered by the caller).  Read
 // pipeline: address register, array read, BRAM output register, AHEAD - 2 delay registers: a_in is valid AHEAD + 1 cycles after the cycle a_sel
 // was presented (the lpe contract).
 module win_pbuf
@@ -39,14 +39,17 @@ module win_pbuf
     for (genvar s = 0; s < NSL; s++) begin : g_sl
         localparam int LO = s * SLW;
         localparam int CW = (PW - LO < SLW) ? PW - LO : SLW;
-        (* dont_touch = "true" *) logic          w_we;
-        (* dont_touch = "true" *) logic [AW-1:0] w_addr, addr_r;
+        (* dont_touch = "true", shreg_extract = "no" *) logic [PB_WST-1:0]         w_we;
+        (* dont_touch = "true", shreg_extract = "no" *) logic [PB_WST-1:0][AW-1:0] w_addr;
+        (* dont_touch = "true" *) logic [AW-1:0] addr_r;
         always_ff @(posedge clk) begin
-            w_we   <= we;
-            w_addr <= waddr;
+            w_we[0]   <= we;
+            w_addr[0] <= waddr;
+            for (int k = 1; k < PB_WST; k++) begin w_we[k] <= w_we[k-1]; w_addr[k] <= w_addr[k-1]; end
             addr_r <= addr_n;
         end
-        win_sdp #(.WIDTH(CW), .DEPTH(2 * WO * NC * NP)) u_ram (.clk, .we(w_we), .waddr(w_addr), .wdata(wdata[LO +: CW]), .addr(addr_r), .q(q[LO +: CW]));
+        win_sdp #(.WIDTH(CW), .DEPTH(2 * WO * NC * NP)) u_ram (.clk, .we(w_we[PB_WST-1]), .waddr(w_addr[PB_WST-1]), .wdata(wdata[LO +: CW]), .addr(addr_r),
+                                                     .q(q[LO +: CW]));
     end
     assign a_in = 288'(dly[AHEAD-3]);
 endmodule

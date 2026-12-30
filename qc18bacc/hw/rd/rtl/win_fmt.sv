@@ -9,9 +9,9 @@
 // A row starts when its input rows are complete (done) and its patch bank is free: the bank (row parity) last held row O - 2, whose
 // reads are over once the first pixel of row O - 1 has been started (pcnt, global started pixels).  Pipeline: issue registers (ra, ctl0) ->
 // ring read (2 cycles) -> window registers (w_patch: the patch, cycle T = its control in ctl[3]; win carries it to the patch buffers through a
-// three-stage registered tree, so the data reaches the buffer RAMs in T + 3) -> write fields (e_*, with the non-zero flag of the patch for the plane
+// registered tree of 2 + PB_WST stages, so the data reaches the buffer RAMs in T + 2 + PB_WST) -> write fields (e_*, with the non-zero flag of the patch for the plane
 // masks).  The write fields (e_vld, e_bank, e_ox, e_c, e_b) come in NR registered copies (one per patch buffer of win), through a three-stage
-// registered tree (eng_bcast, DONT_TOUCH) fed from ctl[2], so they arrive in T + 2, one cycle before the data, as the buffers register them once;
+// registered tree (eng_bcast, DONT_TOUCH) fed from ctl[2], so they arrive in T + 2, PB_WST cycles before the data, as the buffers register them PB_WST times;
 // e_nz and e_last are aligned with e_vld.
 module win_fmt
     import win_pkg::*;
