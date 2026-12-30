@@ -104,9 +104,11 @@ module eng_lq
     end else if (HAS_T) begin : g_t
         (* ram_style = "block" *) logic [NL*TPW-1:0] tp_mem [0:(1 << LAW)-1];
         logic [ED-1:0][NL*TPW-1:0] tqp;
+        (* dont_touch = "true" *) logic [LAW-1:0] ta;          // read address: the tag of stage LATE in a register of its own, next to the RAMs
         always_ff @(posedge clk) begin
+            ta <= {tg[LATE-1], ts[LATE-1]};
             if (tp_we) tp_mem[tp_addr] <= tp_data;
-            tqp[0] <= tp_mem[{tg[LATE], ts[LATE]}];
+            tqp[0] <= tp_mem[ta];
         end
         always_ff @(posedge clk) for (int i = 1; i < ED; i++) tqp[i] <= tqp[i-1];
         assign tq = tqp[ED-1];

@@ -77,7 +77,7 @@ module eng_bin #(
     // per PE (its leaf register sits next to that PE's lane parameter RAMs), the strobes and `run` one chain; `run` is delayed the same, so the last write has landed
     // before the engine starts
     localparam int PGRP  = 6;
-    localparam int PGST  = 2;
+    localparam int PGST  = 3;
     localparam int NGR   = (NPE + PGRP - 1) / PGRP;
     localparam bit THR   = HAS_B && !HAS_Y && !HAS_RES;                // compare-only pass: the threshold lane eng_tl replaces the requant lanes (no DSP)
     localparam int NLP_  = THR ? 1 : NL;                               // lane parameter rows per word, program loader generics
@@ -173,7 +173,9 @@ module eng_bin #(
     // possible start sees them taken); room given back is seen one cycle later.
     logic [10:0] wc;
     logic        ok_s [NPE], bank_ok, all_ok, wz;
-    assign start = run && pix_rdy && wz && all_ok;
+    logic run_s;                                     // run, registered next to the start logic (static after the load)
+    always_ff @(posedge clk) run_s <= run;
+    assign start = run_s && pix_rdy && wz && all_ok;
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             wc <= '0; wz <= 1'b1; all_ok <= 1'b0;

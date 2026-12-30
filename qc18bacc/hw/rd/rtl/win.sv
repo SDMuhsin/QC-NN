@@ -5,8 +5,9 @@
 //   win_fmt  3 x 3 window of 288 FF, patches row by row (chunk, plane, pixel order)    -> patch stream + non-zero flags
 //   win_pbuf per PE: 2 banks x row of patches in block RAM, read with the PE's own a_sel -> a_in (no wide mux anywhere)
 //   win_mk   (int8 only) plane masks of the next pixel -> mk_* of lpe_i8_chain
-// The patch write data and the write fields of win_fmt are registered and replicated per group of GRP PEs, so is the (bank, pixel) pointer of the read side; the write enable
-// and address get one registered copy per PE and patch slice (win_pbuf: each reaches one or two block RAMs), DONT_TOUCH so implementation keeps the copies apart.
+// The patch write data reach the PEs through a registered tree, one leaf per group of GRP PEs; the write fields of win_fmt and the (bank, pixel) pointer of
+// the read side through registered trees with one leaf per PE (eng_bcast, DONT_TOUCH, three and two stages: each hop spans a part of the PE array only);
+// the write enable and address then get one registered copy per patch slice (win_pbuf: each reaches one or two block RAMs).
 // Engine handshake: `pix_rdy` = the next pixel's patches (and masks) are in place; the engine pulses `start` (the cycle the PEs accept a
 // pixel: lpe_chain start, lpe_i8_chain start && ready) only while pix_rdy is high.  Row 0 of the pixel is presented on a_sel 2 cycles
 // after `start`, the pointer of the read side is valid in that cycle.  Pixels are started in raster order of the output map.
@@ -55,24 +56,24 @@ module win
     logic           rsel;
     win_lb #(.W(W), .NB(NB), .INB(INB), .NCOPY(NCOPY), .IW(IW)) u_lb (.clk, .rst_n, .in_vld, .in_data, .in_rdy, .lim, .done, .ra, .rsel, .rq);
 
-    logic               e_vld [NG], e_bank [NG], e_nz, e_last;
-    logic [OXB-1:0]     e_ox [NG];
-    logic [lg1(NC)-1:0] e_c [NG];
-    logic [lg1(NP)-1:0] e_b [NG];
-    logic [287:0]       e_patch;
-    win_fmt #(.K(K), .S(S), .W(W), .H(H), .NB(NB), .INB(INB), .IW(IW), .NR(NG)) u_fmt (
-        .clk, .rst_n, .done, .pcnt, .lim, .ra, .rsel, .rq, .e_vld, .e_bank, .e_ox, .e_c, .e_b, .e_patch, .e_nz, .e_last);
+    logic               e_vld [NPE], e_bank [NPE], e_nz, e_last;
+    logic [OXB-1:0]     e_ox [NPE];
+    logic [lg1(NC)-1:0] e_c [NPE];
+    logic [lg1(NP)-1:0] e_b [NPE];
+    logic [287:0]       w_patch;
+    win_fmt #(.K(K), .S(S), .W(W), .H(H), .NB(NB), .INB(INB), .IW(IW), .NR(NPE)) u_fmt (
+        .clk, .rst_n, .done, .pcnt, .lim, .ra, .rsel, .rq, .e_vld, .e_bank, .e_ox, .e_c, .e_b, .w_patch, .e_nz, .e_last);
 
-    // ---- patch write bus: data and write fields one registered copy per PE group (address of group g: e_addr[g]), enable and address one per PE (g_pe); complete rows
-    logic [PAW-1:0] e_addr [NG];
-    for (genvar g = 0; g < NG; g++) begin : g_ea
-        assign e_addr[g] = PAW'(pack4(int'(e_bank[g]), int'(e_ox[g]), int'(e_c[g]), int'(e_b[g]), lg(WO), lg(NC), lg(NP)));
+    // ---- patch write bus: write fields one registered copy per PE (address of PE p: e_addr[p]), data one per PE group (g_pe); complete rows
+    logic [PAW-1:0] e_addr [NPE];
+    for (genvar p = 0; p < NPE; p++) begin : g_ea
+        assign e_addr[p] = PAW'(pack4(int'(e_bank[p]), int'(e_ox[p]), int'(e_c[p]), int'(e_b[p]), lg(WO), lg(NC), lg(NP)));
     end
-    // patch data: a two-stage registered tree from e_patch (eng_bcast: ceil(NG / 6) copies, then one per group), so it arrives with w_we (one register
-    // after e_vld, which win_fmt delivers one cycle after e_patch); only the PW stored bits travel
+    // patch data: a three-stage registered tree from the window registers (eng_bcast: one root copy, ceil(NG / 6), then one per group), so it arrives
+    // with w_we (one register after e_vld, which win_fmt delivers two cycles after w_patch); only the PW stored bits travel
     logic [PW-1:0]  wg_p [NG];
     logic [287:0]   wg_data [NG];
-    eng_bcast #(.W(PW), .NC(NG), .ST(2)) u_bc_p (.clk, .d(e_patch[PW-1:0]), .q(wg_p));
+    eng_bcast #(.W(PW), .NC(NG), .ST(3)) u_bc_p (.clk, .d(w_patch[PW-1:0]), .q(wg_p));
     for (genvar g = 0; g < NG; g++) begin : g_wd
         assign wg_data[g] = 288'(wg_p[g]);
     end
@@ -88,26 +89,25 @@ module win
         end
     end
 
-    // ---- pixel pointer: next pixel to start (nx_*), the pixel being run (rp_*, per group, valid when its first row is presented)
+    // ---- pixel pointer: next pixel to start (nx_*), the started pixel (st_*, from the cycle after `start`), the pixel being run (rp_*, one copy
+    // per PE: st_* through a two-stage registered tree fed with st_*'s next value, so a start in cycle t shows in t + 2, when its first row is presented)
     logic [OXB-1:0] nx_ox, st_ox;
     logic [15:0]    nx_row;
-    logic           st_bank, start_d1;
-    logic [OXB-1:0] rp_ox   [NG];
-    logic           rp_bank [NG];
+    logic           st_bank;
+    logic [OXB:0]   rp_q [NPE];
+    wire  [OXB:0]   st_n = start ? {nx_row[0], nx_ox} : {st_bank, st_ox};
+    eng_bcast #(.W(OXB + 1), .NC(NPE), .ST(2)) u_bc_rp (.clk, .d(st_n), .q(rp_q));
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            nx_ox <= '0; nx_row <= '0; pcnt <= '0; start_d1 <= 1'b0;
+            nx_ox <= '0; nx_row <= '0; pcnt <= '0;
         end else begin
-            start_d1 <= start;
             if (start) begin
                 pcnt    <= pcnt + 16'd1;
                 if (nx_ox == WO - 1) begin nx_ox <= '0; nx_row <= nx_row + 16'd1; end
                 else nx_ox <= nx_ox + 1'b1;
             end
         end
-        if (start) begin st_ox <= nx_ox; st_bank <= nx_row[0]; end
-        for (int g = 0; g < NG; g++)
-            if (start_d1) begin rp_ox[g] <= st_ox; rp_bank[g] <= st_bank; end
+        {st_bank, st_ox} <= st_n;
     end
 
     wire [15:0] rows_left = rows_wr - nx_row;
@@ -131,7 +131,7 @@ module win
     for (genvar p = 0; p < NPE; p++) begin : g_pe
         localparam int G = p / GRP;
         win_pbuf #(.WO(WO), .NC(NC), .NP(NP), .AHEAD(AHEAD), .PW(PW)) u_pb (
-            .clk, .we(e_vld[G]), .waddr(e_addr[G]), .wdata(wg_data[G]), .bank(rp_bank[G]), .ox(rp_ox[G]),
+            .clk, .we(e_vld[p]), .waddr(e_addr[p]), .wdata(wg_data[G]), .bank(rp_q[p][OXB]), .ox(rp_q[p][OXB-1:0]),
             .a_sel(a_sel[p]), .a_plane(a_plane[p]), .a_in(a_in[p]));
     end
 

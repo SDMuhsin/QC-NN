@@ -1,9 +1,11 @@
 // eng_bcast: registered, replicated broadcast tree of a wide bus: `q[c]` = `d` delayed by ST clock cycles, one copy per consumer group c.
 // With NC > 1 the stages form a fanout-limited tree: the last stage holds NC copies, every earlier stage ceil(n / FO) copies of the n of the next one,
-// copy c of a stage loading from copy c / FO of the stage before (stage 0 from `d`), so `d` and every copy drive at most FO registers and each hop is
-// short.  The copies are DONT_TOUCH: they are equivalent registers, which synthesis (keep_equivalent_registers) keeps but placement would otherwise
-// merge back (equivalent driver rewiring); then every bit of `q[c]` must have a load.  With NC = 1 the stages stay free for fanout replication by
-// phys_opt, and bits that are not used are removed.
+// copy c of a stage (n copies) loading from copy c m / n of the stage before (m copies; stage 0 from `d`): every copy drives a contiguous, balanced
+// range of at most FO copies (consumer groups are numbered along the PE chain, so a range is one region and each hop is short).  The copies are
+// DONT_TOUCH: they are equivalent registers, which synthesis (keep_equivalent_registers) keeps but placement would otherwise merge back
+// (equivalent driver rewiring); then every bit of `q[c]` must have a load.  With NC = 1 the stages stay free for fanout replication by
+// phys_opt, and bits that are not used are removed.  Every stage is a routing register: flip-flops, never an SRL (a chain of ST >= 3 plain
+// registers would otherwise be inferred as one).
 module eng_bcast #(
     parameter int W  = 8,
     parameter int NC = 1,
@@ -23,11 +25,11 @@ module eng_bcast #(
         wire  [W-1:0] t [ST][NC];                         // t[s][c]: copy c of stage s (c < ncopy(s))
         for (genvar s = 0; s < ST; s++) begin : g_s
             for (genvar c = 0; c < ncopy(s); c++) begin : g_c
-                (* dont_touch = "true" *) logic [W-1:0] r;
+                (* dont_touch = "true", shreg_extract = "no" *) logic [W-1:0] r;
                 if (s == 0) begin : g_in
                     always_ff @(posedge clk) r <= d;
                 end else begin : g_up
-                    always_ff @(posedge clk) r <= t[s-1][c / FO];
+                    always_ff @(posedge clk) r <= t[s-1][c * ncopy(s - 1) / ncopy(s)];
                 end
                 assign t[s][c] = r;
             end
@@ -36,7 +38,7 @@ module eng_bcast #(
             assign q[c] = t[ST-1][c];
         end
     end else begin : g_one
-        logic [W-1:0] r [ST];
+        (* shreg_extract = "no" *) logic [W-1:0] r [ST];
         always_ff @(posedge clk) begin
             r[0] <= d;
             for (int s = 1; s < ST; s++) r[s] <= r[s-1];

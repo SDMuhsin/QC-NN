@@ -7,7 +7,7 @@
 // one channel per cycle (NC cycles per image) into one of two pq banks (32 LUTRAMs, channel c in RAM c mod 32 at {bank, c / 32}).
 // FC: NMAC = 32 int8 MACs per cycle, one weight row (32 x 8 b) per cycle from the weight RAM (ultra RAM, row j NM + k = W8[j, 32 k .. 32 k + 31]),
 // NM = NC / 32 rows per class; the bank of pq is free again after its last class.  Logit stream lo: {last, class[6:0], lg[31:0]}, valid / ready, from an
-// output FIFO the FC starts an image only when it has room for all NCLS logits.
+// output FIFO, then a registered output slice; the FC starts an image only when the FIFO has room for all NCLS logits.
 // Program (pg, 32 b beats, then `run`): pool m0, pool sh - 1, the NCLS NM weight rows (8 beats each, little endian), the NCLS biases.
 // Reset: counters, flags, valid bits only.
 module rd_cls #(
@@ -53,13 +53,20 @@ module rd_cls #(
     (* ram_style = "ultra" *) logic [255:0] wmem [NR];
     (* ram_style = "distributed" *) logic [31:0] bmem [NCLS];
     assign pg_rdy = !run;
-    wire pacc = pg_vld && pg_rdy;
+    // an accepted beat is registered first (pacc, pdat): the beat FIFO of rd_pgd then drives one register, not the enables of the weight row, the
+    // lane parameters and the bias RAM (load time only)
+    logic        pacc;
+    logic [31:0] pdat;
     always_ff @(posedge clk) begin
-        if (pacc && pc == '0) m0 <= pg_data[30:0];
-        if (pacc && pc == 1)  kk <= pg_data[5:0];
-        if (pacc) wrow <= {pg_data, wrow[255:32]};
+        pacc <= rst_n && pg_vld && pg_rdy;
+        pdat <= pg_data;
+    end
+    always_ff @(posedge clk) begin
+        if (pacc && pc == '0) m0 <= pdat[30:0];
+        if (pacc && pc == 1)  kk <= pdat[5:0];
+        if (pacc) wrow <= {pdat, wrow[255:32]};
         if (wwe) wmem[wa] <= wrow;
-        if (pacc && pc >= 2 + 8 * NR) bmem[ba] <= pg_data;
+        if (pacc && pc >= 2 + 8 * NR) bmem[ba] <= pdat;
     end
     always_ff @(posedge clk) begin
         if (!rst_n) begin pc <= '0; wb <= '0; wa <= '0; wwe <= 1'b0; ba <= '0; run <= 1'b0; end
@@ -236,7 +243,23 @@ module rd_cls #(
     end
     always_ff @(posedge clk) lo_v <= rst_n && f[FL].v && f[FL].last;
     logic lo_ir;
-    rd_fifo #(.W(40), .D(DO), .L(1)) u_lo (.clk, .rst_n, .i_vld(lo_v), .i_data(lo_d), .i_rdy(lo_ir), .o_vld(lo_vld), .o_data(lo_data), .o_rdy(lo_rdy), .lvl(olvl_w));
+    logic         f_vld, sk_v;
+    logic [39:0]  f_data, sk_d;
+    rd_fifo #(.W(40), .D(DO), .L(1)) u_lo (.clk, .rst_n, .i_vld(lo_v), .i_data(lo_d), .i_rdy(lo_ir), .o_vld(f_vld), .o_data(f_data), .o_rdy(!sk_v), .lvl(olvl_w));
+    // registered output slice (skid buffer): lo_vld / lo_data come from registers and lo_rdy reaches register enables only; the FIFO is popped while
+    // the skid register is empty, which holds the word taken in the cycle lo_rdy fell
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            lo_vld <= 1'b0; sk_v <= 1'b0;
+        end else if (lo_rdy || !lo_vld) begin
+            lo_vld <= sk_v || f_vld;
+            sk_v   <= 1'b0;
+        end else if (f_vld && !sk_v) begin
+            sk_v   <= 1'b1;
+        end
+        if (lo_rdy || !lo_vld) lo_data <= sk_v ? sk_d : f_data;
+        if (!(lo_rdy || !lo_vld) && f_vld && !sk_v) sk_d <= f_data;
+    end
     // the start gate above guarantees room: a logit never meets a full FIFO (checked in simulation; i_rdy has no other use)
 `ifndef SYNTHESIS
     always @(posedge clk) if (rst_n && lo_v && !lo_ir) $error("rd_cls: logit FIFO full at a logit (FC start gate margin broken)");

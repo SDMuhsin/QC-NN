@@ -8,8 +8,11 @@
 // item's accumulated value in c + 4; the segment sum is on P in the cycle after the segment's last item has been accumulated and is captured
 // into o_sum (normal segment, incl. lead-out after the merge) or into part_sum (lead-in segment) with part_vld.
 // DSP control inputs come from fabric registers of their own lane (DONT_TOUCH, next to the DSP): A (-nn, NW + 1 b sign-extended in the wiring),
-// B (the plane weight, 9 b sign-extended) and the varying OPMODE bits are each registered one cycle before the DSP takes them, from the item's
-// fields one stage early (nn_e, plane_e, dummy_e: cycle c - 1; v / first / cm: stage 1), so no net reaches all 8 DSPs of the PE.
+// B (the plane weight, 9 b sign-extended) and the varying OPMODE bits are each registered one cycle before the DSP takes them, copied without
+// logic from a decoded copy per half of the lanes (DONT_TOUCH) one stage earlier still (-nn and the weight decoded from nn_e, plane_e, dummy_e,
+// which enter in cycle c - 2, held in c - 1; the opmode decoded from v / first / cm, held in stage 1), and so are the capture enables (half copies
+// in stage 3): the 8 DSPs of a PE spread over several DSP columns, so each register drives at most 4 lanes, only the half copies' hop crosses the
+// PE, and the decode logic exists once per half.
 // Carry handshake (one lead-in sum per pixel, see lpe_i8): part_vld is set by the capture and cleared by part_ack, which the consumer gives
 // when it ISSUES its lead-out item (not when it reads the sum), so the valid of a pixel can never be mistaken for the next pixel's.  The sum is
 // read (`carry_rd`, the cycle C is presented) DLY + 2 cycles after the issue and must not be overwritten before: the next capture is >= 3 cycles
@@ -25,9 +28,9 @@ module lpe_i8_acc #(
     input  logic                clk,
     input  logic                rst_n,
     input  logic [8*PW-1:0]     pt,
-    input  logic [NW-1:0]       nn_e,                   // cycle c - 1: N_neg of the item's row
-    input  logic [2:0]          plane_e,                // cycle c - 1: the item's plane
-    input  logic                dummy_e,                // cycle c - 1: dummy item (weight 0)
+    input  logic [NW-1:0]       nn_e,                   // cycle c - 2: N_neg of the item's row
+    input  logic [2:0]          plane_e,                // cycle c - 2: the item's plane
+    input  logic                dummy_e,                // cycle c - 2: dummy item (weight 0)
     input  logic                v, seg_first, seg_last, cm, lead,
     input  logic [PAW-1:0]      seg,
     input  logic [8*ACC_W-1:0]  carry_in,
@@ -44,36 +47,54 @@ module lpe_i8_acc #(
     endfunction
 
     // ---- control, one register per DSP stage (stage 1 = c + 1, 2 = c + 2: opmode / C, 3 = c + 3: ALU)
-    logic           v1, v2, v3, first1, first2, last1, last2, last3, cm1, cm2, lead1, lead2, lead3;
+    logic           v1, v2, first1, first2, last1, last2, cm1, cm2, lead1, lead2;
     logic [PAW-1:0] seg1, seg2, seg3, f_seg;
     always_ff @(posedge clk) begin
         first1 <= seg_first; last1 <= seg_last; cm1 <= cm; lead1 <= lead; seg1 <= seg;
         first2 <= first1;    last2 <= last1;    cm2 <= cm1; lead2 <= lead1; seg2 <= seg1;
-        last3  <= last2;     lead3 <= lead2;    seg3 <= seg2;
+        seg3   <= seg2;
         f_seg  <= seg3;
         if (!rst_n) begin
-            v1 <= 1'b0; v2 <= 1'b0; v3 <= 1'b0;
+            v1 <= 1'b0; v2 <= 1'b0;
         end else begin
-            v1 <= v; v2 <= v1; v3 <= v2;
+            v1 <= v; v2 <= v1;
         end
-    end
-    // capture enables of the segment sum on P (lead-in -> part_sum, else o_sum), registered from stage 3, one DONT_TOUCH copy per DSP lane
-    // (ACC_W capture registers each)
-    (* dont_touch = "true" *) logic [7:0] cap_p, cap_o;
-    always_ff @(posedge clk) begin
-        cap_p <= {8{rst_n && v3 && last3 && lead3}};
-        cap_o <= {8{rst_n && v3 && last3 && !lead3}};
     end
     assign carry_rd = MERGE && v2 && first2 && cm2;
 
-    // opmode of stage 2, from stage 1 (OPMODE = {W, Z, Y, X}; Z: 010 P (hold / accumulate), 000 zero (first item), 011 C (first item with the carry);
-    // X = Y = 01 (M) for a valid item, 00 to hold):  zz = Z is 000, zc = Z[0], m = X[0] = Y[0]; all-zero registers (power-up) = hold
-    wire op_ld = MERGE && first1 && cm1;                        // carry_rd of the item one stage later
-    wire op_zz = v1 && first1 && !op_ld;
-    wire op_zc = v1 && first1 && op_ld;
-    wire op_m  = v1;
+    // ---- decoded lane-half copies (DONT_TOUCH, lanes 4 h .. 4 h + 3): -nn and the plane weight (cycle c - 1), the opmode of the item (stage 1) and
+    // the capture enables of the segment sum on P (stage 3: lead-in -> part_sum, else o_sum).  Opmode (OPMODE = {W, Z, Y, X}; Z: 010 P (hold /
+    // accumulate), 000 zero (first item), 011 C (first item with the carry); X = Y = 01 (M) for a valid item, 00 to hold):  {zz, zc, m} with zz = Z
+    // is 000, zc = Z[0], m = X[0] = Y[0]; all-zero registers (power-up) = hold
+    wire op_ld = MERGE && seg_first && cm;                      // carry_rd of the item two stages later
+    wire op_v  = rst_n && v;
+    logic signed [NW:0] an_h [2];
+    logic signed [8:0]  wl_h [2];
+    logic [2:0]         op_h [2];
+    logic               cp_h [2], co_h [2];
+    for (genvar h = 0; h < 2; h++) begin : g_h
+        (* dont_touch = "true" *) logic signed [NW:0] an_r;
+        (* dont_touch = "true" *) logic signed [8:0]  wl_r;
+        (* dont_touch = "true" *) logic [2:0]         op_r;
+        (* dont_touch = "true" *) logic               cp_r, co_r;
+        always_ff @(posedge clk) begin
+            an_r <= -$signed({1'b0, nn_e});
+            wl_r <= weight(plane_e, dummy_e);
+            op_r <= {op_v && seg_first && !op_ld, op_v && seg_first && op_ld, op_v};
+            cp_r <= rst_n && v2 && last2 && lead2;
+            co_r <= rst_n && v2 && last2 && !lead2;
+        end
+        assign an_h[h] = an_r; assign wl_h[h] = wl_r; assign op_h[h] = op_r; assign cp_h[h] = cp_r; assign co_h[h] = co_r;
+    end
+    // capture enables, copied from the half copies, one DONT_TOUCH copy per DSP lane (ACC_W capture registers each)
+    (* dont_touch = "true" *) logic [7:0] cap_p, cap_o;
+    always_ff @(posedge clk)
+        for (int i = 0; i < 8; i++) begin
+            cap_p[i] <= cp_h[i / 4];
+            cap_o[i] <= co_h[i / 4];
+        end
 
-    // ---- datapath: 8 DSP48E2, each with its own A / B / opmode registers
+    // ---- datapath: 8 DSP48E2, each with its own A / B / opmode registers (copies of its half's)
     logic [47:0]        p [8];
     logic [8*ACC_W-1:0] p_w;
     for (genvar i = 0; i < 8; i++) begin : g_lane
@@ -81,9 +102,9 @@ module lpe_i8_acc #(
         (* dont_touch = "true" *) logic signed [8:0]  wl;       // plane weight
         (* dont_touch = "true" *) logic [2:0]         op;       // {zz, zc, m}
         always_ff @(posedge clk) begin
-            an <= -$signed({1'b0, nn_e});
-            wl <= weight(plane_e, dummy_e);
-            op <= {op_zz, op_zc, op_m};
+            an <= an_h[i / 4];
+            wl <= wl_h[i / 4];
+            op <= op_h[i / 4];
         end
         lpe_i8_dsp u_dsp (
             .clk, .d(27'(pt[PW*i +: PW])), .a(30'(an)), .b(18'(wl)),

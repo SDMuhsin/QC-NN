@@ -5,8 +5,9 @@
 //   omode 0 (c1)  : y_o = clamp(y, 0, 127)          b_o = 0
 //   omode 1 (sc)  : y_o = y                         b_o = 0
 //   omode 2 (c2)  : s = y + r;  y_o = clamp(s, +-32767), b_o = y_o > t
-// Pipeline (rqw_pkg): edge 1 A / B, 2 M, 3 P1, 4 P2 (rqw_mac), 5-7 shift by 16 k[5:4], 4 k[3:2], k[1:0] (one 4:1 mux level each, 51 b),
-// 8 round + overflow detect, 9 clamp, 10 + r, 11 mode clamp, 12 compare.  Early fields at cycle n, late fields (omode, r, t) at n + RQW_LATE.
+// Pipeline (rqw_pkg): edge 1 fabric input registers (x, m, k: no logic before the DSP), 2 A / B, 3 M, 4 P1, 5 P2 (rqw_mac), 6-8 shift by 16 k[5:4], 4 k[3:2],
+// k[1:0] (one 4:1 mux level each, 51 b), 9 round + overflow detect, 10 clamp, 11 + r, 12 mode clamp, 13 compare.  Early fields at cycle n, late fields
+// (omode, r, t) at n + RQW_LATE.
 // rst_n: synchronous, clears the valid pipeline only; the data path is not gated.
 module rqw_lane
     import rqw_pkg::*;
@@ -36,7 +37,10 @@ module rqw_lane
 `endif
     end
     logic signed [PW-1:0] p;
-    rqw_mac #(XW, MW) u_mac (.clk, .x, .m, .p);
+    logic signed [XW-1:0] xr;
+    logic        [MW-1:0] mr;
+    logic        [5:0]    kr;
+    rqw_mac #(XW, MW) u_mac (.clk, .x(xr), .m(mr), .p);
 
     logic [5:0] kd [4:6];
     logic signed [PW-1:0] v1, v2, q;
@@ -47,14 +51,15 @@ module rqw_lane
     logic        [1:0]  om10, om11;
     logic signed [TW-1:0] t10, t11;
     logic signed [18:0] y11, y11n;
-    logic [11:0] vd;
+    logic [12:0] vd;
     logic [5:0]  ka [1:3];
     rqw_rnd u_rnd (.q, .y1(y1n), .ovp(ovpn), .ovn(ovnn));
     rqw_clp u_clp (.y1, .ovp, .ovn, .y(ycn));
     rqw_add u_add (.yc, .r, .omode, .s(sn));
     rqw_cmp u_cmp (.s, .omode(om10), .y(y11n));
     always_ff @(posedge clk) begin
-        ka[1] <= k; ka[2] <= ka[1]; ka[3] <= ka[2];
+        xr <= x; mr <= m; kr <= k;
+        ka[1] <= kr; ka[2] <= ka[1]; ka[3] <= ka[2];
         kd[4] <= ka[3]; kd[5] <= kd[4]; kd[6] <= kd[5];
         v1 <= p >>> {kd[4][5:4], 4'b0000};
         v2 <= v1 >>> {kd[5][3:2], 2'b00};
@@ -63,7 +68,7 @@ module rqw_lane
         yc <= ycn;
         s  <= sn; om10 <= omode; t10 <= t;
         y11 <= y11n; om11 <= om10; t11 <= t10;
-        vd <= {vd[10:0], rst_n & vld};
+        vd <= {vd[11:0], rst_n & vld};
         y_o <= y11;
 `ifdef RQW_MUT_CMP
         b_o <= (om11 == 2'd2) && (TW'(y11) >= t11);                  // seeded fault: >= instead of >
@@ -71,5 +76,5 @@ module rqw_lane
         b_o <= (om11 == 2'd2) && (TW'(y11) > t11);
 `endif
     end
-    assign vld_o = vd[11] & rst_n;
+    assign vld_o = vd[12] & rst_n;
 endmodule

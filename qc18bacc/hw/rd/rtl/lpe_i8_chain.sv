@@ -6,7 +6,7 @@
 // flags of the PEs through a registered tree (groups of up to GRP PEs: two LUT levels, then one AND), no chain-wide combinational path:
 // the cost is a start bubble per pixel (last item issued -> ready: busy falls, tree, ready register; ready -> row 0 presented: go_q, seq),
 // 4 cycles per pixel in which every PE is idle (bench CYC line "all-idle cycles per pixel" 3.97; i8rate.PIX_BUBBLE, charged by rdpipe).
-// Mask writes (mk_*) are registered like the start pulse; none may be issued in the cycle of an accepted start.
+// Mask writes (mk_*) reach the PEs through a two-stage tree; none may be issued in the cycle of an accepted start or the cycle before.
 // room / resv (per PE): group-slot handshake with the owner of the PE's output buffer (eng_col), see lpe_i8_seq; a bench without a buffer ties room high.
 // `armed` drops at an accepted start and is set again only after the tree has seen a busy PE, so the registered tree (it still shows
 // the old idle flags for a few cycles) cannot give a second start.
@@ -57,8 +57,12 @@ module lpe_i8_chain #(
     assign part[NPE]     = '0;
     assign part_vld[NPE] = 1'b0;
 
-    // ---- mask write port, registered once per PE like go_q (g_pe): a write issued in cycle t reaches the PEs in t + 1, a start accepted in t
-    // reaches them in t + 1 too, so a write issued in the cycle of an accepted start would land in the go cycle (asserted: it is not allowed)
+    // ---- mask write port: a two-stage registered tree with one leaf per PE (eng_bcast, DONT_TOUCH: the port spans the PE array): a write issued
+    // in cycle t reaches the PEs in t + 2, a start accepted in t reaches them in t + 1 (go_q), so a write issued in the cycle of an accepted start
+    // or the cycle before would land in or after the go cycle (asserted: it is not allowed)
+    localparam int MKW = 1 + CHW + 8;
+    logic [MKW-1:0] mk_q [NPE];
+    eng_bcast #(.W(MKW), .NC(NPE), .ST(2)) u_bc_mk (.clk, .d({rst_n && mk_we, mk_addr, mk_data}), .q(mk_q));
 
     // ---- ready tree: group idle flags (registered), all-idle, armed
     logic [NG-1:0] idle_g;
@@ -82,18 +86,20 @@ module lpe_i8_chain #(
     end
 
 `ifndef SYNTHESIS
-    always @(posedge clk) if (rst_n && mk_we && acc_start) $error("lpe_i8_chain: mask write in the cycle of an accepted start");
+    logic mk_we_d;
+    always @(posedge clk) begin
+        mk_we_d <= rst_n && mk_we;
+        if (rst_n && (mk_we || mk_we_d) && acc_start) $error("lpe_i8_chain: mask write in the cycle of an accepted start or the cycle before");
+    end
 `endif
 
     for (genvar p = 0; p < NPE; p++) begin : g_pe
-        // the PE's own start pulse and mask write port registers, DONT_TOUCH so implementation keeps one copy per PE
-        (* dont_touch = "true" *) logic           go_q, mk_we_q;
-        (* dont_touch = "true" *) logic [CHW-1:0] mk_addr_q;
-        (* dont_touch = "true" *) logic [7:0]     mk_data_q;
-        always_ff @(posedge clk) begin
-            go_q    <= rst_n && acc_start;
-            mk_we_q <= rst_n && mk_we; mk_addr_q <= mk_addr; mk_data_q <= mk_data;
-        end
+        // the PE's own start pulse register, DONT_TOUCH so implementation keeps one copy per PE; its mask write port (leaf p of the tree)
+        (* dont_touch = "true" *) logic go_q;
+        always_ff @(posedge clk) go_q <= rst_n && acc_start;
+        wire            mk_we_q = mk_q[p][MKW-1];
+        wire [CHW-1:0]  mk_addr_q = mk_q[p][8 +: CHW];
+        wire [7:0]      mk_data_q = mk_q[p][7:0];
         lpe_i8 #(.KB(KB), .ACC_W(ACC_W), .DEPTH(DEPTH), .PAW(PAW), .AHEAD(AHEAD), .MERGE(p != NPE - 1)) u_pe (
             .clk, .rst_n,
             .ld_we(ld_we[p]), .ld_addr(ld_addr[p]), .ld_code(ld_code[p]),

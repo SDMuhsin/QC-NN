@@ -8,9 +8,11 @@
 // through a chain of NB slice registers.  Row padding: window row 0 is zero in output row 0, window row 2 in the last output row (stride 1).
 // A row starts when its input rows are complete (done) and its patch bank is free: the bank (row parity) last held row O - 2, whose
 // reads are over once the first pixel of row O - 1 has been started (pcnt, global started pixels).  Pipeline: issue registers (ra, ctl0) ->
-// ring read (2 cycles) -> window registers -> patch (e_*, registered, with the non-zero flag of the patch for the plane masks).  The write fields
-// of the patch (e_vld, e_bank, e_ox, e_c, e_b) come in NR registered copies (eng_bcast, two stages, DONT_TOUCH), one per group of patch buffers of
-// win, one cycle after e_patch (win carries the patch to the groups through a two-stage tree); e_nz and e_last are aligned with e_vld.
+// ring read (2 cycles) -> window registers (w_patch: the patch, cycle T = its control in ctl[3]; win carries it to the patch buffers through a
+// three-stage registered tree, so the data reaches the buffer RAMs in T + 3) -> write fields (e_*, with the non-zero flag of the patch for the plane
+// masks).  The write fields (e_vld, e_bank, e_ox, e_c, e_b) come in NR registered copies (one per patch buffer of win), through a three-stage
+// registered tree (eng_bcast, DONT_TOUCH) fed from ctl[2], so they arrive in T + 2, one cycle before the data, as the buffers register them once;
+// e_nz and e_last are aligned with e_vld.
 module win_fmt
     import win_pkg::*;
 #(
@@ -44,7 +46,7 @@ module win_fmt
     output logic [lg1(WO)-1:0]    e_ox   [NR],
     output logic [lg1(NC)-1:0]    e_c    [NR],
     output logic [lg1(NP)-1:0]    e_b    [NR],
-    output logic [287:0]          e_patch,
+    output logic [287:0]          w_patch,
     output logic                  e_nz,
     output logic                  e_last
 );
@@ -183,14 +185,14 @@ module win_fmt
 
     localparam int EW = 2 + OXB + CCB + PBB;
     logic [EW-1:0] eq [NR];
-    eng_bcast #(.W(EW), .NC(NR), .ST(2)) u_bc_e (
-        .clk, .d({rst_n && ctl[3][F_V] && ctl[3][F_EM], ctl[3][F_BK], ctl[3][F_X +: OXB], ctl[3][F_C +: CCB], ctl[3][F_B +: PBB]}), .q(eq));
+    eng_bcast #(.W(EW), .NC(NR), .ST(3)) u_bc_e (
+        .clk, .d({rst_n && ctl[2][F_V] && ctl[2][F_EM], ctl[2][F_BK], ctl[2][F_X +: OXB], ctl[2][F_C +: CCB], ctl[2][F_B +: PBB]}), .q(eq));
     for (genvar r = 0; r < NR; r++) begin : g_e
         assign {e_vld[r], e_bank[r], e_ox[r], e_c[r], e_b[r]} = eq[r];
     end
+    assign w_patch = patch;
     logic e_nz0, e_la0;
     always_ff @(posedge clk) begin
-        e_patch <= patch;
         e_nz0   <= |patch;
         e_la0   <= ctl[3][F_V] && ctl[3][F_EM] && ctl[3][F_LA];
         e_nz    <= e_nz0;
