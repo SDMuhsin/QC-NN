@@ -34,18 +34,28 @@ module rd_chip
     // ---------------------------------------------------------------- program path
     logic        ev [NE], er [NE], eru [NE];
     logic [31:0] ed [NE];
-    rd_pgd #(.NE(NE)) u_pgd (.clk, .rst_n(rs[0]), .pg_vld, .pg_data, .pg_rdy, .e_vld(ev), .e_data(ed), .e_rdy(er));
-    // run: every engine's flag registered where it leaves the engine, then the AND registered (load-time only: latency is free); run and px_rdy see
-    // registers only
-    logic eru_r [NE];
+    logic rs_e [NE];
+    for (genvar e = 0; e < NE; e++) begin : g_rse
+        assign rs_e[e] = rs[2 + e];
+    end
+    rd_pgd #(.NE(NE)) u_pgd (.clk, .rst_n(rs[0]), .f_rst_n(rs_e), .pg_vld, .pg_data, .pg_rdy, .e_vld(ev), .e_data(ed), .e_rdy(er));
+    // run: every engine's flag through two registers (the first at the engine, the second on the way), then a registered AND per group of RG engines,
+    // then the AND of the groups (load-time only: latency is free); run and px_rdy see registers only
+    localparam int RG  = 6;
+    localparam int NRG = (NE + RG - 1) / RG;
+    logic           eru_r [NE], eru_q [NE];
+    logic [NRG-1:0] run_g;
     always_ff @(posedge clk) begin
         if (!rs[0]) begin
-            run <= 1'b0;
-            for (int e = 0; e < NE; e++) eru_r[e] <= 1'b0;
+            run <= 1'b0; run_g <= '0;
+            for (int e = 0; e < NE; e++) begin eru_r[e] <= 1'b0; eru_q[e] <= 1'b0; end
         end else begin
-            for (int e = 0; e < NE; e++) eru_r[e] <= eru[e];
-            run <= 1'b1;
-            for (int e = 0; e < NE; e++) if (!eru_r[e]) run <= 1'b0;
+            for (int e = 0; e < NE; e++) begin eru_r[e] <= eru[e]; eru_q[e] <= eru_r[e]; end
+            for (int g = 0; g < NRG; g++) begin
+                run_g[g] <= 1'b1;
+                for (int e = g * RG; e < NE && e < (g + 1) * RG; e++) if (!eru_q[e]) run_g[g] <= 1'b0;
+            end
+            run <= &run_g;
         end
     end
 

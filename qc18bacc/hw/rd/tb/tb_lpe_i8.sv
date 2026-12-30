@@ -222,7 +222,7 @@ module tb_lpe_i8 #(
         for (int p = 0; p < NPE; p++) begin ld_we[p] <= 1'b0; nl_we[p] <= 1'b0; end
         repeat (4) @(posedge clk);
         for (int k = 0; k < npix; k++) begin
-            if (WIN == 0) write_masks(k);
+            if (WIN == 0) begin write_masks(k); @(posedge clk); end                     // the mask tree of the chain: a write lands 2 cycles later
             while (!pix_rdy) @(posedge clk);                                           // window former: next pixel and its masks ready
             start <= 1'b1;
             forever begin @(posedge clk); if (ready) break; end                       // start high in this cycle, ready sampled at the edge

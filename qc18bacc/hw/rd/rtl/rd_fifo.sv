@@ -65,8 +65,10 @@ module rd_fifo #(
         end
     end else begin : g_dist
         // the read address reaches one LUT per data bit: a wide word is stored as chunks of RCH bits, each chunk RAM read with its own
-        // DONT_TOUCH copy (ra) of rp[AW-1:0] (RCH a multiple of the 14 / 7 bits of one LUTRAM slice at depth 32 / 64: no extra slices)
-        localparam int RCH = 56;
+        // DONT_TOUCH copy (ra) of rp[AW-1:0] (RCH a multiple of the 14 / 7 bits of one LUTRAM slice at depth 32 / 64: no extra slices; 28 b = 2 / 4
+        // slices, so a copy reaches a few slices next to each other) and reset by its own DONT_TOUCH register (rh: active high, no inverter, released
+        // one cycle after rst_n, before the first possible read), so the engine reset net does not reach every copy
+        localparam int RCH = 28;
         localparam int NRA = (W + RCH - 1) / RCH;
         if (NRA == 1) begin : g_r1
             (* ram_style = "distributed" *) logic [W-1:0] mem [D];
@@ -80,9 +82,11 @@ module rd_fifo #(
                 localparam int CK = (W - LO < RCH) ? W - LO : RCH;
                 (* ram_style = "distributed" *) logic [CK-1:0] mem [D];
                 (* dont_touch = "true" *) logic [AW-1:0] ra;
+                (* dont_touch = "true" *) logic          rh;
                 logic [CK-1:0] q;
                 always_ff @(posedge clk) begin
-                    if (!rst_n)   ra <= '0;
+                    rh <= !rst_n;
+                    if (rh)       ra <= '0;
                     else if (iss) ra <= ra + 1'b1;
                     if (push) mem[wp[AW-1:0]] <= i_data[LO +: CK];
                     if (iss)  q <= mem[ra];

@@ -3,14 +3,16 @@
 // image), any number of such segments.  The beats reach engine e through a registered replicated broadcast (eng_bcast: one copy of {strobe, data} per
 // engine, ST stages) into a DF-word FIFO next to the engine; the demux sends a beat only with a credit for that FIFO, and the FIFO's pops come back as
 // a registered pulse (2 stages), so no path crosses the chip unregistered.  Load time is not throughput (the program is written once).
-// Reset: counters, credits, valid bits only.
+// Reset: counters, credits, valid bits only; the FIFO of engine e and its pop pulse take that engine's reset copy f_rst_n[e] (rd_rst: released in the same
+// cycle as rst_n), which sits next to the engine.
 module rd_pgd #(
     parameter int NE = 1,
     parameter int DF = 16,
-    parameter int ST = 2
+    parameter int ST = 3
 ) (
     input  logic        clk,
     input  logic        rst_n,
+    input  logic        f_rst_n [NE],
     input  logic        pg_vld,
     input  logic [31:0] pg_data,
     output logic        pg_rdy,
@@ -40,12 +42,12 @@ module rd_pgd #(
         logic        f_vld, pop, p1, p2;
         logic [32:0] bq [1];
         eng_bcast #(.W(33), .NC(1), .ST(ST)) u_bc (.clk, .d({beat && int'(eid) == e, pg_data}), .q(bq));
-        rd_fifo #(.W(32), .D(DF), .L(1)) u_f (.clk, .rst_n, .i_vld(bq[0][32]), .i_data(bq[0][31:0]), .i_rdy(),
+        rd_fifo #(.W(32), .D(DF), .L(1)) u_f (.clk, .rst_n(f_rst_n[e]), .i_vld(bq[0][32]), .i_data(bq[0][31:0]), .i_rdy(),
                                             .o_vld(f_vld), .o_data(e_data[e]), .o_rdy(e_rdy[e]), .lvl());
         assign e_vld[e] = f_vld;
         assign pop = f_vld && e_rdy[e];
         always_ff @(posedge clk) begin
-            p1 <= rst_n && pop;
+            p1 <= f_rst_n[e] && pop;
             p2 <= rst_n && p1;
         end
         assign ret[e] = p2;

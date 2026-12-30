@@ -8,7 +8,7 @@
 //   - no input ReLU port and no per-channel pre-clamp (lo / hi): the only ReLU row (b6.hm) has omode 2, h = 0, rmode 0, where
 //     relu(x) m >= 0 gives the same clamp [0, 127] as the unrectified x; the pre-clamp is output-invariant on the p2 domains;
 //   - |y| < 2^17 (window 19 b), omode 1: |s| < 2^16.
-// Timing (rq_pkg): early fields at cycle n (acc, sgn, bias, m, vld), late fields at cycle n + 2, result after the 5th edge.
+// Timing (rq_pkg): early fields at cycle n (acc, sgn, bias, m, vld), late fields at cycle n + 3, result after the 6th edge.
 // rst_n: synchronous, clears the valid pipeline only; the data path is not gated.
 module rq_lane #(
     parameter int AW = 20, BW = 16, XW = 16, MW = 28, TW = 16
@@ -36,32 +36,33 @@ module rq_lane #(
         x = sgn ? XW'(bias) - XW'(acc) : XW'(bias) + XW'(acc);
 `endif
     end
-    // cycles n .. n + 2: exact product in the DSP (latency 3)
-    logic signed [47:0] p;
+    // cycles n .. n + 2: exact product in the DSP (latency 3); cycle n + 3: P in a fabric register (pq), so no logic follows the DSP output
+    logic signed [47:0] p, pq;
     rq_mac #(XW, MW) u_mac (.clk, .x, .m, .p);
-    // cycle n + 2: late fields -> registers aligned with p
-    logic signed [16:0] rsc, rs3;
-    logic signed [15:0] h3;
-    logic        [3:0]  sel3;
-    logic        [1:0]  om3;
-    logic signed [TW-1:0] t3;
-    logic       v;
-    rq_res u_res (.sv, .rmode, .rs(rsc));
-    // cycle n + 3: window shift, h + rs + rounding
-    logic signed [18:0] sc, s4;
+    // cycle n + 3: late fields -> registers aligned with pq
+    logic signed [16:0] rsc, rs4;
+    logic signed [15:0] h4;
+    logic        [3:0]  sel4;
     logic        [1:0]  om4;
     logic signed [TW-1:0] t4;
-    rq_win u_win (.p, .sel(sel3), .h(h3), .rs(rs3), .s(sc));
-    // cycle n + 4: output mode, compare
+    logic       v;
+    rq_res u_res (.sv, .rmode, .rs(rsc));
+    // cycle n + 4: window shift, h + rs + rounding
+    logic signed [18:0] sc, s5;
+    logic        [1:0]  om5;
+    logic signed [TW-1:0] t5;
+    rq_win u_win (.p(pq), .sel(sel4), .h(h4), .rs(rs4), .s(sc));
+    // cycle n + 5: output mode, compare
     logic signed [16:0] yc;
     logic               bc;
-    rq_fin #(TW) u_fin (.s(s4), .omode(om4), .t(t4), .y(yc), .b(bc));
-    logic [2:0] vd;
+    rq_fin #(TW) u_fin (.s(s5), .omode(om5), .t(t5), .y(yc), .b(bc));
+    logic [3:0] vd;
     always_ff @(posedge clk) begin
-        vd    <= {vd[1:0], rst_n & vld};                    // early valid, delayed with the DSP
-        rs3   <= rsc; h3 <= h; sel3 <= sel; om3 <= omode; t3 <= t;
-        s4    <= sc;  om4 <= om3; t4 <= t3;
-        v     <= rst_n & vd[2];
+        vd    <= {vd[2:0], rst_n & vld};                    // early valid, delayed with the DSP and pq
+        pq    <= p;
+        rs4   <= rsc; h4 <= h; sel4 <= sel; om4 <= omode; t4 <= t;
+        s5    <= sc;  om5 <= om4; t5 <= t4;
+        v     <= rst_n & vd[3];
         {vld_o, y_o, b_o} <= {rst_n & v, yc, bc};
     end
 endmodule

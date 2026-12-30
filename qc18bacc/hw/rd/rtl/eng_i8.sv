@@ -70,7 +70,7 @@ module eng_i8 #(
     // group of PGRP PEs, strobes and the lane parameter buses one chain; `run` is delayed the same, so the last write has landed before the engine
     // starts.  Load time is not throughput: the program image is written once.
     localparam int PGRP = 3;                        // an int8 PE (8 DSPs, 5 code block RAMs) is large: a leaf copy serves 3 PEs
-    localparam int PGST = 2;
+    localparam int PGST = 3;
     localparam int NGR  = (NPE + PGRP - 1) / PGRP;
     logic                cw_we_p [NPE], nw_we_p [NPE];
     logic [AW-1:0]       cw_addr_p, nw_addr_p;
@@ -132,7 +132,9 @@ module eng_i8 #(
         assign ld_addr[p] = cwa_q[p];
         assign a_sel5[p] = 5'(a_sel[p]);
     end
-    assign start     = run && pix_rdy && nb_free;
+    logic run_s;                                    // run, registered next to the start logic (static after the load)
+    always_ff @(posedge clk) run_s <= run;
+    assign start     = run_s && pix_rdy && nb_free;
     assign acc_start = start && ready;
     win #(.K(K), .S(S), .W(W), .H(H), .NB(NB), .INB(8), .NPE(NPE), .AHEAD(AHEAD)) u_win (
         .clk, .rst_n, .in_vld, .in_data, .in_rdy, .start(acc_start), .pix_rdy, .mk_we, .mk_addr, .mk_data,

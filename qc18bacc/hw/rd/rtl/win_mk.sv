@@ -2,7 +2,8 @@
 // plane).  The patch former writes the flag of every emitted patch into 8 one-bit LUTRAMs (one per plane, 2 banks x WO x NC entries,
 // the bank of the output row); after a pixel is started the feeder copies the masks of the NEXT pixel (nx_*) into the idle mask bank of
 // the PEs (mk_we / mk_addr / mk_data, one chunk per cycle) once its row is complete, and raises `done`.  The writes start 3 cycles after the
-// accepted start and end one cycle before `done`; lpe_i8_chain forbids a mask write in the cycle of an accepted start.
+// accepted start and end two cycles before `done`: lpe_i8_chain carries them to the PEs through a two-stage tree and forbids a mask write in the
+// cycle of an accepted start or the cycle before.
 module win_mk
     import win_pkg::*;
 #(
@@ -38,19 +39,20 @@ module win_mk
     end
 
     logic [2:0]         quiet;
-    logic               busy, fin;
+    logic               busy, fin, fin2;
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            busy <= 1'b0; fin <= 1'b0; done <= 1'b0; quiet <= 3'd0; mk_we <= 1'b0; c <= '0;
+            busy <= 1'b0; fin <= 1'b0; fin2 <= 1'b0; done <= 1'b0; quiet <= 3'd0; mk_we <= 1'b0; c <= '0;
         end else begin
             mk_we <= busy;
             fin   <= busy && c == NC - 1;
-            if (fin) done <= 1'b1;
+            fin2  <= fin;
+            if (fin2) done <= 1'b1;
             if (start) begin
-                done <= 1'b0; busy <= 1'b0; fin <= 1'b0; quiet <= 3'd0;
+                done <= 1'b0; busy <= 1'b0; fin <= 1'b0; fin2 <= 1'b0; quiet <= 3'd0;
             end else begin
                 if (quiet != 3'd7) quiet <= quiet + 3'd1;
-                if (!busy && !done && !fin && quiet >= 3'd3 && row_ok) begin busy <= 1'b1; c <= '0; end
+                if (!busy && !done && !fin && !fin2 && quiet >= 3'd3 && row_ok) begin busy <= 1'b1; c <= '0; end
                 else if (busy) begin
                     c <= c + 1'b1;
                     if (c == NC - 1) busy <= 1'b0;
