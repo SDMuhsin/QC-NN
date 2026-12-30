@@ -198,7 +198,9 @@ proc saif_check {saif strip matched total} {
     if {$k > 0 && [string is integer -strict $va]} {
         set cand {}
         foreach p [array names DES] { if {[info exists M($p)] && [info exists NET($p)]} { lappend cand $NET($p) } }
-        set cand [lsort -integer -decreasing -index 1 [lmap o [filter -quiet $cand {FLAT_PIN_COUNT > 64 && TYPE == SIGNAL}] { list $o [get_property FLAT_PIN_COUNT $o] }]]
+        # collection -> names and pin counts in bulk (a collection of more than 500 objects must not be converted to a Tcl list)
+        set fc [filter -quiet $cand {FLAT_PIN_COUNT > 64 && TYPE == SIGNAL}]
+        set cand [lsort -integer -decreasing -index 1 [lmap n [get_property NAME $fc] c [get_property FLAT_PIN_COUNT $fc] { list $NET($n) $c }]]
         set top {}
         foreach e $cand { set o [lindex $e 0]; if {[saif_drv $o] ni {NONE CONST}} { lappend top $o }; if {[llength $top] >= $k} { break } }
         if {[llength $top] < $k} {
