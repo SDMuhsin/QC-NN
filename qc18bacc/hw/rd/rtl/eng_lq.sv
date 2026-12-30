@@ -119,30 +119,35 @@ module eng_lq
     assign res_done = tv[LATE] && tl[LATE];
 
     // lanes
-    logic [8*ACC_W-1:0]      raw_i;
     logic [8*RW-1:0]         res_i;
-    always_ff @(posedge clk) begin raw_i <= raw_q; res_i <= res_q; end
+    always_ff @(posedge clk) res_i <= res_q;
     logic signed [ACC_W-1:0] acc_l [NL];
     logic                    lv    [NL];
     logic signed [RW-1:0]    r_l   [NL];
-    // the slot tags that select a lane's inputs (stage ED: raw word and valid, stage LATE + ED: residual), one DONT_TOUCH copy per lane
+    // lane inputs of stage ED: the raw word's channel of the slot is selected from raw_q and registered (acc_l, lv), so the lane's input adder feeds
+    // the DSP straight from a register; the select comes from a DONT_TOUCH copy per lane of the slot tag of stage ED - 1 (tsl, tvl: loaded from
+    // stage ED - 2).  Stage LATE + ED (residual): res_q registered, then selected by a DONT_TOUCH copy per lane of the tag (tsr).
     for (genvar l = 0; l < NL; l++) begin : g_sel
         (* dont_touch = "true" *) logic          tvl;
         (* dont_touch = "true" *) logic [SB-1:0] tsl, tsr;
-        always_ff @(posedge clk) begin
-            tvl <= rst_n && tv[ED-1];
-            tsl <= ts[ED-1];
-            tsr <= ts[LATE + ED - 1];
-        end
+        logic signed [ACC_W-1:0] acc_n;
+        logic                    hit;
         always_comb begin
-            acc_l[l] = '0; lv[l] = 1'b0; r_l[l] = '0;
+            acc_n = '0; hit = 1'b0; r_l[l] = '0;
             for (int k = 0; k < NS; k++) begin
                 if (int'(tsl) == k && k * NL + l < 8) begin
-                    acc_l[l] = raw_i[(k * NL + l) * ACC_W +: ACC_W];
-                    lv[l]    = tvl;
+                    acc_n = raw_q[(k * NL + l) * ACC_W +: ACC_W];
+                    hit   = 1'b1;
                 end
                 if (int'(tsr) == k && k * NL + l < 8) r_l[l] = res_i[(k * NL + l) * RW +: RW];
             end
+        end
+        always_ff @(posedge clk) begin
+            tvl      <= rst_n && tv[ED-2];
+            tsl      <= ts[ED-2];
+            tsr      <= ts[LATE + ED - 1];
+            acc_l[l] <= acc_n;
+            lv[l]    <= rst_n && tvl && hit;
         end
     end
     for (genvar l = 0; l < NL; l++) begin : g_lane

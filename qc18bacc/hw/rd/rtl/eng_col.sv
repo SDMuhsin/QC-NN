@@ -63,17 +63,19 @@ module eng_col #(
     end
 
     // entry sums: written one cycle after o_vld from a registered copy of the PE's sum (isum), by write strobes registered per entry and per lane
-    // (iwe: DONT_TOUCH, ACC_W loads each, next to the entry); the arbiter reads an entry two cycles after o_vld at the earliest (cnt -> pop -> sel_q),
-    // so the later write is never missed.  Group and bank tags are written at o_vld (few bits).
+    // (iwe: DONT_TOUCH, IWS per lane, about ACC_W / IWS loads each, next to the entry); the arbiter reads an entry two cycles after o_vld at the
+    // earliest (cnt -> pop -> sel_q), so the later write is never missed.  Group and bank tags are written at o_vld (few bits).
+    localparam int IWS = 2;
+    localparam int IWB = (ACC_W + IWS - 1) / IWS;               // bits per strobe
     logic [SW-1:0]  isum [NPE];
     for (genvar p = 0; p < NPE; p++) begin : g_in
-        (* dont_touch = "true" *) logic [7:0] iwe [DH];
+        (* dont_touch = "true" *) logic [8*IWS-1:0] iwe [DH];
         always_ff @(posedge clk) begin
             isum[p] <= o_sum[p];
-            for (int e = 0; e < DH; e++) iwe[e] <= {8{rst_n && o_vld[p] && int'(wp[p]) == e}};
+            for (int e = 0; e < DH; e++) iwe[e] <= {(8 * IWS){rst_n && o_vld[p] && int'(wp[p]) == e}};
             for (int e = 0; e < DH; e++)
-                for (int i = 0; i < 8; i++)
-                    if (iwe[e][i]) es[p][e][ACC_W*i +: ACC_W] <= isum[p][ACC_W*i +: ACC_W];
+                for (int b = 0; b < SW; b++)
+                    if (iwe[e][(b / ACC_W) * IWS + (b % ACC_W) / IWB]) es[p][e][b] <= isum[p][b];
         end
     end
 

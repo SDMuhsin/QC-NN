@@ -77,7 +77,7 @@ module eng_bin #(
     // per PE (its leaf register sits next to that PE's lane parameter RAMs), the strobes and `run` one chain.  The code memory registers its write strobe and address
     // once per block RAM (lpe_cmem), so those two trees are CMWL stages shorter and the code row meets them at the RAM.  `run` is delayed PGST cycles and registered
     // once more (run_s) before it can start a pixel, so the last write has landed before the engine reads it.  The trees with copies have stages of fanout at most
-    // PGFO (PGFO_BUS for the wide code row / segment bus), so every hop spans a small part of the PE array.
+    // PGFO (PGFO_BUS for the wide code row / segment bus; the lane parameter tree spreads its fanout over all stages, BAL), so every hop spans a small part of the PE array.
     localparam int PGRP  = 3;                                          // a code row / segment bus leaf serves 3 PEs (5 code block RAMs each)
     localparam int PGST  = 4;
     localparam int CMWL  = 1;                                          // lpe_cmem write strobe / address registers
@@ -131,7 +131,7 @@ module eng_bin #(
     eng_bcast #(.W(3 * NPE + 1), .NC(1),   .ST(PGST)) u_bc_we  (.clk, .d(we_d),  .q(we_q));
     eng_bcast #(.W(BUSW),        .NC(NGR), .ST(PGST), .FO(PGFO_BUS)) u_bc_bus (.clk, .d(bus_d), .q(bus_q));
     eng_bcast #(.W(AW),          .NC(NPE), .ST(PGST - CMWL), .FO(PGFO)) u_bc_cwa (.clk, .d(cw_addr_p[AW-1:0]), .q(cwa_q));
-    eng_bcast #(.W(LNW),         .NC(NPE), .ST(PGST), .FO(PGFO))     u_bc_ln  (.clk, .d(ln_d),  .q(ln_q));
+    eng_bcast #(.W(LNW),         .NC(NPE), .ST(PGST), .FO(PGFO), .BAL(1)) u_bc_ln (.clk, .d(ln_d), .q(ln_q));
     logic [PLAW-1:0]      lp_addr [NPE], tp_addr [NPE];
     logic [NLP_*LPWD-1:0] lp_data [NPE];
     logic [NLP_*TPWD-1:0] tp_data [NPE];
@@ -168,7 +168,8 @@ module eng_bin #(
         assign ld_we[p] = cwe_q[0][p]; assign ld_addr[p] = cwa_q[p];
         assign pl_we[p] = we_q[0][p];
     end
-    win #(.K(K), .S(S), .W(W), .H(H), .NB(NB), .INB(1), .NPE(NPE), .AHEAD(AHEAD)) u_win (
+    localparam int WGRP = 2;                                           // patch-data leaf per 2 PEs (win GRP): a leaf reaches the block RAMs of 2 patch buffers
+    win #(.K(K), .S(S), .W(W), .H(H), .NB(NB), .INB(1), .NPE(NPE), .AHEAD(AHEAD), .GRP(WGRP)) u_win (
         .clk, .rst_n, .in_vld, .in_data, .in_rdy, .start, .pix_rdy, .mk_we(), .mk_addr(), .mk_data(), .a_sel, .a_plane, .a_in);
     lpe_chain #(.NPE(NPE), .KB(KB), .ACC_W(ACC_W), .DEPTH(DEPTH), .PDEPTH(1 << PAW), .AHEAD(AHEAD)) u_chain (
         .clk, .rst_n, .ld_we, .ld_addr, .ld_code, .pl_we, .pl_addr, .pl_data, .cfg_rows, .cfg_nch, .cfg_c0, .start,

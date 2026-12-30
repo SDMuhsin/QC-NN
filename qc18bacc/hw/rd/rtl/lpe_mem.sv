@@ -23,7 +23,7 @@ module lpe_cmem #(
         localparam int LO = s * SLW;
         localparam int CW = (CWD - LO < SLW) ? CWD - LO : SLW;
         (* ram_style = "block" *) logic [CW-1:0] mem [0:DEPTH-1];
-        (* dont_touch = "true" *) logic [AW-1:0] ar1, ar, wa;
+        (* dont_touch = "true", shreg_extract = "no" *) logic [AW-1:0] ar1, ar, wa;     // flip-flops: ar1 -> ar is a routing hop, never an SRL
         (* dont_touch = "true" *) logic          wq;
         logic [CW-1:0] c_r;
         always_ff @(posedge clk) begin

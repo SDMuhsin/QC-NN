@@ -32,8 +32,6 @@ module rd_fifo #(
     logic [AW:0]   wp, rp;
     logic [CW-1:0] cred, ocnt;
     logic [L-1:0]  rv;
-    logic [W-1:0]  ob [OB];
-    logic [$clog2(OB)-1:0] oh, ot;
 
     // local reset: rst_n registered once next to the FIFO (DONT_TOUCH), so the engine reset net reaches one register per FIFO; the FIFO leaves reset
     // one cycle after its engine, long before the first word (a producer emits nothing before its program is loaded)
@@ -51,7 +49,6 @@ module rd_fifo #(
     wire rdy_n = push ? (iss ? u_nf : u_nf1) : (iss || u_nf);
     wire ne_n  = push ? (iss ? ne : 1'b1) : (iss ? u_n1 : ne);
     wire cz_n  = pop ? (iss ? cz : 1'b1) : (iss ? c_n1 : cz);
-    assign o_data = ob[oh];
 
     // RAM (one declaration per style, each with a literal ram_style) and its read register r0; then L - 1 more read stages (no reset: data)
     logic [W-1:0] r0, rl;
@@ -71,7 +68,8 @@ module rd_fifo #(
         // the read address reaches one LUT per data bit: a wide word is stored as chunks of RCH bits, each chunk RAM read with its own
         // DONT_TOUCH copy (ra) of rp[AW-1:0] (RCH a multiple of the 14 / 7 bits of one LUTRAM slice at depth 32 / 64: no extra slices; 28 b = 2 / 4
         // slices, so a copy reaches a few slices next to each other) and reset by its own DONT_TOUCH register (rh: active high, no inverter, released
-        // one cycle after rl_n, before the first possible read), so the engine reset net does not reach every copy
+        // one cycle after rl_n, before the first possible read), so the engine reset net does not reach every copy; written with its own DONT_TOUCH
+        // copy (wa) of wp[AW-1:0] (reset with rl_n, as wp: a push may come in the first cycle after reset)
         localparam int RCH = 28;
         localparam int NRA = (W + RCH - 1) / RCH;
         if (NRA == 1) begin : g_r1
@@ -85,14 +83,16 @@ module rd_fifo #(
                 localparam int LO = k * RCH;
                 localparam int CK = (W - LO < RCH) ? W - LO : RCH;
                 (* ram_style = "distributed" *) logic [CK-1:0] mem [D];
-                (* dont_touch = "true" *) logic [AW-1:0] ra;
+                (* dont_touch = "true" *) logic [AW-1:0] ra, wa;
                 (* dont_touch = "true" *) logic          rh;
                 logic [CK-1:0] q;
                 always_ff @(posedge clk) begin
                     rh <= !rl_n;
                     if (rh)       ra <= '0;
                     else if (iss) ra <= ra + 1'b1;
-                    if (push) mem[wp[AW-1:0]] <= i_data[LO +: CK];
+                    if (!rl_n)     wa <= '0;
+                    else if (push) wa <= wa + 1'b1;
+                    if (push) mem[wa] <= i_data[LO +: CK];
                     if (iss)  q <= mem[ra];
                 end
                 assign r0[LO +: CK] = q;
@@ -109,11 +109,32 @@ module rd_fifo #(
         end
         assign rl = rd[L-2];
     end
-    always_ff @(posedge clk) if (rv[L-1]) ob[ot] <= rl;
+    // output buffer: OB entries (a small LUTRAM to synthesis), stored as chunks of OCH bits (2 LUTRAM slices), each written and read with its own
+    // DONT_TOUCH copies of the write strobe (wv = rv[L-1]) and the tail / head pointers (wt, hd), so no strobe or pointer register drives every bit
+    localparam int OCH = 28;
+    localparam int NOC = (W + OCH - 1) / OCH;
+    wire wv_n = rl_n && ((L == 1) ? iss : rv[(L > 1) ? L - 2 : 0]);     // next rv[L-1]
+    for (genvar k = 0; k < NOC; k++) begin : g_ob
+        localparam int LO = k * OCH;
+        localparam int CK = (W - LO < OCH) ? W - LO : OCH;
+        logic [CK-1:0] ob [OB];
+        (* dont_touch = "true" *) logic                  wv;
+        (* dont_touch = "true" *) logic [$clog2(OB)-1:0] wt, hd;
+        always_ff @(posedge clk) begin
+            wv <= wv_n;
+            if (wv) ob[wt] <= rl[LO +: CK];
+            if (!rl_n) begin wt <= '0; hd <= '0; end
+            else begin
+                if (wv)  wt <= (int'(wt) == OB - 1) ? '0 : wt + 1'b1;
+                if (pop) hd <= (int'(hd) == OB - 1) ? '0 : hd + 1'b1;
+            end
+        end
+        assign o_data[LO +: CK] = ob[hd];
+    end
     // control
     always_ff @(posedge clk) begin
         if (!rl_n) begin
-            wp <= '0; rp <= '0; rv <= '0; cred <= CW'(OB); ocnt <= '0; oh <= '0; ot <= '0; i_rdy <= 1'b1; ne <= 1'b0; cz <= 1'b1;
+            wp <= '0; rp <= '0; rv <= '0; cred <= CW'(OB); ocnt <= '0; i_rdy <= 1'b1; ne <= 1'b0; cz <= 1'b1;
         end else begin
             i_rdy <= rdy_n;
             ne    <= ne_n;
@@ -123,10 +144,12 @@ module rd_fifo #(
             rv   <= L'({rv, iss});
             cred <= cred - CW'(iss) + CW'(pop);
             ocnt <= ocnt + CW'(rv[L-1]) - CW'(pop);
-            if (rv[L-1]) ot <= (int'(ot) == OB - 1) ? '0 : ot + 1'b1;
-            if (pop)     oh <= (int'(oh) == OB - 1) ? '0 : oh + 1'b1;
         end
     end
+`ifndef SYNTHESIS
+    // the cycle rst_n is released the FIFO is still in reset (rl_n) with i_rdy high: a word offered then would be lost
+    always @(posedge clk) if (rst_n && !rl_n && i_vld) $error("rd_fifo: i_vld in the reset-release cycle (the word would be dropped)");
+`endif
     // occupancy (bench statistic)
     always_comb begin
         lvl = (AW + 3)'(used) + (AW + 3)'(ocnt);

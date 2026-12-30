@@ -69,13 +69,13 @@ module win
     for (genvar p = 0; p < NPE; p++) begin : g_ea
         assign e_addr[p] = PAW'(pack4(int'(e_bank[p]), int'(e_ox[p]), int'(e_c[p]), int'(e_b[p]), lg(WO), lg(NC), lg(NP)));
     end
-    // patch data: a registered tree of 2 + PB_WST stages from the window registers (eng_bcast: one root copy, then ceil(NG / 6) copies per stage as
-    // needed, then one per group), so it arrives with the slice write enables (PB_WST registers after e_vld, which win_fmt delivers two cycles
+    // patch data: a registered tree of 2 + PB_WST stages from the window registers (eng_bcast, BAL: one root copy, the fanout per copy spread over the stages
+    // down to one copy per group), so it arrives with the slice write enables (PB_WST registers after e_vld, which win_fmt delivers two cycles
     // after w_patch); only the PW stored bits travel
     logic [PW-1:0]  wg_p [NG];
     logic [287:0]   wg_data [NG];
     localparam int PST = 2 + PB_WST;
-    eng_bcast #(.W(PW), .NC(NG), .ST(PST)) u_bc_p (.clk, .d(w_patch[PW-1:0]), .q(wg_p));
+    eng_bcast #(.W(PW), .NC(NG), .ST(PST), .BAL(1)) u_bc_p (.clk, .d(w_patch[PW-1:0]), .q(wg_p));
     for (genvar g = 0; g < NG; g++) begin : g_wd
         assign wg_data[g] = 288'(wg_p[g]);
     end
@@ -139,5 +139,18 @@ module win
 
 `ifndef SYNTHESIS
     always @(posedge clk) if (rst_n && start && !pix_rdy) $error("win: start while the next pixel is not ready");
+    // write -> read margin: a row counts as stored once its last patch has passed the PB_WST slice registers and is in the buffer RAMs (rows_st);
+    // a pixel may start only on a stored row (its first row is read 2 cycles later: that is the margin this checks)
+    logic [PB_WST-1:0] st_d;
+    logic [15:0]       rows_st;
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            st_d <= '0; rows_st <= '0;
+        end else begin
+            st_d <= PB_WST'({st_d, e_vld[0] && e_last});
+            if (st_d[PB_WST-1]) rows_st <= rows_st + 16'd1;
+            if (start && !(rows_st > nx_row)) $error("win: start of row %0d before its patches are in the buffer RAMs (%0d rows stored)", nx_row, rows_st);
+        end
+    end
 `endif
 endmodule
