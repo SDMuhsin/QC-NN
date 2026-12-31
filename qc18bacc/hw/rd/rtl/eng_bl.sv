@@ -68,6 +68,7 @@ module eng_bl #(
     logic [8*ACC_W-1:0] es [DH];
     logic [GWK-1:0]     ek [DH];
     logic [PXT-1:0]     ex [DH];
+    logic               el [DH];                    // the entry is the PE's last group of its pixel (ek == cfg_nout - 1), flagged at the write
     logic [EW-1:0]      wp, rp;
     logic [CW-1:0]      cnt;
     logic [GWK-1:0]     kk;
@@ -78,6 +79,7 @@ module eng_bl #(
     wire go        = act && (s != '0 || can_issue);
     assign pop     = go && last_slot;
     assign in_room = (int'(cnt) < DH);
+    wire [EW-1:0] rp_n = (int'(rp) == DH - 1) ? '0 : rp + 1'b1;      // next read pointer (rp and its copies rpd)
     // entry sums: written one cycle after o_vld from a registered copy (isum), by write strobes registered per entry and lane (iwe: DONT_TOUCH,
     // ACC_W loads each); the sequencer reads an entry two cycles after its o_vld at the earliest (cnt -> act -> go), so the later write is never missed
     logic [8*ACC_W-1:0] isum;
@@ -90,7 +92,7 @@ module eng_bl #(
                 if (iwe[e][i]) es[e][ACC_W*i +: ACC_W] <= isum[ACC_W*i +: ACC_W];
     end
     always_ff @(posedge clk) begin
-        if (o_vld) begin ek[wp] <= kk; ex[wp] <= pxo; end
+        if (o_vld) begin ek[wp] <= kk; ex[wp] <= pxo; el[wp] <= (kk == nm1); end
         if (!rst_n) begin
             wp <= '0; rp <= '0; cnt <= '0; kk <= '0; pxo <= '0; act <= 1'b0; s <= '0; err <= 1'b0;
         end else begin
@@ -100,7 +102,7 @@ module eng_bl #(
                 else kk <= kk + 1'b1;
                 if (int'(cnt) == DH) err <= 1'b1;
             end
-            if (pop) rp <= (int'(rp) == DH - 1) ? '0 : rp + 1'b1;
+            if (pop) rp <= rp_n;
             cnt <= cnt + CW'(o_vld) - CW'(pop);
             if (!act) begin
                 if (cnt != '0) begin act <= 1'b1; s <= '0; end
@@ -111,12 +113,19 @@ module eng_bl #(
         end
     end
     logic [8*ACC_W-1:0] raw_q, raw_a;
-    // rpd: a DONT_TOUCH copy of rp for the wide sum select, so rp drives only the tag select (ek, ex: the lane parameter RAM address)
-    (* dont_touch = "true" *) logic [EW-1:0] rpd;
-    always_ff @(posedge clk)
-        if (!rst_n) rpd <= '0;
-        else if (pop) rpd <= (int'(rpd) == DH - 1) ? '0 : rpd + 1'b1;
-    always_ff @(posedge clk) begin raw_a <= es[rpd]; raw_q <= raw_a; end       // the word of the slot issued by go is on raw_q two cycles later (eng_lq)
+    // rpd: DONT_TOUCH copies of rp for the wide sum select, one per channel i (ACC_W select loads each, next to that channel's raw_a bits), so rp
+    // drives only the tag select (ek, ex: the lane parameter RAM address); loaded exactly as rp (same reset, enable and next value rp_n: flip-flops only)
+    for (genvar i = 0; i < 8; i++) begin : g_rd
+        (* dont_touch = "true" *) logic [EW-1:0] rpd;
+        logic [ACC_W-1:0] ra;
+        always_ff @(posedge clk) begin
+            if (!rst_n) rpd <= '0;
+            else if (pop) rpd <= rp_n;
+            ra <= es[rpd][ACC_W*i +: ACC_W];
+        end
+        assign raw_a[ACC_W*i +: ACC_W] = ra;
+    end
+    always_ff @(posedge clk) raw_q <= raw_a;       // the word of the slot issued by go is on raw_q two cycles later (eng_lq)
 
     // ---- lanes
     logic                 res_done, o_v, o_lv [NL], o_b [NL];
@@ -127,7 +136,7 @@ module eng_bl #(
     logic [PXT+GWK-1:0]   res_addr;
     logic [8*RW-1:0]      res_q;
     eng_lq #(.LANE(1), .OMODE(OMODE), .RMODE(RMODE), .NL(NL), .GW(GWK), .PB(PXT), .ACC_W(ACC_W), .RW(RW), .DIST(LP_DIST)) u_lq (
-        .clk, .rst_n, .go, .g(ek[rp]), .s, .x(ex[rp]), .last(last_slot && int'(ek[rp]) == int'(cfg_nout) - 1), .raw_q, .lp_we, .lp_addr, .lp_data, .tp_we, .tp_addr, .tp_data,
+        .clk, .rst_n, .go, .g(ek[rp]), .s, .x(ex[rp]), .last(last_slot && el[rp]), .raw_q, .lp_we, .lp_addr, .lp_data, .tp_we, .tp_addr, .tp_data,
         .res_addr, .res_q, .res_done, .o_v, .o_g, .o_s, .o_x, .o_lv, .o_y, .o_b);
 
     // ---- residual ring (this PE's groups of the pixels, stream order = consumption order)

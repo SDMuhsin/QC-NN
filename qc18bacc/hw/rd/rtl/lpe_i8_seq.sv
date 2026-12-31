@@ -3,7 +3,8 @@
 // executed bit plane of its chunk: an item = (row, plane), planes in ascending order, one item per cycle.
 //   plane mask  : 8 b per (pixel, chunk), bit b = the 288-b plane-b patch of the chunk is not all zero (zero-plane skip: such an
 //                 item contributes exactly 0, see dataflow.pe_array).  The engine writes the masks of the next pixel into the idle
-//                 bank of the mask table (mk_*) while the PE runs the current one; `start` swaps the banks.
+//                 bank of the mask table (mk_*) while the PE runs the current one; `start` swaps the banks.  Each entry carries a
+//                 9th bit, written with the mask: the mask has at most one plane (the chain computes it once for all PEs).
 //   empty row   : a chunk whose mask is 0 still takes one cycle (a dummy item carrying the segment flags, plane = 0, contributes 0).
 //   cycles / row: max(1, popcount(mask)).
 //   lead-out    : the first item of the lead-out segment (it ends before chunk NCH - 1: its group continues in the next PE) adds
@@ -35,7 +36,7 @@ module lpe_i8_seq #(
     input  logic [RW-1:0]   cfg_mrow,
     input  logic            mk_we,
     input  logic [CHW-1:0]  mk_addr,
-    input  logic [7:0]      mk_data,
+    input  logic [8:0]      mk_data,         // {at most one plane in the mask, mask}
     input  logic            carry_vld,
     input  logic            room,
     output logic            take,
@@ -53,18 +54,35 @@ module lpe_i8_seq #(
     logic [PAW-1:0]  gi;
     logic [7:0]      mrem;
 
-    wire             last_row = (j == cfg_rows - 1'b1);
-    wire             last_chk = (cc == cfg_nch - 1'b1);
-    wire             at_mrow  = rf && (j == cfg_mrow);                     // first item of the lead-out segment
+    // the compares of the counters are registers (lr: j == cfg_rows - 1, lc: cc == cfg_nch - 1, li: mrem has at most one plane; and the two
+    // combinations the issue condition needs: lrc = lr || lc, atm = rf && j == cfg_mrow, the first item of the lead-out segment), loaded with the
+    // compare of the counters' next value: at start from the configuration, on a row step from the current counters against registered configuration
+    // constants (rows_m2 = cfg_rows - 2, nch_m2 = cfg_nch - 2, mrow_m1 = cfg_mrow - 1, all modulo the counter width: j + 1 == x  <=>  j == x - 1);
+    // li from the table bit with a new mask, else (a plane dropped) from at most two planes in mrem; atm clears on a plane step (rf falls).  The
+    // configuration is written by the program load only, long before a start, so the constants are settled.  The issue condition is then one or
+    // two LUTs of registers.
+    logic            lr, lc, lrc, atm, li;
+    logic [RW-1:0]   rows_m2, mrow_m1;
+    logic [CHW-1:0]  nch_m2;
+    always_ff @(posedge clk) begin
+        rows_m2 <= cfg_rows - RW'(2);
+        mrow_m1 <= cfg_mrow - RW'(1);
+        nch_m2  <= cfg_nch - CHW'(2);
+    end
+    wire             last_row = lr;
+    wire             last_chk = lc;
+    wire             at_mrow  = atm;                                       // first item of the lead-out segment
     wire             wait_c   = at_mrow && !carry_vld;                     // next PE's sum not there yet
     wire [7:0]       mrem_n   = mrem & (mrem - 8'd1);                      // mask without its lowest plane
-    wire             last_it  = (mrem_n == 8'd0);
-    wire             need     = last_it && (last_row || last_chk) && !lead_r;   // the item completes a group that this PE outputs: needs a group-buffer slot
+    wire             last_it  = li;
+    wire             need     = last_it && lrc && !lead_r;                 // the item completes a group that this PE outputs: needs a group-buffer slot
     wire             iss      = busy && !wait_c && (room || !need);
     assign           resv     = iss && need;
     wire             go       = start;
     wire [CHW-1:0]   ccn      = last_chk ? '0 : cc + 1'b1;
-    logic [7:0]      mk_q;
+    wire             lr_go    = (cfg_rows == RW'(1)), lc_go = (cfg_c0 == cfg_nch - 1'b1);     // lr / lc at start
+    wire             lr_st    = (j == rows_m2), lc_st = lc ? (cfg_nch == CHW'(1)) : (cc == nch_m2);   // lr / lc after a row step
+    logic [8:0]      mk_q;
 
     lpe_i8_mk #(.CHW(CHW)) u_mk (
         .clk, .we(mk_we), .waddr(mk_addr), .wdata(mk_data), .wbank(~rb),
@@ -84,7 +102,7 @@ module lpe_i8_seq #(
     assign lead      = lead_r;
     assign dummy     = (mrem == 8'd0);
     assign seg_first = rf && ((j == '0) || (cc == '0));
-    assign seg_last  = last_it && (last_row || last_chk);
+    assign seg_last  = last_it && lrc;
     assign cm        = at_mrow;
 
     always_ff @(posedge clk) begin
@@ -92,13 +110,15 @@ module lpe_i8_seq #(
         else if (go) busy <= 1'b1;
         else if (iss && last_it && last_row) busy <= 1'b0;
         if (go) begin
-            j <= '0; cc <= cfg_c0; gi <= '0; lead_r <= (cfg_c0 != '0); mrem <= mk_q; rf <= 1'b1; rb <= ~rb;
+            j <= '0; cc <= cfg_c0; gi <= '0; lead_r <= (cfg_c0 != '0); mrem <= mk_q[7:0]; rf <= 1'b1; rb <= ~rb;
+            lr <= lr_go; lc <= lc_go; lrc <= lr_go || lc_go; atm <= (cfg_mrow == '0); li <= mk_q[8];
         end else if (iss) begin
             if (!last_it) begin
-                mrem <= mrem_n; rf <= 1'b0;
+                mrem <= mrem_n; rf <= 1'b0; atm <= 1'b0; li <= ($countones(mrem) <= 2);
             end else begin
                 if (seg_last) begin gi <= gi + 1'b1; lead_r <= 1'b0; end
-                j <= j + 1'b1; cc <= ccn; mrem <= mk_q; rf <= 1'b1;
+                j <= j + 1'b1; cc <= ccn; mrem <= mk_q[7:0]; rf <= 1'b1;
+                lr <= lr_st; lc <= lc_st; lrc <= lr_st || lc_st; atm <= (j == mrow_m1); li <= mk_q[8];
             end
         end
         if (!rst_n) rb <= 1'b0;
@@ -112,7 +132,7 @@ module lpe_i8_seq #(
 `endif
 endmodule
 
-// lpe_i8_mk: plane-mask table of lpe_i8_seq, two banks (pixel being run / pixel being prepared) x 2^CHW chunks x 8 b, LUTRAM
+// lpe_i8_mk: plane-mask table of lpe_i8_seq, two banks (pixel being run / pixel being prepared) x 2^CHW chunks x 9 b, LUTRAM
 // (asynchronous read, synchronous write).
 module lpe_i8_mk #(
     parameter int CHW = 5
@@ -120,13 +140,13 @@ module lpe_i8_mk #(
     input  logic            clk,
     input  logic            we,
     input  logic [CHW-1:0]  waddr,
-    input  logic [7:0]      wdata,
+    input  logic [8:0]      wdata,
     input  logic            wbank,
     input  logic            rbank,
     input  logic [CHW-1:0]  raddr,
-    output logic [7:0]      rdata
+    output logic [8:0]      rdata
 );
-    (* ram_style = "distributed" *) logic [7:0] mem [0:2*(1 << CHW)-1];
+    (* ram_style = "distributed" *) logic [8:0] mem [0:2*(1 << CHW)-1];
     always_ff @(posedge clk) if (we) mem[{wbank, waddr}] <= wdata;
     assign rdata = mem[{rbank, raddr}];
 endmodule

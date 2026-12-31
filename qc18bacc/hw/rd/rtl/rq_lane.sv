@@ -37,7 +37,8 @@ module rq_lane
         $error("rq_lane: rq_pkg RQ_LATE / RQ_LAT do not match the pipeline");
     end
     // cycle n: x
-    logic signed [XW-1:0] x, xq;
+    logic signed [XW-1:0] x;
+    (* dont_touch = "true" *) logic signed [XW-1:0] xq;     // stays a slice register: the input adder never feeds the DSP B port (B1 / B2 absorption)
     logic        [MW-1:0] mq;
     always_comb begin
 `ifdef RQ_MUT_SGN

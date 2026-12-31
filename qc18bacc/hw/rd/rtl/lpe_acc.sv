@@ -32,7 +32,6 @@ module lpe_acc #(
 
     logic [ACC_W-1:0] acc [8];
     logic             f_v, f_emit, g_v;
-    (* dont_touch = "true" *) logic [7:0] f_mrg;     // merge flag, one DONT_TOUCH copy per lane (ACC_W loads each)
     logic [PAW-1:0]   f_seg, g_seg;
     logic [8*ACC_W-1:0] f_thr, g_thr, tot;
     logic [7:0]       f_inv, g_inv;
@@ -50,14 +49,25 @@ module lpe_acc #(
         end
         // F stage: the segment sum is in acc
         f_emit <= lead;
-        f_mrg  <= {8{mrg}};
         f_seg  <= seg;
         f_thr  <= pr[0 +: 8*ACC_W];
         f_inv  <= inv;
         for (int i = 0; i < 8; i++) begin
             if (f_v && f_emit) part_sum[ACC_W*i +: ACC_W] <= acc[i];
-            tot[ACC_W*i +: ACC_W] <= MERGE ? acc[i] + (f_mrg[i] ? carry_in[ACC_W*i +: ACC_W] : '0) : acc[i];
         end
+    end
+    // F stage: the segment total, with the merge flag in one DONT_TOUCH copy per lane (ACC_W loads each) only where the carry adder exists
+    if (MERGE) begin : g_mrg
+        (* dont_touch = "true" *) logic [7:0] f_mrg;
+        always_ff @(posedge clk) begin
+            f_mrg <= {8{mrg}};
+            for (int i = 0; i < 8; i++) tot[ACC_W*i +: ACC_W] <= acc[i] + (f_mrg[i] ? carry_in[ACC_W*i +: ACC_W] : '0);
+        end
+    end else begin : g_nomrg
+        always_ff @(posedge clk)
+            for (int i = 0; i < 8; i++) tot[ACC_W*i +: ACC_W] <= acc[i];
+    end
+    always_ff @(posedge clk) begin
         // G stage: compare
         g_seg <= f_seg;
         g_thr <= f_thr;

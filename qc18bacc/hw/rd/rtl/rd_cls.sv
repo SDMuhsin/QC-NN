@@ -93,31 +93,42 @@ module rd_cls #(
         end
     end
 
-    // ---------------------------------------------------------------- pool: accumulator rows, hold RAM of the last pixel
-    (* ram_style = "distributed" *) logic [8*SW-1:0] pacc_m [NG];
-    (* ram_style = "distributed" *) logic [8*SW-1:0] hold [NG];
+    // ---------------------------------------------------------------- pool: accumulator rows, hold RAM of the last pixel (per channel, g_ch below)
     logic [GW-1:0]  gi;
     logic [PXW-1:0] pxi;
     logic           cv_busy;                       // the lane is converting the hold RAM
     logic [8*SW-1:0] sum;
     assign in_rdy = run && !(pxi == PXW'(NPX - 1) && cv_busy);
     wire  iacc = in_vld && in_rdy;
+    // two stages per word: (1) the accumulator row of group gi read into a register with the word and its flags, (2) add and write back (and the hold
+    // row of the last pixel).  The next read of the same row comes NG >= 2 words later, after its write.
+    if (NG < 2) begin : g_ng_chk
+        $error("rd_cls: the two-stage pool needs NG >= 2 groups");
+    end
+    logic            a_v, a_first, a_last, a_end;
+    logic [GW-1:0]   a_g;
+    logic [8*RW-1:0] a_d;
+    logic [8*SW-1:0] a_r;
+    always_ff @(posedge clk) begin
+        a_v     <= rst_n && iacc;
+        a_first <= pxi == '0;
+        a_last  <= pxi == PXW'(NPX - 1);
+        a_end   <= pxi == PXW'(NPX - 1) && gi == GW'(NG - 1);
+        a_g     <= gi;
+        a_d     <= in_data;
+    end
     always_comb
         for (int i = 0; i < 8; i++) begin
             logic signed [RW-1:0] v;
-            v = in_data[RW * i +: RW];
-            sum[SW * i +: SW] = (pxi == '0 ? SW'(0) : pacc_m[gi][SW * i +: SW]) + (v[RW-1] ? SW'(0) : SW'(v));
+            v = a_d[RW * i +: RW];
+            sum[SW * i +: SW] = (a_first ? SW'(0) : a_r[SW * i +: SW]) + (v[RW-1] ? SW'(0) : SW'(v));
         end
-    always_ff @(posedge clk) begin
-        if (iacc) pacc_m[gi] <= sum;
-        if (iacc && pxi == PXW'(NPX - 1)) hold[gi] <= sum;
-    end
     logic          cv_go;
     logic [GW+2:0] cc;                             // channel being converted
     always_ff @(posedge clk) begin
         if (!rst_n) begin gi <= '0; pxi <= '0; cv_go <= 1'b0; end
         else begin
-            cv_go <= iacc && pxi == PXW'(NPX - 1) && gi == GW'(NG - 1);
+            cv_go <= a_v && a_end;
             if (iacc) begin
                 gi <= gi + 1'b1;
                 if (gi == GW'(NG - 1)) pxi <= pxi + 1'b1;
@@ -140,10 +151,29 @@ module rd_cls #(
             end
         end
     end
+    // pool RAMs, one accumulator row RAM (pm) and one hold RAM (hm) of SW b per channel i, each read at its own DONT_TOUCH copies of the read
+    // addresses (gr: gi; hr: the group of cc), loaded exactly as gi / cc (same reset, enable and next value: flip-flops only), so no register
+    // drives the read ports of all 8 SW LUTRAM bits; the writes share a_g
+    logic [8*SW-1:0] hrow;
+    for (genvar i = 0; i < 8; i++) begin : g_ch
+        (* ram_style = "distributed" *) logic [SW-1:0] pm [NG];
+        (* ram_style = "distributed" *) logic [SW-1:0] hm [NG];
+        (* dont_touch = "true" *) logic [GW-1:0] gr, hr;
+        always_ff @(posedge clk) begin
+            if (!rst_n) begin
+                gr <= '0; hr <= '0;
+            end else begin
+                if (iacc) gr <= gi + 1'b1;
+                if (cv_v) hr <= GW'((cc + 1'b1) >> 3);
+            end
+            a_r[SW * i +: SW] <= pm[gr];
+            if (a_v) pm[a_g] <= sum[SW * i +: SW];
+            if (a_v && a_last) hm[a_g] <= sum[SW * i +: SW];
+        end
+        assign hrow[SW * i +: SW] = hm[hr];
+    end
     // lane input register: the hold row read and the channel select of cc land in a register before the lane (its DSP A input), with the
     // channel and bank tags (qc, qb) of that cycle
-    logic [8*SW-1:0] hrow;
-    assign hrow = hold[cc[GW+2:3]];
     logic            av, ab;
     logic [SW-1:0]   aa;
     logic [GW+2:0]   ac;
@@ -191,7 +221,7 @@ module rd_cls #(
     // ---------------------------------------------------------------- FC sequencer: row j NM + k per cycle
     // The FC starts an image only when the logit FIFO has room for its NCLS logits plus every logit still in the pipeline: a row issued in cycle t
     // reaches the FIFO (lo_v) in t + FL + 1 and its occupancy (olvl_w) in t + FL + 2, so at most FL + 1 logits are not yet counted (OFM = FL + 2).
-    localparam int FL  = 7;                         // f[FL]: ps valid (pipeline below)
+    localparam int FL  = 9;                         // f[FL]: ps valid (pipeline below)
     localparam int OFM = FL + 2;
     logic           f_run;
     logic [JW-1:0]  fj;
@@ -215,12 +245,15 @@ module rd_cls #(
         end
     end
     // pipeline: cycle 0 address (fa, fk, fj), 1 RAM / pq read address copies (pa), 2 RAM output register (weights w2) / pq column (x2), 3 fabric
-    // registers of both (w3, x3: the multipliers start from a slice register), 4 products, 5 NS partial sums (pp), 6 NQ sums of those (pq),
-    // 7 sum (ps), then accumulate; every adder stage sums at most 4 terms (two carry-chain levels)
+    // registers of both (w3, x3: DONT_TOUCH, so they stay slice registers between the RAMs and the DSPs), 4 .. 6 the 32 products, each in one
+    // DSP48E2 (input registers w4 / x4 = AREG / BREG, pm = MREG, pr = PREG), 7 NS partial sums (pp), 8 NQ sums of those (pq), 9 sum (ps), then
+    // accumulate; every adder stage sums at most 4 terms (two carry-chain levels).  The bias of the class is read from its LUTRAM one stage early
+    // (bq, at f[FL - 1]), so the accumulate starts from registers
     localparam int NS = 8;                          // partial sums of 32 / NS products
     localparam int NQ = 2;                          // sums of NS / NQ partial sums
-    logic [255:0] w1, w2, w3;
-    logic [6:0]   x3 [32];
+    logic [255:0] w1, w2;
+    (* dont_touch = "true" *) logic [255:0] w3;
+    (* dont_touch = "true" *) logic [6:0]   x3 [32];
     typedef struct packed { logic v; logic first; logic last; logic [JW-1:0] j; } fm_t;
     fm_t          f0;
     fm_t          f [1:FL];
@@ -231,13 +264,21 @@ module rd_cls #(
         w3 <= w2;
         x3 <= x2;
     end
-    logic signed [SW-1:0] pr [32];                  // products at the full sum width (no sign extension between the stages)
+    logic signed [7:0]    w4 [32];                  // DSP A / B input registers
+    logic signed [7:0]    x4 [32];
+    (* use_dsp = "yes" *) logic signed [15:0] pm [32];
+    logic signed [15:0]   pr [32];                  // products (int8 x u7 fits 16 b), sign-extended to SW in the adder tree
     logic signed [SW-1:0] pp [NS];
     logic signed [SW-1:0] pq [NQ];
     logic signed [SW-1:0] ps;
-    logic signed [31:0] fac;
+    logic signed [31:0] fac, bq;
     always_ff @(posedge clk) begin
-        for (int n = 0; n < 32; n++) pr[n] <= SW'($signed(w3[8 * n +: 8])) * SW'($signed({1'b0, x3[n]}));
+        for (int n = 0; n < 32; n++) begin
+            w4[n] <= w3[8 * n +: 8];
+            x4[n] <= {1'b0, x3[n]};
+            pm[n] <= w4[n] * x4[n];
+            pr[n] <= pm[n];
+        end
         for (int i = 0; i < NS; i++) begin
             logic signed [SW-1:0] s;
             s = '0;
@@ -267,8 +308,9 @@ module rd_cls #(
     logic         lo_v;
     logic [39:0]  lo_d;
     always_ff @(posedge clk) begin
-        if (f[FL].v) fac <= (f[FL].first ? $signed(bmem[f[FL].j]) : fac) + 32'(ps);
-        lo_d <= {f[FL].j == JW'(NCLS - 1), 7'(f[FL].j), (f[FL].first ? $signed(bmem[f[FL].j]) : fac) + 32'(ps)};
+        bq <= bmem[f[FL-1].j];
+        if (f[FL].v) fac <= (f[FL].first ? bq : fac) + 32'(ps);
+        lo_d <= {f[FL].j == JW'(NCLS - 1), 7'(f[FL].j), (f[FL].first ? bq : fac) + 32'(ps)};
     end
     always_ff @(posedge clk) lo_v <= rst_n && f[FL].v && f[FL].last;
     logic lo_ir;

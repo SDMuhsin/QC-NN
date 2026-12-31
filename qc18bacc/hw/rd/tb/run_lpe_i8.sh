@@ -36,7 +36,7 @@ if [ -n "$MUT" ]; then
         shift)      sed -i 's/(9.sd1 << k)/(9'"'"'sd1 << (k + 3'"'"'d1))/' "$SRC/lpe_i8_acc.sv" ;;
         sign)       sed -i 's/-9.sd128/9'"'"'sd0/' "$SRC/lpe_i8_acc.sv" ;;
         sign_pos)   sed -i 's/-9.sd128/9'"'"'sd128/' "$SRC/lpe_i8_acc.sv" ;;
-        merge_drop) sed -i 's/48.(\$signed(carry_in\[ACC_W\*i +: ACC_W\]))/48'"'"'d0/' "$SRC/lpe_i8_acc.sv" ;;
+        merge_drop) sed -i 's/48.(carry_in\[ACC_W\*i +: ACC_W\])/48'"'"'d0/' "$SRC/lpe_i8_acc.sv" ;;
         merge_all)  sed -i 's/wire op_ld = MERGE \&\& seg_first \&\& cm;/wire op_ld = MERGE \&\& seg_first;/' "$SRC/lpe_i8_acc.sv" ;;
         nowait)     sed -i 's/wire             wait_c   = .*/wire             wait_c   = 1'"'"'b0;/' "$SRC/lpe_i8_seq.sv" ;;
         ackread)    sed -i 's/assign carry_ack = s_take;/assign carry_ack = carry_rd;/' "$SRC/lpe_i8.sv" ;;

@@ -50,6 +50,7 @@ module eng_fifo #(
             localparam int CK = (W - LO < RCH) ? W - LO : RCH;
             (* ram_style = "distributed" *) logic [CK-1:0] mem [0:D-1];
             (* dont_touch = "true" *) logic [AW-1:0] wa, ra;
+            logic [CK-1:0] hq;                                   // this chunk of the head register
             always_ff @(posedge clk) begin
                 if (!rst_n) begin wa <= '0; ra <= '0; end
                 else begin
@@ -57,8 +58,9 @@ module eng_fifo #(
                     if (rd) ra <= rp_i[AW-1:0];
                 end
                 if (wr) mem[wa] <= din[LO +: CK];
-                if (load) dout[LO +: CK] <= m_ne ? mem[ra] : din[LO +: CK];
+                if (load) hq <= m_ne ? mem[ra] : din[LO +: CK];
             end
+            assign dout[LO +: CK] = hq;
         end
     end
 endmodule

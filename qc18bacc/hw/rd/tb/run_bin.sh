@@ -23,7 +23,7 @@ if [ -n "$MUT" ]; then
     mkdir -p "$SRC"
     cp "$RTL"/*.sv "$SRC"/
     case "$MUT" in
-        merge_drop) sed -i "s/(f_mrg ? carry_in\[ACC_W\*i +: ACC_W\] : '0)/'0/" "$SRC/lpe_acc.sv" ;;
+        merge_drop) sed -i "s/(f_mrg\[i\] ? carry_in\[ACC_W\*i +: ACC_W\] : '0)/'0/" "$SRC/lpe_acc.sv" ;;
         res)        DEFS="-DRQ_MUT_RES" ;;
         thr_inv)    DEFS="-DTL_MUT_INV" ;;
         bits_addr)  sed -i 's/assign ra = a1;/assign ra = {a1[XB+WJ-1:1], ~a1[0]};/' "$SRC/eng_bits.sv" ;;
@@ -36,7 +36,7 @@ PE="$SRC/lpe_seq.sv $SRC/lpe_mem.sv $SRC/lpe_sel.sv $SRC/lpe_acc.sv $SRC/lpe.sv 
 WIN=$(win_src "$SRC" "$HERE" | sed "s# $HERE/tb_win_drv.sv##")
 ENG="$(eng_src "$SRC") $SRC/eng_bl.sv $SRC/eng_tl.sv $SRC/eng_bits.sv $SRC/eng_bin.sv $SRC/eng_hm.sv"
 if [ ! -x "$WORK/obj/sim" ] || [ -n "$(find "$SRC" "$HERE/$TOP.sv" -newer "$WORK/obj/sim" -print -quit)" ]; then
-    "$VL" --binary --timing -j 8 -O2 -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNOPTFLAT -Wno-MULTIDRIVEN --Mdir "$WORK/obj" -o sim $G $DEFS \
+    "$VL" --binary --timing -j 8 -O2 -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNOPTFLAT --Mdir "$WORK/obj" -o sim $G $DEFS \
         --top-module $TOP $PE $(lane_src "$SRC") $WIN $ENG "$HERE/$TOP.sv" > "$WORK/build.log" 2>&1 || { tail -40 "$WORK/build.log"; exit 1; }
 fi
 LOG=$WORK/sim_$(basename "$DIR").log

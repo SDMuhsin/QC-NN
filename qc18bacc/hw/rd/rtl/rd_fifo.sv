@@ -35,22 +35,26 @@ module rd_fifo #(
     localparam int PW = $clog2(OB);
     logic [PW-1:0] oh, ot;
 
-    // local reset: rst_n registered once next to the FIFO (DONT_TOUCH), so the engine reset net reaches one register per FIFO; the FIFO leaves reset
-    // one cycle after its engine, long before the first word (a producer emits nothing before its program is loaded)
-    (* dont_touch = "true" *) logic rl_n;
-    always_ff @(posedge clk) rl_n <= rst_n;
+    // local reset: rst_n registered twice (DONT_TOUCH, no SRL: the first stage can sit between the engine's reset copy and the FIFO), so the engine
+    // reset net reaches one register per FIFO; the FIFO leaves reset two cycles after its engine, long before the first word (a producer emits
+    // nothing before its program is loaded)
+    (* dont_touch = "true", shreg_extract = "no" *) logic rl0, rl_n;
+    always_ff @(posedge clk) begin rl0 <= rst_n; rl_n <= rl0; end
     logic       ne, cz;
     wire [AW:0] used = wp - rp;                                    // words in the RAM (pointer difference modulo 2 D)
+    wire [AW:0] wp_i = wp + 1'b1;                                 // next write pointer (wp and the chunk copies wa)
+    wire [AW:0] rp_i = rp + 1'b1;                                 // next read pointer (rp and the chunk copies ra)
     wire push = i_vld && i_rdy;
     wire pop  = o_vld && o_rdy;
     wire iss  = ne && cz;
-    assign o_vld  = ocnt != '0;
-    // next flag values: used' = used + push - iss, cred' = cred - iss + pop; the compares of used / cred are on registers only
+    // next flag values: used' = used + push - iss, cred' = cred - iss + pop, ocnt' = ocnt + rv[L-1] - pop; the compares of used / cred / ocnt
+    // are on registers only.  o_vld (ocnt' != 0) is such a flag too, so the consumer sees a register
     wire u_nf  = used != (AW + 1)'(D), u_nf1 = used != (AW + 1)'(D - 1), u_n1 = used != (AW + 1)'(1);
     wire c_n1  = cred != CW'(1);
     wire rdy_n = push ? (iss ? u_nf : u_nf1) : (iss || u_nf);
     wire ne_n  = push ? (iss ? ne : 1'b1) : (iss ? u_n1 : ne);
     wire cz_n  = pop ? (iss ? cz : 1'b1) : (iss ? c_n1 : cz);
+    wire ov_n  = rv[L-1] || (pop ? ocnt != CW'(1) : o_vld);
 
     // RAM (one declaration per style, each with a literal ram_style) and its read register r0; then L - 1 more read stages (no reset: data)
     logic [W-1:0] r0, rl;
@@ -70,7 +74,10 @@ module rd_fifo #(
         // the read address reaches one LUT per data bit: a wide word is stored as chunks of RCH bits, each chunk RAM read with its own
         // DONT_TOUCH copy (ra) of rp[AW-1:0] (RCH a multiple of the 14 / 7 bits of one LUTRAM slice at depth 32 / 64: no extra slices; 28 b = 2 / 4
         // slices, so a copy reaches a few slices next to each other) and reset by its own DONT_TOUCH register (rh: active high, no inverter, released
-        // one cycle after rl_n, before the first possible read), so the engine reset net does not reach every copy
+        // one cycle after rl_n, before the first possible read), so the engine reset net does not reach every copy.  The write side likewise: each
+        // chunk is written at its own DONT_TOUCH copy (wa) of wp[AW-1:0] with its own write strobe i_vld && wr, wr a DONT_TOUCH copy of i_rdy
+        // (loaded exactly as wp / i_rdy: same reset, enable and next value; ra likewise takes rp's next value: flip-flops only, no counter per copy),
+        // so the strobe is one LUT per chunk next to it, not one LUT driving every LUTRAM write enable of the word
         localparam int RCH = 28;
         localparam int NRA = (W + RCH - 1) / RCH;
         if (NRA == 1) begin : g_r1
@@ -84,15 +91,22 @@ module rd_fifo #(
                 localparam int LO = k * RCH;
                 localparam int CK = (W - LO < RCH) ? W - LO : RCH;
                 (* ram_style = "distributed" *) logic [CK-1:0] mem [D];
-                (* dont_touch = "true" *) logic [AW-1:0] ra;
-                (* dont_touch = "true" *) logic          rh;
+                (* dont_touch = "true" *) logic [AW-1:0] ra, wa;
+                (* dont_touch = "true" *) logic          rh, wr;
                 logic [CK-1:0] q;
+                wire           we = i_vld && wr;
                 always_ff @(posedge clk) begin
                     rh <= !rl_n;
                     if (rh)       ra <= '0;
-                    else if (iss) ra <= ra + 1'b1;
-                    if (push) mem[wp[AW-1:0]] <= i_data[LO +: CK];
-                    if (iss)  q <= mem[ra];
+                    else if (iss) ra <= rp_i[AW-1:0];
+                    if (!rl_n) begin
+                        wa <= '0; wr <= 1'b1;
+                    end else begin
+                        if (push) wa <= wp_i[AW-1:0];
+                        wr <= rdy_n;
+                    end
+                    if (we)  mem[wa] <= i_data[LO +: CK];
+                    if (iss) q <= mem[ra];
                 end
                 assign r0[LO +: CK] = q;
             end
@@ -144,15 +158,16 @@ module rd_fifo #(
     // control
     always_ff @(posedge clk) begin
         if (!rl_n) begin
-            wp <= '0; rp <= '0; rv <= '0; cred <= CW'(OB); ocnt <= '0; oh <= '0; ot <= '0; i_rdy <= 1'b1; ne <= 1'b0; cz <= 1'b1;
+            wp <= '0; rp <= '0; rv <= '0; cred <= CW'(OB); ocnt <= '0; oh <= '0; ot <= '0; i_rdy <= 1'b1; ne <= 1'b0; cz <= 1'b1; o_vld <= 1'b0;
         end else begin
             if (rv[L-1]) ot <= ot_i;
             if (pop)     oh <= oh_i;
             i_rdy <= rdy_n;
             ne    <= ne_n;
             cz    <= cz_n;
-            if (push) wp <= wp + 1'b1;
-            if (iss)  rp <= rp + 1'b1;
+            o_vld <= ov_n;
+            if (push) wp <= wp_i;
+            if (iss)  rp <= rp_i;
             rv   <= L'({rv, iss});
             cred <= cred - CW'(iss) + CW'(pop);
             ocnt <= ocnt + CW'(rv[L-1]) - CW'(pop);

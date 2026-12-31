@@ -14,7 +14,7 @@ mkdir -p "$WORK"
 SRC="$(chip_src "$RTL" "$HERE" "$DIR/rd_cfg.sv" | tr "\n" " ") $HERE/dsp48e2_model.sv"
 TB="$HERE/tb_tap.sv $HERE/tb_fmon.sv $HERE/tb_chip.sv"
 if [ ! -x "$WORK/obj/sim" ] || [ -n "$(find "$RTL" "$HERE/tb_chip.sv" "$HERE/tb_tap.sv" "$HERE/tb_fmon.sv" -newer "$WORK/obj/sim" -print -quit)" ]; then
-    "$VL" --binary --timing -j 16 -O2 -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNOPTFLAT -Wno-MULTIDRIVEN --Mdir "$WORK/obj" -o sim \
+    "$VL" --binary --timing -j 16 -O2 -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNOPTFLAT --Mdir "$WORK/obj" -o sim \
         --top-module tb_chip $SRC $TB > "$WORK/build.log" 2>&1 || { grep -E '%Error' "$WORK/build.log" | head -30; exit 1; }
 fi
 LOG=$WORK/sim_$(basename "$DIR").log

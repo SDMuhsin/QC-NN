@@ -23,6 +23,7 @@ for spec in "lane_row $S/b2_c2_fault" "thr_off $S/b2_c1_fault" "res $S/b2_c2" "m
     m=$1; d=$2
     if [ "$m" = lane_row ] || [ "$m" = thr_off ]; then mut=""; else mut=$m; fi
     if "$HERE/run_bin.sh" "$d" $mut > "$d/mut_$m.log" 2>&1; then echo "FAULT $m PASSED: the bench does not see it"; fail=1
+    elif grep -q 'did not change the RTL' "$d/mut_$m.log"; then echo "MUTANT $m VACUOUS: it does not change the RTL"; fail=1
     else echo "FAIL (expected) fault $m on $(basename "$d"): $(grep -E 'BIN_TB (npe|PASS|FAIL|watchdog)' "$d/mut_$m.log" | cut -c1-110 | head -2 | tr '\n' ' ')"; fi
 done
 exit $fail
