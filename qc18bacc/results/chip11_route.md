@@ -1,7 +1,7 @@
 # chip-v11: chip-v10 RTL (298d8ff) routed at 2.3 ns (434.8 MHz)
 
 # chip12: opt-hard8 298d8ff (timing round 8 on chip-v8 a2cafc6: 14 RTL files changed, no new file), explore, launch.sh -c 298d8ff from a clean worktree, chip_ooc.xdc + -p; gen/rd_cfg.sv md5 2ca14ab7 (same file as chip7-11); 58-file source list identical to chip10; shipped package 128 files
-| run (host) | strategy | period / clock | verdict | WNS | WHS | TNS | THS | unrouted | route err | 35-447 | DRC err | CLB | LUT | FF | LUTRAM | SRL | B36 | B18 | URAM | DSP | hb_warn | P_vectorless |
+| run (host) | strategy | period / clock | verdict | WNS | WHS | TNS | THS | unrouted | route err | 35-447 | DRC err | CLB | LUT | FF | SRL | B36 | B18 | URAM | DSP | hb_warn | P_vectorless |
 | chip12_p235 (tau16) | explore | 2.350 / 425.5 MHz | PASS | +0.075 | +0.004 | 0 | 0 | 0 | 0 | 0 | 0 (1 warning: RTSTAT-10) | 63.34 % | 327,909 | 590,242 | 3,645 | 1441 | 76 | 81 | 563 | 8 | 60.7 W |
 | chip12_p23 (tau13) | explore | 2.300 / 434.8 MHz | PASS | +0.047 | +0.002 | 0 | 0 | 0 | 0 | 0 | 0 (1 warning: RTSTAT-10) | 64.15 % | 328,709 | 591,276 | 3,645 | 1441 | 76 | 81 | 563 | 34 | 62.6 W |
 | chip12_p23s (tau14) | spread | 2.300 / 434.8 MHz | PASS | +0.043 | +0.008 | 0 | 0 | 0 | 0 | 0 | 0 (1 warning: RTSTAT-10) | 69.13 % | 329,408 | 590,601 | 3,645 | 1441 | 76 | 81 | 563 | 16 | 62.8 W |
