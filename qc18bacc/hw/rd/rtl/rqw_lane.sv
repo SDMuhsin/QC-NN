@@ -37,7 +37,7 @@ module rqw_lane
 `endif
     end
     logic signed [PW-1:0] p;
-    logic signed [XW-1:0] xr;
+    (* dont_touch = "true" *) logic signed [XW-1:0] xr;     // stays a slice register: the input adder never feeds the DSP A port (A1 / A2 absorption)
     logic        [MW-1:0] mr;
     logic        [5:0]    kr;
     rqw_mac #(XW, MW) u_mac (.clk, .x(xr), .m(mr), .p);

@@ -94,7 +94,9 @@ module lpe_i8_acc #(
             cap_o[i] <= co_h[i / 4];
         end
 
-    // ---- datapath: 8 DSP48E2, each with its own A / B / opmode registers (copies of its half's)
+    // ---- datapath: 8 DSP48E2, each with its own A / B / opmode registers (copies of its half's).  Only P[ACC_W-1:0] is used and the ALU adds
+    // modulo 2^48, so P[ACC_W-1:0] depends on C[ACC_W-1:0] only: the carry enters zero-extended, each part_sum bit of the previous PE drives one
+    // C pin (a sign extension would put the sign bit on 48 - ACC_W + 1 C pins of a DSP in another column)
     logic [47:0]        p [8];
     logic [8*ACC_W-1:0] p_w;
     for (genvar i = 0; i < 8; i++) begin : g_lane
@@ -108,7 +110,7 @@ module lpe_i8_acc #(
         end
         lpe_i8_dsp u_dsp (
             .clk, .d(27'(pt[PW*i +: PW])), .a(30'(an)), .b(18'(wl)),
-            .c(48'($signed(carry_in[ACC_W*i +: ACC_W]))), .opmode({2'b00, 1'b0, !op[2], op[1], 1'b0, op[0], 1'b0, op[0]}), .p(p[i]));
+            .c(48'(carry_in[ACC_W*i +: ACC_W])), .opmode({2'b00, 1'b0, !op[2], op[1], 1'b0, op[0], 1'b0, op[0]}), .p(p[i]));
         assign p_w[ACC_W*i +: ACC_W] = p[i][ACC_W-1:0];
     end
 

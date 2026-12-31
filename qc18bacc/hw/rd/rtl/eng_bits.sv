@@ -38,6 +38,7 @@ module eng_bits #(
     logic [XB:0]   rs;                             // pixel the reader works on (modulo 2 NOB); its bank = rs[XB-1:0]
     logic [WJ-1:0] w;                              // next word of that pixel
     logic [XB:0]   pc [NPE];                       // pixels completed by PE p (modulo 2 NOB): pc - rs in [0, NOB]
+    logic          has_g [NPE];                    // PE p owns groups (cfg_nout != 0), registered
     logic [CW-1:0] cred;
 
     // ---- per-PE byte RAMs: bank j of PE p is written only by PE p
@@ -49,7 +50,14 @@ module eng_bits #(
             always_ff @(posedge clk) if (by_v[p] && int'(by_g[p][1:0]) == j) mem[{by_x[p], by_g[p][GWG-1:2]}] <= by_d[p];
             assign rd[p][j] = mem[ra];
         end
-        wire last_g = by_v[p] && int'(by_g[p]) == int'(cfg_gbase[p]) + int'(cfg_nout[p]) - 1;
+        // the PE's last group and whether it owns groups, registered from the configuration (written by the program load only, long before
+        // the first byte), so the completion strobe is one compare of by_g against a register
+        logic [6:0] glast;
+        always_ff @(posedge clk) begin
+            glast    <= 7'(cfg_gbase[p]) + 7'(cfg_nout[p]) - 7'd1;
+            has_g[p] <= (cfg_nout[p] != 6'd0);
+        end
+        wire last_g = by_v[p] && 7'(by_g[p]) == glast;
         always_ff @(posedge clk) begin
             if (!rst_n) pc[p] <= '0;
             else if (last_g) pc[p] <= pc[p] + 1'b1;
@@ -57,14 +65,11 @@ module eng_bits #(
     end
 
     // ---- reader: pixel rs is complete when every PE with groups has completed more pixels than the reader has finished
-    logic pix_ok, any_g;
+    logic pix_ok;
     always_comb begin
-        pix_ok = 1'b1; any_g = 1'b0;
-        for (int p = 0; p < NPE; p++) begin
-            pix_ok &= (cfg_nout[p] == 6'd0) || (pc[p] != rs);
-            any_g  |= (cfg_nout[p] != 6'd0);
-        end
-        pix_ok &= any_g;                                            // before the program is loaded no PE owns a group: nothing to read
+        pix_ok = 1'b0;                                              // before the program is loaded no PE owns a group: nothing to read
+        for (int p = 0; p < NPE; p++) pix_ok |= has_g[p];
+        for (int p = 0; p < NPE; p++) pix_ok &= !has_g[p] || (pc[p] != rs);
     end
     wire adv    = !ob_vld || ob_rdy;
     wire step   = adv && pix_ok;

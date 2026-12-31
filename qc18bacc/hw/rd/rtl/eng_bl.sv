@@ -68,6 +68,7 @@ module eng_bl #(
     logic [8*ACC_W-1:0] es [DH];
     logic [GWK-1:0]     ek [DH];
     logic [PXT-1:0]     ex [DH];
+    logic               el [DH];                    // the entry is the PE's last group of its pixel (ek == cfg_nout - 1), flagged at the write
     logic [EW-1:0]      wp, rp;
     logic [CW-1:0]      cnt;
     logic [GWK-1:0]     kk;
@@ -91,7 +92,7 @@ module eng_bl #(
                 if (iwe[e][i]) es[e][ACC_W*i +: ACC_W] <= isum[ACC_W*i +: ACC_W];
     end
     always_ff @(posedge clk) begin
-        if (o_vld) begin ek[wp] <= kk; ex[wp] <= pxo; end
+        if (o_vld) begin ek[wp] <= kk; ex[wp] <= pxo; el[wp] <= (kk == nm1); end
         if (!rst_n) begin
             wp <= '0; rp <= '0; cnt <= '0; kk <= '0; pxo <= '0; act <= 1'b0; s <= '0; err <= 1'b0;
         end else begin
@@ -135,7 +136,7 @@ module eng_bl #(
     logic [PXT+GWK-1:0]   res_addr;
     logic [8*RW-1:0]      res_q;
     eng_lq #(.LANE(1), .OMODE(OMODE), .RMODE(RMODE), .NL(NL), .GW(GWK), .PB(PXT), .ACC_W(ACC_W), .RW(RW), .DIST(LP_DIST)) u_lq (
-        .clk, .rst_n, .go, .g(ek[rp]), .s, .x(ex[rp]), .last(last_slot && int'(ek[rp]) == int'(cfg_nout) - 1), .raw_q, .lp_we, .lp_addr, .lp_data, .tp_we, .tp_addr, .tp_data,
+        .clk, .rst_n, .go, .g(ek[rp]), .s, .x(ex[rp]), .last(last_slot && el[rp]), .raw_q, .lp_we, .lp_addr, .lp_data, .tp_we, .tp_addr, .tp_data,
         .res_addr, .res_q, .res_done, .o_v, .o_g, .o_s, .o_x, .o_lv, .o_y, .o_b);
 
     // ---- residual ring (this PE's groups of the pixels, stream order = consumption order)

@@ -6,8 +6,8 @@
 //              So at most DH groups of a PE are on their way to or in the buffer, an arriving group always finds an entry, whatever the PE count or the
 //              burst of finished groups: the arbiter writes one group per cycle, a PE that finishes groups faster simply idles (back-pressure into
 //              the PE chain).  An arrival at a full buffer cannot happen; it is checked (`err`, sticky, and a fatal assertion in simulation).
-//   arbiter  : lowest PE index with a non-empty buffer (carry-chain lowest-set-bit), registered one-hot select -> AND-OR of the entries per PE group -> OR of the groups -> RAM write:
-//              4 cycles, one group per cycle.
+//   arbiter  : lowest PE index with a non-empty buffer (carry-chain lowest-set-bit), registered one-hot select -> its copies per PE group -> AND-OR of the entries per PE group -> OR of the
+//              groups -> RAM write: 5 cycles, one group per cycle.
 //   banks    : NBK pixel banks used round robin (3 cost no more block RAM than 2: the RAM is 3 wide x 512 deep, a bank is NG deep).  `full[b]` = all NG groups of the pixel in bank b are written (set at the RAM write, cleared by the lane stage when it has issued the last
 //              read of the pixel).  `busy[b]` = bank b is assigned to a started pixel until the lane stage is done with it: the sequencer starts the
 //              next pixel only when its bank is not busy (nb_free), so a PE never writes a bank that is still read.
@@ -63,7 +63,7 @@ module eng_col #(
     end
 
     // entry sums: written one cycle after o_vld from a registered copy of the PE's sum (isum), by write strobes registered per entry and per lane
-    // (iwe: DONT_TOUCH, ACC_W loads each, next to the entry); the arbiter reads an entry two cycles after o_vld at the earliest (cnt -> pop -> sel_q),
+    // (iwe: DONT_TOUCH, ACC_W loads each, next to the entry); the arbiter reads an entry three cycles after o_vld at the earliest (cnt -> pop -> sel_q -> sql),
     // so the later write is never missed.  Group and bank tags are written at o_vld (few bits).
     logic [SW-1:0]  isum [NPE];
     for (genvar p = 0; p < NPE; p++) begin : g_in
@@ -99,9 +99,11 @@ module eng_col #(
         end
     end
 
-    // stage 2: AND-OR of the selected entry inside each group of GP PEs (GP DH <= 6 entries: one or two LUT levels next to the entries), registered;
-    // stage 3: OR of the group words, registered; stage 4: RAM write.  The select of the sums comes in one DONT_TOUCH copy per lane (sql: ACC_W
-    // AND-OR inputs each), sel_q drives the tags.
+    // stage 2: the entry select of the pop (sel_q, next to the arbiter) copied to the PE groups: one DONT_TOUCH copy per lane for the sums (sql:
+    // ACC_W AND-OR inputs each) and one per group for the tags (sqt), so the arbiter's lowest-set-bit chain ends in a register next to it and the
+    // hop to the entries is register to register; stage 3: AND-OR of the selected entry inside each group of GP PEs (GP DH <= 6 entries: one or two
+    // LUT levels next to the entries), registered; stage 4: OR of the group words, registered; stage 5: RAM write.  An entry is read two cycles
+    // after its pop; its slot (credit returned at the pop) is written again only after the PE has issued and finished a new group.
     localparam int GP  = (DH >= 6) ? 1 : 6 / DH;
     localparam int NGP = (NPE + GP - 1) / GP;
     logic [SW-1:0] gs [NGP];
@@ -111,9 +113,12 @@ module eng_col #(
     for (genvar k = 0; k < NGP; k++) begin : g_grp
         localparam int P0 = k * GP, P1 = (P0 + GP > NPE) ? NPE : P0 + GP;
         (* dont_touch = "true" *) logic [7:0] sql [P1 - P0][DH];
+        logic [DH-1:0] sqt [P1 - P0];
         always_ff @(posedge clk) begin
-            for (int p = P0; p < P1; p++)
-                for (int e = 0; e < DH; e++) sql[p - P0][e] <= {8{rst_n && g1[p] && int'(rp[p]) == e}};
+            for (int p = P0; p < P1; p++) begin
+                for (int e = 0; e < DH; e++) sql[p - P0][e] <= {8{rst_n && sel_q[p][e]}};
+                sqt[p - P0] <= rst_n ? sel_q[p] : '0;
+            end
         end
         always_ff @(posedge clk) begin
             logic [SW-1:0] a;
@@ -124,9 +129,9 @@ module eng_col #(
             for (int p = P0; p < P1; p++)
                 for (int e = 0; e < DH; e++) begin
                     for (int i = 0; i < 8; i++) a[ACC_W*i +: ACC_W] |= {ACC_W{sql[p - P0][e][i]}} & es[p][e][ACC_W*i +: ACC_W];
-                    ag |= {GW{sel_q[p][e]}} & eg[p][e];
-                    ab |= {BW{sel_q[p][e]}} & eb[p][e];
-                    av |= sel_q[p][e];
+                    ag |= {GW{sqt[p - P0][e]}} & eg[p][e];
+                    ab |= {BW{sqt[p - P0][e]}} & eb[p][e];
+                    av |= sqt[p - P0][e];
                 end
             gs[k] <= a; gg[k] <= ag; gb[k] <= ab; gv[k] <= rst_n && av;
         end

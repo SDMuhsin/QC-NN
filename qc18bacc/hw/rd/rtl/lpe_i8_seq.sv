@@ -54,13 +54,14 @@ module lpe_i8_seq #(
     logic [PAW-1:0]  gi;
     logic [7:0]      mrem;
 
-    // the compares of the counters are registers (lr: j == cfg_rows - 1, lc: cc == cfg_nch - 1, am: j == cfg_mrow, li: mrem has at most one
-    // plane), loaded with the compare of the counters' next value: at start from the configuration, on a row step from the current counters against
-    // registered configuration constants (rows_m2 = cfg_rows - 2, nch_m2 = cfg_nch - 2, mrow_m1 = cfg_mrow - 1, all modulo the counter width:
-    // j + 1 == x  <=>  j == x - 1); li from the table bit with a new mask, else (a plane dropped) from at most two planes in mrem.  The
+    // the compares of the counters are registers (lr: j == cfg_rows - 1, lc: cc == cfg_nch - 1, li: mrem has at most one plane; and the two
+    // combinations the issue condition needs: lrc = lr || lc, atm = rf && j == cfg_mrow, the first item of the lead-out segment), loaded with the
+    // compare of the counters' next value: at start from the configuration, on a row step from the current counters against registered configuration
+    // constants (rows_m2 = cfg_rows - 2, nch_m2 = cfg_nch - 2, mrow_m1 = cfg_mrow - 1, all modulo the counter width: j + 1 == x  <=>  j == x - 1);
+    // li from the table bit with a new mask, else (a plane dropped) from at most two planes in mrem; atm clears on a plane step (rf falls).  The
     // configuration is written by the program load only, long before a start, so the constants are settled.  The issue condition is then one or
     // two LUTs of registers.
-    logic            lr, lc, am, li;
+    logic            lr, lc, lrc, atm, li;
     logic [RW-1:0]   rows_m2, mrow_m1;
     logic [CHW-1:0]  nch_m2;
     always_ff @(posedge clk) begin
@@ -70,15 +71,17 @@ module lpe_i8_seq #(
     end
     wire             last_row = lr;
     wire             last_chk = lc;
-    wire             at_mrow  = rf && am;                                  // first item of the lead-out segment
+    wire             at_mrow  = atm;                                       // first item of the lead-out segment
     wire             wait_c   = at_mrow && !carry_vld;                     // next PE's sum not there yet
     wire [7:0]       mrem_n   = mrem & (mrem - 8'd1);                      // mask without its lowest plane
     wire             last_it  = li;
-    wire             need     = last_it && (last_row || last_chk) && !lead_r;   // the item completes a group that this PE outputs: needs a group-buffer slot
+    wire             need     = last_it && lrc && !lead_r;                 // the item completes a group that this PE outputs: needs a group-buffer slot
     wire             iss      = busy && !wait_c && (room || !need);
     assign           resv     = iss && need;
     wire             go       = start;
     wire [CHW-1:0]   ccn      = last_chk ? '0 : cc + 1'b1;
+    wire             lr_go    = (cfg_rows == RW'(1)), lc_go = (cfg_c0 == cfg_nch - 1'b1);     // lr / lc at start
+    wire             lr_st    = (j == rows_m2), lc_st = lc ? (cfg_nch == CHW'(1)) : (cc == nch_m2);   // lr / lc after a row step
     logic [8:0]      mk_q;
 
     lpe_i8_mk #(.CHW(CHW)) u_mk (
@@ -99,7 +102,7 @@ module lpe_i8_seq #(
     assign lead      = lead_r;
     assign dummy     = (mrem == 8'd0);
     assign seg_first = rf && ((j == '0) || (cc == '0));
-    assign seg_last  = last_it && (last_row || last_chk);
+    assign seg_last  = last_it && lrc;
     assign cm        = at_mrow;
 
     always_ff @(posedge clk) begin
@@ -108,14 +111,14 @@ module lpe_i8_seq #(
         else if (iss && last_it && last_row) busy <= 1'b0;
         if (go) begin
             j <= '0; cc <= cfg_c0; gi <= '0; lead_r <= (cfg_c0 != '0); mrem <= mk_q[7:0]; rf <= 1'b1; rb <= ~rb;
-            lr <= (cfg_rows == RW'(1)); lc <= (cfg_c0 == cfg_nch - 1'b1); am <= (cfg_mrow == '0); li <= mk_q[8];
+            lr <= lr_go; lc <= lc_go; lrc <= lr_go || lc_go; atm <= (cfg_mrow == '0); li <= mk_q[8];
         end else if (iss) begin
             if (!last_it) begin
-                mrem <= mrem_n; rf <= 1'b0; li <= ($countones(mrem) <= 2);
+                mrem <= mrem_n; rf <= 1'b0; atm <= 1'b0; li <= ($countones(mrem) <= 2);
             end else begin
                 if (seg_last) begin gi <= gi + 1'b1; lead_r <= 1'b0; end
                 j <= j + 1'b1; cc <= ccn; mrem <= mk_q[7:0]; rf <= 1'b1;
-                lr <= (j == rows_m2); am <= (j == mrow_m1); lc <= lc ? (cfg_nch == CHW'(1)) : (cc == nch_m2); li <= mk_q[8];
+                lr <= lr_st; lc <= lc_st; lrc <= lr_st || lc_st; atm <= (j == mrow_m1); li <= mk_q[8];
             end
         end
         if (!rst_n) rb <= 1'b0;

@@ -47,13 +47,14 @@ module rd_fifo #(
     wire push = i_vld && i_rdy;
     wire pop  = o_vld && o_rdy;
     wire iss  = ne && cz;
-    assign o_vld  = ocnt != '0;
-    // next flag values: used' = used + push - iss, cred' = cred - iss + pop; the compares of used / cred are on registers only
+    // next flag values: used' = used + push - iss, cred' = cred - iss + pop, ocnt' = ocnt + rv[L-1] - pop; the compares of used / cred / ocnt
+    // are on registers only.  o_vld (ocnt' != 0) is such a flag too, so the consumer sees a register
     wire u_nf  = used != (AW + 1)'(D), u_nf1 = used != (AW + 1)'(D - 1), u_n1 = used != (AW + 1)'(1);
     wire c_n1  = cred != CW'(1);
     wire rdy_n = push ? (iss ? u_nf : u_nf1) : (iss || u_nf);
     wire ne_n  = push ? (iss ? ne : 1'b1) : (iss ? u_n1 : ne);
     wire cz_n  = pop ? (iss ? cz : 1'b1) : (iss ? c_n1 : cz);
+    wire ov_n  = rv[L-1] || (pop ? ocnt != CW'(1) : o_vld);
 
     // RAM (one declaration per style, each with a literal ram_style) and its read register r0; then L - 1 more read stages (no reset: data)
     logic [W-1:0] r0, rl;
@@ -157,13 +158,14 @@ module rd_fifo #(
     // control
     always_ff @(posedge clk) begin
         if (!rl_n) begin
-            wp <= '0; rp <= '0; rv <= '0; cred <= CW'(OB); ocnt <= '0; oh <= '0; ot <= '0; i_rdy <= 1'b1; ne <= 1'b0; cz <= 1'b1;
+            wp <= '0; rp <= '0; rv <= '0; cred <= CW'(OB); ocnt <= '0; oh <= '0; ot <= '0; i_rdy <= 1'b1; ne <= 1'b0; cz <= 1'b1; o_vld <= 1'b0;
         end else begin
             if (rv[L-1]) ot <= ot_i;
             if (pop)     oh <= oh_i;
             i_rdy <= rdy_n;
             ne    <= ne_n;
             cz    <= cz_n;
+            o_vld <= ov_n;
             if (push) wp <= wp_i;
             if (iss)  rp <= rp_i;
             rv   <= L'({rv, iss});

@@ -30,7 +30,7 @@ if [ -n "$MUT" ]; then
     mkdir -p "$SRC"
     cp "$RTL"/*.sv "$SRC"/
     case "$MUT" in
-        merge_drop) sed -i 's/48.(\$signed(carry_in\[ACC_W\*i +: ACC_W\]))/48'"'"'d0/' "$SRC/lpe_i8_acc.sv" ;;
+        merge_drop) sed -i 's/48.(carry_in\[ACC_W\*i +: ACC_W\])/48'"'"'d0/' "$SRC/lpe_i8_acc.sv" ;;
         res)        DEFS="$DEFS -DRQW_MUT_RES" ;;
         *) echo "unknown mutant $MUT"; exit 2 ;;
     esac
