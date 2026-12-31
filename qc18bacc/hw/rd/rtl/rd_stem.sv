@@ -50,16 +50,26 @@ module rd_stem #(
     wire         row_r;                          // output row ro done (reader below)
     wire  [2:0]  ahead_n = ahead + 3'(row_w) - 3'(row_r);
     logic [23:0] rq_r [3];                       // ring r read at the address of window row r (reader below)
+    // read address of ring r: a DONT_TOUCH register {gr[1:0], st[4:0]} per ring (gr = ro + r - 1, the ring row of window row r), loaded exactly as
+    // ro / st (same reset, enables and next values), so the reader's step counter does not drive the read address pins of all three rings
     logic [6:0]  ra_r [3];
+    logic        go, stl;                        // reader: column step start, last step of the row (reader below)
     for (genvar r = 0; r < 3; r++) begin : g_ring
         (* ram_style = "distributed" *) logic [23:0] ring [128];
         (* dont_touch = "true" *) logic [6:0] a_w;
         (* dont_touch = "true" *) logic       we_w;
+        (* dont_touch = "true" *) logic [6:0] a_r;
         always_ff @(posedge clk) begin
             a_w  <= {rw[1:0], wx};
             we_w <= rst_n && px_vld && px_rdy;
             if (we_w) ring[a_w] <= q_w;
+            if (!rst_n) a_r <= {2'(r - 1), 5'd0};
+            else if (go) begin
+                a_r[4:0] <= stl ? 5'd0 : a_r[4:0] + 5'd1;
+                if (stl) a_r[6:5] <= a_r[6:5] + 2'd1;
+            end
         end
+        assign ra_r[r] = a_r;
         assign rq_r[r] = ring[ra_r[r]];
     end
     always_ff @(posedge clk)
@@ -83,41 +93,52 @@ module rd_stem #(
     // loaded from `ahead` (= rw - ro) and ro of the cycle before, i.e. the rows whose ring write is done (it lands one cycle after rw counts them).
     // Exact: row_in is only used with ph == 0, and ro never changes in the cycle before one (it changes after a go, which is followed by ph != 0,
     // PP >= 2).  stz / stl: st == 0 / st == 32 as registers, so go is one LUT of registers ahead of the window registers' enables.
-    logic        row_in, stz, stl;
-    wire         go   = (ph == '0) && (stz ? row_in : cred_ok);
+    logic        row_in, stz;
+    logic        cred_ok_n;                      // next value of cred_ok (credits below)
+    wire         row_in_n = (ry == 5'd31) ? ahead >= 3'd1 : ahead >= 3'd2;
+    wire  [$clog2(PP)-1:0] ph_n = (go || ph != '0) ? ((int'(ph) == PP - 1) ? '0 : ph + 1'b1) : ph;
+    wire         stz_n    = go ? stl : stz;
+    assign go    = (ph == '0) && (stz ? row_in : cred_ok);
     assign row_r = go && stl;
     // the window registers are held in NWC copies, copy h feeding the adder trees of channels 64 h / NWC .. 64 (h + 1) / NWC - 1 (each bit
-    // reaches the trees of fewer channels); every copy loads the next window wn computed once from copy 0 (flip-flops only); DONT_TOUCH, so
-    // the equivalent copies are not merged
-    localparam int NWC = 2;
-    (* dont_touch = "true" *) logic [23:0] win [NWC][3][3];     // [copy][window row][column: 0 = x - 1, 1 = x, 2 = x + 1]
-    logic [23:0] wn [3][3];
+    // reaches the trees of fewer channels); every copy loads the next window computed from copy 0 (flip-flops only); DONT_TOUCH, so the
+    // equivalent copies are not merged.  Each copy has its own load enable go_c and column-0 / 1 clear stz_c, one LUT of its own DONT_TOUCH
+    // copies of ph, stz, row_in and cred_ok (loaded exactly as those: same reset and next values), so no single LUT drives every window register.
+    localparam int NWC = 3;
+    logic [23:0] win [NWC][3][3];                // [copy][window row][column: 0 = x - 1, 1 = x, 2 = x + 1]
     logic [23:0] col [3];
     always_comb
         for (int r = 0; r < 3; r++) begin
-            logic [15:0] gr;
-            gr = ro + 16'(r) - 16'd1;
-            ra_r[r] = {gr[1:0], st[4:0]};
             col[r] = rq_r[r];
             if ((r == 0 && ry == 5'd0) || (r == 2 && ry == 5'd31) || stl) col[r] = '0;
-            wn[r][0] = stz ? '0 : win[0][r][1];
-            wn[r][1] = stz ? '0 : win[0][r][2];
-            wn[r][2] = col[r];
         end
-    logic e1, e2;
-    always_ff @(posedge clk) begin
-        if (go)
-            for (int h = 0; h < NWC; h++) win[h] <= wn;
+    for (genvar h = 0; h < NWC; h++) begin : g_wc
+        (* dont_touch = "true" *) logic [23:0] w [3][3];
+        (* dont_touch = "true" *) logic [$clog2(PP)-1:0] ph_c;
+        (* dont_touch = "true" *) logic stz_c, row_in_c, cred_ok_c;
+        wire go_c = (ph_c == '0) && (stz_c ? row_in_c : cred_ok_c);
+        always_ff @(posedge clk) begin
+            if (!rst_n) begin ph_c <= '0; stz_c <= 1'b1; row_in_c <= 1'b0; cred_ok_c <= 1'b0; end
+            else begin ph_c <= ph_n; stz_c <= stz_n; row_in_c <= row_in_n; cred_ok_c <= cred_ok_n; end
+            if (go_c)
+                for (int r = 0; r < 3; r++) begin
+                    w[r][0] <= stz_c ? '0 : win[0][r][1];
+                    w[r][1] <= stz_c ? '0 : win[0][r][2];
+                    w[r][2] <= col[r];
+                end
+        end
+        assign win[h] = w;
     end
+    logic e1, e2;
     always_ff @(posedge clk) begin
         if (!rst_n) begin ro <= '0; st <= '0; stz <= 1'b1; stl <= 1'b0; ph <= '0; e1 <= 1'b0; row_in <= 1'b0; end
         else begin
-            row_in <= (ry == 5'd31) ? ahead >= 3'd1 : ahead >= 3'd2;
+            row_in <= row_in_n;
             e1 <= go && !stz;
-            if (go || ph != '0) ph <= (int'(ph) == PP - 1) ? '0 : ph + 1'b1;
+            ph  <= ph_n;
+            stz <= stz_n;
             if (go) begin
                 st  <= stl ? '0 : st + 6'd1;
-                stz <= stl;
                 stl <= (st == 6'd31);
             end
             if (row_r) ro <= ro + 16'd1;
@@ -262,13 +283,16 @@ module rd_stem #(
         $error("rd_stem: the registered credit flag needs PP >= 2");
     end
     wire start_px = go && st != '0;
+    always_comb begin
+        cred_ok_n = cb != '0;
+        for (int g = 0; g < 8; g++) if (cy[g] == '0) cred_ok_n = 1'b0;
+    end
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             for (int g = 0; g < 8; g++) cy[g] <= CW'(DS);
             cb <= CW'(DS); half <= 1'b0; cred_ok <= 1'b0;
         end else begin
-            cred_ok <= cb != '0;
-            for (int g = 0; g < 8; g++) if (cy[g] == '0) cred_ok <= 1'b0;
+            cred_ok <= cred_ok_n;
             for (int g = 0; g < 8; g++) cy[g] <= cy[g] - CW'(start_px) + CW'(yp[g]);
             cb <= cb - CW'(start_px) + CW'(bp_);
             if (ob_vld && ob_rdy) half <= !half;

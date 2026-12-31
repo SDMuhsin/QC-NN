@@ -221,7 +221,7 @@ module rd_cls #(
     // ---------------------------------------------------------------- FC sequencer: row j NM + k per cycle
     // The FC starts an image only when the logit FIFO has room for its NCLS logits plus every logit still in the pipeline: a row issued in cycle t
     // reaches the FIFO (lo_v) in t + FL + 1 and its occupancy (olvl_w) in t + FL + 2, so at most FL + 1 logits are not yet counted (OFM = FL + 2).
-    localparam int FL  = 9;                         // f[FL]: ps valid (pipeline below)
+    localparam int FL  = 10;                        // f[FL]: ps valid (pipeline below)
     localparam int OFM = FL + 2;
     logic           f_run;
     logic [JW-1:0]  fj;
@@ -246,7 +246,8 @@ module rd_cls #(
     end
     // pipeline: cycle 0 address (fa, fk, fj), 1 RAM / pq read address copies (pa), 2 RAM output register (weights w2) / pq column (x2), 3 fabric
     // registers of both (w3, x3: DONT_TOUCH, so they stay slice registers between the RAMs and the DSPs), 4 .. 6 the 32 products, each in one
-    // DSP48E2 (input registers w4 / x4 = AREG / BREG, pm = MREG, pr = PREG), 7 NS partial sums (pp), 8 NQ sums of those (pq), 9 sum (ps), then
+    // DSP48E2 (input registers w4 / x4 = AREG / BREG, pm = MREG, pr = PREG), 7 a fabric copy of the products (pf, next to the adder tree, so the
+    // DSPs keep PREG and the hop out of the DSP column is register to register), 8 NS partial sums (pp), 9 NQ sums of those (pq), 10 sum (ps), then
     // accumulate; every adder stage sums at most 4 terms (two carry-chain levels).  The bias of the class is read from its LUTRAM one stage early
     // (bq, at f[FL - 1]), so the accumulate starts from registers
     localparam int NS = 8;                          // partial sums of 32 / NS products
@@ -268,6 +269,7 @@ module rd_cls #(
     logic signed [7:0]    x4 [32];
     (* use_dsp = "yes" *) logic signed [15:0] pm [32];
     logic signed [15:0]   pr [32];                  // products (int8 x u7 fits 16 b), sign-extended to SW in the adder tree
+    logic signed [15:0]   pf [32];
     logic signed [SW-1:0] pp [NS];
     logic signed [SW-1:0] pq [NQ];
     logic signed [SW-1:0] ps;
@@ -278,11 +280,12 @@ module rd_cls #(
             x4[n] <= {1'b0, x3[n]};
             pm[n] <= w4[n] * x4[n];
             pr[n] <= pm[n];
+            pf[n] <= pr[n];
         end
         for (int i = 0; i < NS; i++) begin
             logic signed [SW-1:0] s;
             s = '0;
-            for (int n = 0; n < 32 / NS; n++) s = s + pr[32 / NS * i + n];
+            for (int n = 0; n < 32 / NS; n++) s = s + pf[32 / NS * i + n];
             pp[i] <= s;
         end
         for (int i = 0; i < NQ; i++) begin

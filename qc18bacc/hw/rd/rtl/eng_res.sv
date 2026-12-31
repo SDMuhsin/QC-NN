@@ -26,13 +26,15 @@ module eng_res #(
     input  logic [PB+GW-1:0] rd_addr,
     output logic [DW-1:0]   rd_q
 );
-    logic [15:0]   wpix, rpix, ipix;
+    logic [15:0]   wpix, ipix;
     logic [GW-1:0] wg;
 
-    // rs_rdy: a register loaded with its next value (exact), from compares of the fill on registers and one LUT of the handshake
-    wire [15:0] fill  = wpix - rpix;
+    // rs_rdy: a register loaded with its next value (exact), from compares of the fill on registers and one LUT of the handshake.  The fill
+    // (written - consumed pixels, 0 .. NPIX) is its own small counter, so each compare is one LUT of registers
+    localparam int FW = PB + 1;
+    logic [FW-1:0] fill;
     wire        w_inc = rs_vld && rs_rdy && wg == ng_m1;
-    wire        rdy_n = (w_inc && !rd_done) ? (fill < 16'(NPIX - 1)) : ((rd_done && !w_inc) ? (fill <= 16'(NPIX)) : (fill < 16'(NPIX)));
+    wire        rdy_n = (w_inc && !rd_done) ? (fill < FW'(NPIX - 1)) : ((rd_done && !w_inc) ? (fill <= FW'(NPIX)) : (fill < FW'(NPIX)));
     assign res_ok = (wpix != ipix);
     // the store in slices of SLW bits (one block RAM wide: as many block RAMs as one wide array), each written with its own strobe rs_vld && wr,
     // wr a DONT_TOUCH copy of rs_rdy (same reset and next value), so no register drives the write enables of every block RAM
@@ -54,14 +56,14 @@ module eng_res #(
     end
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            wpix <= '0; rpix <= '0; ipix <= '0; wg <= '0; rs_rdy <= 1'b1;
+            wpix <= '0; fill <= '0; ipix <= '0; wg <= '0; rs_rdy <= 1'b1;
         end else begin
             rs_rdy <= rdy_n;
+            fill   <= fill + FW'(w_inc) - FW'(rd_done);
             if (rs_vld && rs_rdy) begin
                 if (wg == ng_m1) begin wg <= '0; wpix <= wpix + 16'd1; end
                 else wg <= wg + 1'b1;
             end
-            if (rd_done) rpix <= rpix + 16'd1;
             if (lane_start) ipix <= ipix + 16'd1;
         end
     end
