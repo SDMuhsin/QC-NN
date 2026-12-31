@@ -60,9 +60,11 @@ module lpe_i8_chain #(
     // ---- mask write port: a two-stage registered tree with one leaf per PE (eng_bcast, DONT_TOUCH: the port spans the PE array): a write issued
     // in cycle t reaches the PEs in t + 2, a start accepted in t reaches them in t + 1 (go_q), so a write issued in the cycle of an accepted start
     // or the cycle before would land in or after the go cycle (asserted: it is not allowed)
-    localparam int MKW = 1 + CHW + 8;
+    // The word carries one more bit, computed here once for all PEs: the mask has at most one plane (the sequencer's last-item flag of a new mask).
+    localparam int MKW = 1 + CHW + 9;
     logic [MKW-1:0] mk_q [NPE];
-    eng_bcast #(.W(MKW), .NC(NPE), .ST(2)) u_bc_mk (.clk, .d({rst_n && mk_we, mk_addr, mk_data}), .q(mk_q));
+    wire            mk_one = (mk_data & (mk_data - 8'd1)) == 8'd0;
+    eng_bcast #(.W(MKW), .NC(NPE), .ST(2)) u_bc_mk (.clk, .d({rst_n && mk_we, mk_addr, mk_one, mk_data}), .q(mk_q));
 
     // ---- ready tree: group idle flags (registered), all-idle, armed
     logic [NG-1:0] idle_g;
@@ -98,8 +100,8 @@ module lpe_i8_chain #(
         (* dont_touch = "true" *) logic go_q;
         always_ff @(posedge clk) go_q <= rst_n && acc_start;
         wire            mk_we_q = mk_q[p][MKW-1];
-        wire [CHW-1:0]  mk_addr_q = mk_q[p][8 +: CHW];
-        wire [7:0]      mk_data_q = mk_q[p][7:0];
+        wire [CHW-1:0]  mk_addr_q = mk_q[p][9 +: CHW];
+        wire [8:0]      mk_data_q = mk_q[p][8:0];
         lpe_i8 #(.KB(KB), .ACC_W(ACC_W), .DEPTH(DEPTH), .PAW(PAW), .AHEAD(AHEAD), .MERGE(p != NPE - 1)) u_pe (
             .clk, .rst_n,
             .ld_we(ld_we[p]), .ld_addr(ld_addr[p]), .ld_code(ld_code[p]),

@@ -41,7 +41,7 @@ RQ=$(lane_src "$SRC")
 ENG="$(eng_src "$SRC") $SRC/eng_col.sv $SRC/eng_lane.sv $SRC/eng_i8.sv"
 WIN=$(win_src "$SRC" "$HERE" | sed "s# $HERE/tb_win_drv.sv##")
 if [ ! -x "$WORK/obj/sim" ] || [ -n "$(find "$SRC" "$HERE/tb_eng.sv" "$HERE/dsp48e2_model.sv" -newer "$WORK/obj/sim" -print -quit)" ]; then
-    "$VL" --binary --timing -j 8 -O2 -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNOPTFLAT -Wno-MULTIDRIVEN --Mdir "$WORK/obj" -o sim $G -GNPE="$NPE" -GDH="$DH" -GNBK="$NBK" $DEFS \
+    "$VL" --binary --timing -j 8 -O2 -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNOPTFLAT --Mdir "$WORK/obj" -o sim $G -GNPE="$NPE" -GDH="$DH" -GNBK="$NBK" $DEFS \
         --top-module tb_eng $PE $RQ $WIN $ENG "$HERE/tb_eng.sv" > "$WORK/build.log" 2>&1 || { tail -40 "$WORK/build.log"; exit 1; }
 fi
 LOG=$WORK/sim_$(basename "$DIR").log

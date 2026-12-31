@@ -45,7 +45,7 @@ module lpe_i8 #(
     input  logic [AW-1:0]       cfg_mrow,
     input  logic                mk_we,
     input  logic [CHW-1:0]      mk_addr,
-    input  logic [7:0]          mk_data,
+    input  logic [8:0]          mk_data,         // {at most one plane, plane mask} (lpe_i8_seq)
     input  logic                start,
     output logic                ready,
     output logic [CHW-1:0]      a_sel,

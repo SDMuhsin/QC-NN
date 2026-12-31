@@ -42,7 +42,7 @@ module rd_stem #(
     // ---------------------------------------------------------------- input: LUT, ring write
     // The ring is stored once per window row it is read for (ring r: read port of window row r), each copy written with its own DONT_TOUCH write
     // address and strobe (a_w, we_w), so a write port register reaches one copy's LUTRAMs only.
-    logic [15:0] rw, ro, rwd;                    // global input row being written, global output row being read, rw one cycle later (ring written)
+    logic [15:0] rw, ro;                         // global input row being written, global output row being read
     logic [4:0]  wx;
     logic [23:0] q_w;
     logic [2:0]  ahead;                          // rw - ro (0 .. 3: a row is written only while ahead <= 2, read only once written)
@@ -65,9 +65,8 @@ module rd_stem #(
     always_ff @(posedge clk)
         for (int c = 0; c < 3; c++) q_w[8 * c +: 8] <= LUT[8 * (256 * c + int'(px_data[8 * c +: 8])) +: 8];
     always_ff @(posedge clk) begin
-        if (!rst_n) begin rw <= '0; wx <= '0; rwd <= '0; ahead <= '0; px_rdy <= 1'b0; end
+        if (!rst_n) begin rw <= '0; wx <= '0; ahead <= '0; px_rdy <= 1'b0; end
         else begin
-            rwd    <= rw;
             ahead  <= ahead_n;
             px_rdy <= ahead_n <= 3'd2;               // registered output: the condition of the next cycle's (rw, ro)
             if (px_vld && px_rdy) wx <= wx + 5'd1;
@@ -80,10 +79,13 @@ module rd_stem #(
     logic [$clog2(PP)-1:0] ph;
     logic        cred_ok;
     wire  [4:0]  ry   = ro[4:0];
-    wire  [15:0] need = rwd - ro;                // input rows complete beyond ro
-    wire         row_in = !need[15] && (ry == 5'd31 ? need >= 16'd1 : need >= 16'd2);
-    wire         go   = (ph == '0) && (st == '0 ? row_in : cred_ok);
-    assign row_r = go && st == 6'd32;
+    // row_in: the window rows of output row ro are in the ring (rows written beyond ro: >= 2, >= 1 for the last row of an image), a register
+    // loaded from `ahead` (= rw - ro) and ro of the cycle before, i.e. the rows whose ring write is done (it lands one cycle after rw counts them).
+    // Exact: row_in is only used with ph == 0, and ro never changes in the cycle before one (it changes after a go, which is followed by ph != 0,
+    // PP >= 2).  stz / stl: st == 0 / st == 32 as registers, so go is one LUT of registers ahead of the window registers' enables.
+    logic        row_in, stz, stl;
+    wire         go   = (ph == '0) && (stz ? row_in : cred_ok);
+    assign row_r = go && stl;
     // the window registers are held in NWC copies, copy h feeding the adder trees of channels 64 h / NWC .. 64 (h + 1) / NWC - 1 (each bit
     // reaches the trees of fewer channels); every copy loads the next window wn computed once from copy 0 (flip-flops only); DONT_TOUCH, so
     // the equivalent copies are not merged
@@ -97,9 +99,9 @@ module rd_stem #(
             gr = ro + 16'(r) - 16'd1;
             ra_r[r] = {gr[1:0], st[4:0]};
             col[r] = rq_r[r];
-            if ((r == 0 && ry == 5'd0) || (r == 2 && ry == 5'd31) || st == 6'd32) col[r] = '0;
-            wn[r][0] = (st == '0) ? '0 : win[0][r][1];
-            wn[r][1] = (st == '0) ? '0 : win[0][r][2];
+            if ((r == 0 && ry == 5'd0) || (r == 2 && ry == 5'd31) || stl) col[r] = '0;
+            wn[r][0] = stz ? '0 : win[0][r][1];
+            wn[r][1] = stz ? '0 : win[0][r][2];
             wn[r][2] = col[r];
         end
     logic e1, e2;
@@ -108,11 +110,16 @@ module rd_stem #(
             for (int h = 0; h < NWC; h++) win[h] <= wn;
     end
     always_ff @(posedge clk) begin
-        if (!rst_n) begin ro <= '0; st <= '0; ph <= '0; e1 <= 1'b0; end
+        if (!rst_n) begin ro <= '0; st <= '0; stz <= 1'b1; stl <= 1'b0; ph <= '0; e1 <= 1'b0; row_in <= 1'b0; end
         else begin
-            e1 <= go && st != '0;
+            row_in <= (ry == 5'd31) ? ahead >= 3'd1 : ahead >= 3'd2;
+            e1 <= go && !stz;
             if (go || ph != '0) ph <= (int'(ph) == PP - 1) ? '0 : ph + 1'b1;
-            if (go) st <= (st == 6'd32) ? '0 : st + 6'd1;
+            if (go) begin
+                st  <= stl ? '0 : st + 6'd1;
+                stz <= stl;
+                stl <= (st == 6'd31);
+            end
             if (row_r) ro <= ro + 16'd1;
         end
     end
@@ -211,24 +218,24 @@ module rd_stem #(
     end
 
     // ---------------------------------------------------------------- pixel assembly, output FIFOs, credits
-    // per group g: the lane results of slot s go to channels NLG s + l; write enables ye[s][l] = vd[RQ_LAT] && so == s, registered one stage
-    // early, one DONT_TOUCH copy per group and lane (18 loads: one channel's result and compare bit)
+    // per group g: channel c = NLG s + l takes the result of lane l in slot s; its write enable ye = vd[RQ_LAT] && so == s, registered one stage
+    // early, one DONT_TOUCH copy per group and channel (18 loads: the channel's result and compare bit)
     logic [135:0] yw [8];
     logic [7:0]   bw [8];
     logic [63:0]  bwv;
     logic         wr_px;
     wire  [$clog2(PP)-1:0] so = sd[RQ_LAT];
     for (genvar g = 0; g < 8; g++) begin : g_a
-        (* dont_touch = "true" *) logic [PP-1:0][NLG-1:0] ye;
-        always_ff @(posedge clk) begin
-            for (int s = 0; s < PP; s++) ye[s] <= {NLG{rst_n && vd[RQ_LAT - 1] && int'(sd[RQ_LAT - 1]) == s}};
-            for (int s = 0; s < PP; s++)
-                for (int l = 0; l < NLG; l++)
-                    if (ye[s][l])
-                        if (NLG * s + l < 8) begin
-                            yw[g][17 * (NLG * s + l) +: 17] <= ly[g][l];
-                            bw[g][NLG * s + l] <= lb[g][l];
-                        end
+        for (genvar c = 0; c < 8; c++) begin : g_c
+            (* dont_touch = "true" *) logic ye;
+            logic signed [16:0] yc;
+            logic               bc;
+            always_ff @(posedge clk) begin
+                ye <= rst_n && vd[RQ_LAT - 1] && int'(sd[RQ_LAT - 1]) == c / NLG;
+                if (ye) begin yc <= ly[g][c % NLG]; bc <= lb[g][c % NLG]; end
+            end
+            assign yw[g][17 * c +: 17] = yc;
+            assign bw[g][c] = bc;
         end
         assign bwv[8 * g +: 8] = bw[g];
     end

@@ -102,22 +102,40 @@ module rd_cls #(
     logic [8*SW-1:0] sum;
     assign in_rdy = run && !(pxi == PXW'(NPX - 1) && cv_busy);
     wire  iacc = in_vld && in_rdy;
+    // two stages per word: (1) the accumulator row of group gi read into a register with the word and its flags, (2) add and write back (and the hold
+    // row of the last pixel).  The next read of the same row comes NG >= 2 words later, after its write.
+    if (NG < 2) begin : g_ng_chk
+        $error("rd_cls: the two-stage pool needs NG >= 2 groups");
+    end
+    logic            a_v, a_first, a_last, a_end;
+    logic [GW-1:0]   a_g;
+    logic [8*RW-1:0] a_d;
+    logic [8*SW-1:0] a_r;
+    always_ff @(posedge clk) begin
+        a_v     <= rst_n && iacc;
+        a_first <= pxi == '0;
+        a_last  <= pxi == PXW'(NPX - 1);
+        a_end   <= pxi == PXW'(NPX - 1) && gi == GW'(NG - 1);
+        a_g     <= gi;
+        a_d     <= in_data;
+        a_r     <= pacc_m[gi];
+    end
     always_comb
         for (int i = 0; i < 8; i++) begin
             logic signed [RW-1:0] v;
-            v = in_data[RW * i +: RW];
-            sum[SW * i +: SW] = (pxi == '0 ? SW'(0) : pacc_m[gi][SW * i +: SW]) + (v[RW-1] ? SW'(0) : SW'(v));
+            v = a_d[RW * i +: RW];
+            sum[SW * i +: SW] = (a_first ? SW'(0) : a_r[SW * i +: SW]) + (v[RW-1] ? SW'(0) : SW'(v));
         end
     always_ff @(posedge clk) begin
-        if (iacc) pacc_m[gi] <= sum;
-        if (iacc && pxi == PXW'(NPX - 1)) hold[gi] <= sum;
+        if (a_v) pacc_m[a_g] <= sum;
+        if (a_v && a_last) hold[a_g] <= sum;
     end
     logic          cv_go;
     logic [GW+2:0] cc;                             // channel being converted
     always_ff @(posedge clk) begin
         if (!rst_n) begin gi <= '0; pxi <= '0; cv_go <= 1'b0; end
         else begin
-            cv_go <= iacc && pxi == PXW'(NPX - 1) && gi == GW'(NG - 1);
+            cv_go <= a_v && a_end;
             if (iacc) begin
                 gi <= gi + 1'b1;
                 if (gi == GW'(NG - 1)) pxi <= pxi + 1'b1;

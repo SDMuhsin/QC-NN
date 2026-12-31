@@ -27,19 +27,32 @@ module eng_res #(
     output logic [DW-1:0]   rd_q
 );
     logic [15:0]   wpix, rpix, ipix;
-    logic [DW-1:0] mem_q;
     logic [GW-1:0] wg;
-    (* ram_style = "block" *) logic [DW-1:0] mem [0:NG*NPIX-1];
 
     // rs_rdy: a register loaded with its next value (exact), from compares of the fill on registers and one LUT of the handshake
     wire [15:0] fill  = wpix - rpix;
     wire        w_inc = rs_vld && rs_rdy && wg == ng_m1;
     wire        rdy_n = (w_inc && !rd_done) ? (fill < 16'(NPIX - 1)) : ((rd_done && !w_inc) ? (fill <= 16'(NPIX)) : (fill < 16'(NPIX)));
     assign res_ok = (wpix != ipix);
+    // the store in slices of SLW bits (one block RAM wide: as many block RAMs as one wide array), each written with its own strobe rs_vld && wr,
+    // wr a DONT_TOUCH copy of rs_rdy (same reset and next value), so no register drives the write enables of every block RAM
+    localparam int SLW = 72;
+    localparam int NSL = (DW + SLW - 1) / SLW;
+    for (genvar s = 0; s < NSL; s++) begin : g_sl
+        localparam int LO = s * SLW;
+        localparam int CW = (DW - LO < SLW) ? DW - LO : SLW;
+        (* ram_style = "block" *) logic [CW-1:0] mem [0:NG*NPIX-1];
+        (* dont_touch = "true" *) logic wr;
+        logic [CW-1:0] mq, q;
+        always_ff @(posedge clk) begin
+            wr <= rst_n ? rdy_n : 1'b1;
+            if (rs_vld && wr) mem[{wpix[PB-1:0], wg}] <= rs_data[LO +: CW];
+            mq <= mem[rd_addr];
+            q  <= mq;                                    // block RAM output register: the word of rd_addr is on rd_q two cycles later
+        end
+        assign rd_q[LO +: CW] = q;
+    end
     always_ff @(posedge clk) begin
-        if (rs_vld && rs_rdy) mem[{wpix[PB-1:0], wg}] <= rs_data;
-        mem_q <= mem[rd_addr];
-        rd_q  <= mem_q;                                  // block RAM output register: the word of rd_addr is on rd_q two cycles later
         if (!rst_n) begin
             wpix <= '0; rpix <= '0; ipix <= '0; wg <= '0; rs_rdy <= 1'b1;
         end else begin
