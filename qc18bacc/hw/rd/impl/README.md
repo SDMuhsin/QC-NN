@@ -2,8 +2,9 @@
 
 | file | role |
 |---|---|
-| `launch.sh` | local: `git archive` of a commit (+ generated inputs `-g`, VERSION with md5s) -> new run dir `TAU_ROOT/<run>/` on host NN, detached runner; `-R` resumes, `-D <dcp>` = reports-only run from a routed checkpoint, `-X STEP` stop after a step, `-T` sessions per start |
+| `launch.sh` | local: `git archive` of a commit (+ generated inputs `-g`, VERSION with md5s) -> new run dir `TAU_ROOT/<run>/` on host NN, detached runner; `-R` resumes, `-D <dcp>` = reports-only run from a routed checkpoint (`-E`: reroute run, see `reroute.sh`), `-X STEP` stop after a step, `-T` sessions per start |
 | `run.sh` | build host: runs `flow.tcl` until done, retries a crashed session from the newest checkpoint (`RD_TRIES`, default 3), then `fam.py` |
+| `reroute.sh` | local: reroute run `TAU_ROOT/<new run>` from `TAU_ROOT/<run>/postroute.dcp` on the same host (`launch.sh -D .. -E`): `flow.tcl` step postroute = incremental `route_design` (legalises nets with routing conflicts), the strategy's post-route `phys_opt_design` when WNS < 0, a final `route_design` if routing is still illegal; then the standard reports, power, status (`reroute_from` = WNS / unrouted / routing errors of the source dcp) |
 | `flow.tcl` | steps synth, opt, place, physopt, route, postroute (each `<step>.dcp`, then `done/<step>` holding the dcp size, written only after `write_checkpoint` returned), reports, power; skips steps with a valid marker, so a truncated dcp re-runs its step |
 | `lib.tcl` | run inputs, `status.txt`, metrics (WNS / WHS, unrouted, routing errors, Route 35-447 count, CLB / LUT / FF / B36 / DSP), reports, SAIF power |
 | `strat/*.tcl` | directive sets: `dflt` (rd1-rd6 options; rd7), `explore` (Explore / AggressiveExplore; rd7), `spread` (AltSpreadLogic_high + AlternateCLBRouting, for high CLB fill; smoke-tested only, chipflow_test3) |
@@ -22,6 +23,7 @@ Clock period: `chip_ooc.xdc` (full chip `rd_chip`, OOC) takes its period from th
 period); `-p <ns>` sets it (run.cfg `CFG(period)`, a `clock period` line in VERSION, `period` in status.txt = the constrained clock's PERIOD).
 
 Resume after a crash, reboot or dropped session: `qc18bacc/hw/rd/impl/launch.sh -R -r <run> -H NN`.  Reports only (e.g. new report code on an existing routed run): `launch.sh -c <commit> -r <new run> -H NN:<strategy> -D <TAU_ROOT>/<run>/postroute.dcp -F <focus>`.
+Reroute (source dcp with routing errors, e.g. after the router's incremental placement): `reroute.sh -c <commit> -r <new run> -H NN:<strategy of the source run> -s <run> [-F <focus>]`.
 Watch: `qc18bacc/hw/rd/impl/status.sh NN:<run> ...`.  Mirror: `qc18bacc/hw/rd/impl/fetch.sh NN <run> [-d]`.
 
 SAIF (vector-based) power of a routed chip: `saif_launch.sh -c <commit> -r <RUN> -H NN -v <gen_chip.py vector dir> -d <host dcp>` runs `saif.sh`

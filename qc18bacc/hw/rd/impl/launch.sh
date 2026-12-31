@@ -4,6 +4,7 @@
 #                      [-a "DIRS"] [-g LOCAL_FILE]... [-o REPO_PATH]... [-p PERIOD_NS] [-X STEP] [-T TRIES] [-y]
 #   reports: launch.sh -c COMMIT -r RUN -H NN:STRATEGY -D DCP [-F FOCUS] [-S SAIF:STRIP] [-g ..] [-o ..]   (reports + power from a routed dcp
 #                      on that host, e.g. $TAU_ROOT/<run>/postroute.dcp; no implementation step)
+#   reroute: launch.sh ... -D DCP -E   (as reports, after step reroute: incremental route_design + post-route phys_opt; impl/reroute.sh)
 #   resume:  launch.sh -R -r RUN -H NN [-X STEP] [-T TRIES]   (relaunches the runner on an existing run dir: it continues from the newest valid checkpoint)
 # HOSTS = NN:STRATEGY[,NN:STRATEGY...] (strategy = impl/strat/<name>.tcl); with more than one entry each run is RUN_<strategy>.
 # The package = `git archive COMMIT DIRS` (default qc18bacc/hw/rd) under src/, plus generated inputs (-g, shipped as gen/<name>) and VERSION
@@ -16,14 +17,14 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/tau.sh"
 REPO=$(git -C "$HERE" rev-parse --show-toplevel)
-STOP= TRIES=3 COMMIT= RUN= HOSTS= TOP=- FILES= XDC= MODE=ooc FOCUS= SAIF= JOBS=8 DIRS=qc18bacc/hw/rd FORCE=0 RESUME=0 DCP= PERIOD=
+STOP= TRIES=3 COMMIT= RUN= HOSTS= TOP=- FILES= XDC= MODE=ooc FOCUS= SAIF= JOBS=8 DIRS=qc18bacc/hw/rd FORCE=0 RESUME=0 DCP= PERIOD= REROUTE=0
 GENS=() OVL=()
-usage() { sed -n 2,15p "$0"; exit 2; }
-while getopts "c:r:H:t:f:x:m:F:S:j:a:g:o:p:X:T:D:yR" o; do
+usage() { sed -n 2,16p "$0"; exit 2; }
+while getopts "c:r:H:t:f:x:m:F:S:j:a:g:o:p:X:T:D:yRE" o; do
     case $o in
         c) COMMIT=$OPTARG ;; r) RUN=$OPTARG ;; H) HOSTS=$OPTARG ;; t) TOP=$OPTARG ;; f) FILES=$OPTARG ;; x) XDC=$OPTARG ;; m) MODE=$OPTARG ;;
         F) FOCUS=$OPTARG ;; S) SAIF=$OPTARG ;; j) JOBS=$OPTARG ;; a) DIRS=$OPTARG ;; g) GENS+=("$OPTARG") ;; o) OVL+=("$OPTARG") ;; p) PERIOD=$OPTARG ;;
-        X) STOP=$OPTARG ;; T) TRIES=$OPTARG ;; D) DCP=$OPTARG ;; y) FORCE=1 ;; R) RESUME=1 ;; *) usage ;;
+        X) STOP=$OPTARG ;; T) TRIES=$OPTARG ;; D) DCP=$OPTARG ;; y) FORCE=1 ;; R) RESUME=1 ;; E) REROUTE=1 ;; *) usage ;;
     esac
 done
 [ -n "$RUN" ] && [ -n "$HOSTS" ] || usage
@@ -40,6 +41,7 @@ if [ $RESUME = 1 ]; then
 fi
 [ -n "$COMMIT" ] || usage
 if [ -z "$DCP" ]; then [ "$TOP" != - ] && [ -n "$FILES" ] && [ -n "$XDC" ] || usage; fi
+if [ $REROUTE = 1 ] && [ -z "$DCP" ]; then echo "-E needs -D DCP"; exit 2; fi
 HASH=$(git -C "$REPO" rev-parse --verify "$COMMIT^{commit}")
 STRIP=; if [ -n "$SAIF" ]; then STRIP=${SAIF#*:}; fi
 HL=(${HOSTS//,/ })
@@ -58,7 +60,7 @@ for hs in "${HL[@]}"; do
     {
         echo "commit $HASH run $R strategy $s top $TOP mode $MODE ($(git -C "$REPO" log -1 --format=%s "$HASH" | cut -c1-80))"
         echo "launched $(date -u '+%F %T') UTC from $(hostname)"
-        if [ -n "$DCP" ]; then echo "reports only from $DCP"; fi
+        if [ -n "$DCP" ]; then if [ $REROUTE = 1 ]; then echo "reroute + reports from $DCP"; else echo "reports only from $DCP"; fi; fi
         if [ -n "$PERIOD" ]; then echo "clock period $PERIOD ns (-p)"; fi
         for g in "${GENS[@]}"; do echo "gen/$(basename "$g") md5 $(md5sum "$g" | cut -c1-32)"; done
         for v in "${OVL[@]}"; do echo "UNCOMMITTED overlay $v md5 $(md5sum "$REPO/$v" | cut -c1-32)"; done
@@ -79,6 +81,7 @@ for hs in "${HL[@]}"; do
         echo "set CFG(saif_strip) {$STRIP}"
         echo "set CFG(from_dcp) {$DCP}"
         echo "set CFG(period) {$PERIOD}"
+        if [ $REROUTE = 1 ]; then echo "set CFG(reroute) {1}"; fi
     } > "$P/run.cfg"
     D=$TAU_ROOT/$R
     chk=$(tssh "$h" "awk '/MemAvailable/{print int(\$2/1048576)}' /proc/meminfo; df -BG --output=avail /tmp | tail -1 | tr -dc 0-9; echo; pgrep -c vivado || true")

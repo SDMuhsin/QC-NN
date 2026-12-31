@@ -3,13 +3,15 @@
 # (generated inputs).  Steps synth opt place physopt route postroute each end with <step>.dcp and then the marker
 # done/<step> (written after write_checkpoint returns, holding the dcp size); reports and power add only markers.  A relaunch skips every step with a valid marker and opens the newest checkpoint,
 # so a crash, reboot or kill costs at most the step that was running.  status.txt is rewritten after every step (impl/lib.tcl).
-# run.cfg CFG(from_dcp) non-empty: reports-only run (reports + power) from that routed checkpoint (launch.sh -D).
+# run.cfg CFG(from_dcp) non-empty: reports-only run (reports + power) from that routed checkpoint (launch.sh -D); with CFG(reroute) 1 a reroute run
+# (impl/reroute.sh): step postroute = reroute (incremental route_design, post-route phys_opt when WNS < 0) -> postroute.dcp, reports, power.
 # Environment RD_STOP_AFTER=<step>: end the session after that step (inspection; a relaunch continues from its checkpoint).
 set RUN [file normalize [lindex $argv 0]]
 cd $RUN
 set IMPL [file dirname [file normalize [info script]]]
 source run.cfg
 if {![info exists CFG(from_dcp)]} { set CFG(from_dcp) "" }
+if {![info exists CFG(reroute)]} { set CFG(reroute) 0 }
 # CFG(period) non-empty (launch.sh -p): clock period in ns for xdc files that read ::RD_PERIOD (e.g. impl/chip_ooc.xdc; their default otherwise)
 if {[info exists CFG(period)] && $CFG(period) ne ""} { set ::RD_PERIOD $CFG(period) }
 source $IMPL/lib.tcl
@@ -20,8 +22,8 @@ st_load
 
 set DCP_STEPS {synth opt place physopt route postroute}
 set ALL_STEPS [concat $DCP_STEPS {reports power}]
-# reports-only run (CFG(from_dcp) = a routed checkpoint on this host): reports + power from that dcp, no implementation step
-if {$CFG(from_dcp) ne ""} { set DCP_STEPS {}; set ALL_STEPS {reports power} }
+# run from a routed checkpoint (CFG(from_dcp) on this host): reports + power from that dcp; with CFG(reroute) 1 first step postroute = reroute
+if {$CFG(from_dcp) ne ""} { set DCP_STEPS [expr {$CFG(reroute) ? {postroute} : {}}]; set ALL_STEPS [concat $DCP_STEPS {reports power}] }
 proc step_synth {} {
     global CFG S
     foreach f [cfg_files] {
@@ -36,7 +38,23 @@ proc step_opt {}       { global S; opt_design {*}$S(opt) }
 proc step_place {}     { global S; place_design {*}$S(place); report_utilization -file rpt/place_util.rpt }
 proc step_physopt {}   { global S; phys_opt_design {*}$S(physopt) }
 proc step_route {}     { global S; route_design {*}$S(route) }
-proc step_postroute {} { global S; if {[timing_wns] < 0 || $S(postroute) ne ""} { phys_opt_design {*}$S(postroute) } }
+proc step_postroute {} {
+    global S CFG
+    if {$CFG(reroute)} { reroute } elseif {[timing_wns] < 0 || $S(postroute) ne ""} { phys_opt_design {*}$S(postroute) }
+}
+# reroute run (step postroute when CFG(reroute) is 1): incremental route_design (keeps every legal route, re-routes the nets with resource conflicts / unrouted pins), then the
+# strategy's post-route phys_opt_design when WNS < 0, and a final incremental route_design when that left illegal routing behind
+proc reroute {} {
+    global S
+    lassign [route_counts] u e
+    st_set reroute_from "wns [timing_wns] unrouted $u route_errors $e"
+    route_design
+    if {[timing_wns] < 0} {
+        phys_opt_design {*}$S(postroute)
+        lassign [route_counts] u e
+        if {$u > 0 || $e > 0} { route_design }
+    }
+}
 proc step_reports {}   { rpt_full }
 proc step_power {}     { rpt_power }
 
@@ -55,13 +73,13 @@ foreach s $ALL_STEPS {
     if {[llength $todo] == 0 && [marker_ok $s]} { if {[lsearch $DCP_STEPS $s] >= 0} { set last $s } } else { lappend todo $s }
 }
 if {[llength $todo] == 0} { st_set state done; st_write; puts "RD_FLOW nothing to do"; exit 0 }
-if {$CFG(from_dcp) ne ""} {
-    puts "RD_FLOW reports only: open $CFG(from_dcp)"
-    open_checkpoint $CFG(from_dcp)
-    st_metrics postroute
-} elseif {$last ne ""} {
+if {$last ne ""} {
     puts "RD_FLOW resume after $last: open $last.dcp"
     open_checkpoint $last.dcp
+} elseif {$CFG(from_dcp) ne ""} {
+    puts "RD_FLOW from routed checkpoint: open $CFG(from_dcp)"
+    open_checkpoint $CFG(from_dcp)
+    st_metrics postroute
 }
 foreach s $todo {
     st_set step $s state running started_$s [clock format [clock seconds] -format {%Y-%m-%d %H:%M:%S}]
