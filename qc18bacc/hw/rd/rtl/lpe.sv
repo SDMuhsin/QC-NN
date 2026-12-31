@@ -106,7 +106,7 @@ module lpe #(
         .clk, .we(pl_we), .waddr(pl_addr), .wdata(pl_data), .addr(seg_d[DLY-1]), .pr_q);
     lpe_sel #(.KB(KB)) u_sel (.clk, .a_in, .code_q, .pt);
     lpe_acc #(.ACC_W(ACC_W), .PW(PW), .PAW(PAW), .MERGE(MERGE)) u_acc (
-        .clk, .rst_n, .pt, .v(ctl[DLY][5]), .seg_first(ctl[DLY][4]), .seg_last(ctl[DLY][3]), .ofs_en(ctl[DLY][2]),
+        .clk, .rst_n, .pt, .v_e(ctl[DLY-1][5]), .seg_first_e(ctl[DLY-1][4]), .ofs_en_e(ctl[DLY-1][2]), .v(ctl[DLY][5]), .seg_last(ctl[DLY][3]),
         .lead(ctl[DLY][1]), .mrg(ctl[DLY][0]), .seg(seg_d[DLY]), .pr(pr_q), .carry_in,
         .o_vld, .o_seg, .o_bit, .o_sum, .part_vld, .part_sum);
 endmodule

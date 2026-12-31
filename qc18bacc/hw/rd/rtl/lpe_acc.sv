@@ -7,6 +7,8 @@
 // then (G cycle) o_sum <= tot, o_bit_i <= (tot_i >= thr_i) ^ inv_i, o_vld, o_seg.  part_sum holds until the next emit.
 // carry_in must be the part_sum of the next PE of the chain (its lead-in emit of the same pixel is visible >= 1 cycle before
 // this PE's F cycle because ROWS >= NCH, see lpe_seq); MERGE = 0 removes the carry adder (PEs that never have a lead-out).
+// The accumulate controls come one cycle early (v_e, seg_first_e, ofs_en_e: v, seg_first, ofs_en of the next cycle) and are registered here in one
+// DONT_TOUCH copy per lane (ACC_W loads each, next to the lane), so no control register drives the enables and adder inputs of all 8 lanes.
 module lpe_acc #(
     parameter int ACC_W = 11,
     parameter int PW    = 7,
@@ -16,7 +18,8 @@ module lpe_acc #(
     input  logic                clk,
     input  logic                rst_n,
     input  logic [8*PW-1:0]     pt,
-    input  logic                v, seg_first, seg_last, ofs_en, lead, mrg,
+    input  logic                v_e, seg_first_e, ofs_en_e,
+    input  logic                v, seg_last, lead, mrg,
     input  logic [PAW-1:0]      seg,
     input  logic [9*ACC_W+7:0]  pr,
     input  logic [8*ACC_W-1:0]  carry_in,
@@ -36,10 +39,13 @@ module lpe_acc #(
     logic [8*ACC_W-1:0] f_thr, g_thr, tot;
     logic [7:0]       f_inv, g_inv;
 
+    (* dont_touch = "true" *) logic [7:0] a_v, a_f, a_o;            // per-lane copies of v, seg_first, ofs_en
     always_ff @(posedge clk) begin
-        if (v)
-            for (int i = 0; i < 8; i++)
-                acc[i] <= (seg_first ? (ofs_en ? ofs : '0) : acc[i]) + ACC_W'(pt[PW*i +: PW]);
+        a_v <= {8{rst_n && v_e}};
+        a_f <= {8{seg_first_e}};
+        a_o <= {8{ofs_en_e}};
+        for (int i = 0; i < 8; i++)
+            if (a_v[i]) acc[i] <= (a_f[i] ? (a_o[i] ? ofs : '0) : acc[i]) + ACC_W'(pt[PW*i +: PW]);
         if (!rst_n) begin f_v <= 1'b0; g_v <= 1'b0; part_vld <= 1'b0; o_vld <= 1'b0; end
         else begin
             f_v      <= v && seg_last;

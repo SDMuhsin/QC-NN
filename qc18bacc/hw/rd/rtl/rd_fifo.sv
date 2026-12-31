@@ -123,10 +123,10 @@ module rd_fifo #(
         assign rl = rd[L-2];
     end
     // output buffer (OB entries, a small LUTRAM): written by rv[L-1] at the tail ot, read at the head oh.  A buffer wider than OCH bits is stored as
-    // chunks of OCH bits (2 LUTRAM slices), each written and read with its own DONT_TOUCH copies of the strobe and both pointers (wv, wt, hd),
+    // chunks of OCH bits (one LUTRAM slice), each written and read with its own DONT_TOUCH copies of the strobe and both pointers (wv, wt, hd),
     // loaded exactly as rv[L-1], ot and oh (same reset, enables and next values, so the next-value logic is shared: flip-flops only), so no
-    // register drives every bit
-    localparam int OCH = 28;
+    // register drives every bit and the head copy reaches one slice
+    localparam int OCH = 14;
     localparam int NOC = (W + OCH - 1) / OCH;
     wire          wv_d = (L == 1) ? iss : rv[(L > 1) ? L - 2 : 0];       // next rv[L-1] out of reset
     wire [PW-1:0] ot_i = (int'(ot) == OB - 1) ? '0 : ot + 1'b1;
