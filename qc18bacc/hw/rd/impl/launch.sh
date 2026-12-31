@@ -4,7 +4,7 @@
 #                      [-a "DIRS"] [-g LOCAL_FILE]... [-o REPO_PATH]... [-p PERIOD_NS] [-X STEP] [-T TRIES] [-y]
 #   reports: launch.sh -c COMMIT -r RUN -H NN:STRATEGY -D DCP [-F FOCUS] [-S SAIF:STRIP] [-g ..] [-o ..]   (reports + power from a routed dcp
 #                      on that host, e.g. $TAU_ROOT/<run>/postroute.dcp; no implementation step)
-#   reroute: launch.sh ... -D DCP -E   (as reports, after step reroute: incremental route_design + post-route phys_opt; impl/reroute.sh)
+#   reroute: launch.sh ... -D DCP -E   (as reports, after step postroute = reroute: route_design + post-route phys_opt; impl/reroute.sh)
 #   resume:  launch.sh -R -r RUN -H NN [-X STEP] [-T TRIES]   (relaunches the runner on an existing run dir: it continues from the newest valid checkpoint)
 # HOSTS = NN:STRATEGY[,NN:STRATEGY...] (strategy = impl/strat/<name>.tcl); with more than one entry each run is RUN_<strategy>.
 # The package = `git archive COMMIT DIRS` (default qc18bacc/hw/rd) under src/, plus generated inputs (-g, shipped as gen/<name>) and VERSION
@@ -51,7 +51,7 @@ for hs in "${HL[@]}"; do
     if [ "$s" = "$hs" ] || { [ -z "$(git -C "$REPO" ls-tree "$HASH" "$sf")" ] && ! printf '%s\n' "${OVL[@]}" | grep -qx "$sf"; }; then
         echo "host entry $hs: give NN:STRATEGY with impl/strat/<STRATEGY>.tcl in the package"; exit 2
     fi
-    if [ -n "$DCP" ]; then tssh "$h" "test -s $DCP" || { echo "tau$h: no checkpoint $DCP"; exit 1; }; fi
+    if [ -n "$DCP" ]; then tssh "$h" "test -s '$DCP'" || { echo "tau$h: no checkpoint $DCP"; exit 1; }; fi
     R=$RUN
     if [ ${#HL[@]} -gt 1 ]; then R=${RUN}_$s; fi
     P=$LOCAL_ROOT/$R/launch
@@ -61,6 +61,7 @@ for hs in "${HL[@]}"; do
         echo "commit $HASH run $R strategy $s top $TOP mode $MODE ($(git -C "$REPO" log -1 --format=%s "$HASH" | cut -c1-80))"
         echo "launched $(date -u '+%F %T') UTC from $(hostname)"
         if [ -n "$DCP" ]; then if [ $REROUTE = 1 ]; then echo "reroute + reports from $DCP"; else echo "reports only from $DCP"; fi; fi
+        if [ $REROUTE = 1 ]; then echo "source run VERSION: $(tssh "$h" "head -n 1 '${DCP%/*}/VERSION'" || echo MISSING)"; fi
         if [ -n "$PERIOD" ]; then echo "clock period $PERIOD ns (-p)"; fi
         for g in "${GENS[@]}"; do echo "gen/$(basename "$g") md5 $(md5sum "$g" | cut -c1-32)"; done
         for v in "${OVL[@]}"; do echo "UNCOMMITTED overlay $v md5 $(md5sum "$REPO/$v" | cut -c1-32)"; done
